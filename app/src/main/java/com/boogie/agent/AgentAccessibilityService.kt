@@ -238,8 +238,47 @@ class AgentAccessibilityService : AccessibilityService() {
         return null
     }
 
+    private fun findSendButtonNode(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+        if (node == null) return null
+        val desc = (node.contentDescription?.toString() ?: "").lowercase()
+        val txt = (node.text?.toString() ?: "").lowercase()
+        val id = (node.viewIdResourceName ?: "").lowercase()
+        val isSend = (desc.contains("отправ") || desc.contains("send") || txt == "отправить" || txt == "send" || id.contains("send"))
+        val isEmoji = (desc.contains("эмодзи") || desc.contains("emoji") || desc.contains("стикер") || desc.contains("sticker") || desc.contains("клавиатур"))
+        if (isSend && !isEmoji) {
+            val rect = Rect()
+            node.getBoundsInScreen(rect)
+            if (rect.width() > 0 && rect.height() > 0) return node
+        }
+        for (i in 0 until node.childCount) {
+            val found = findSendButtonNode(node.getChild(i))
+            if (found != null) return found
+        }
+        return null
+    }
+
     private fun performTap(x: Int, y: Int) {
         val root = rootInActiveWindow
+        if (lastTypedText.isNotEmpty() && root != null) {
+            val sendNode = findSendButtonNode(root)
+            if (sendNode != null) {
+                val rect = Rect()
+                sendNode.getBoundsInScreen(rect)
+                if (kotlin.math.abs(rect.centerX() - x) < 250 && kotlin.math.abs(rect.centerY() - y) < 250) {
+                    if (sendNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                        lastTypedText = ""
+                        return
+                    }
+                    val path = Path().apply { moveTo(rect.centerX().toFloat(), rect.centerY().toFloat()) }
+                    val gesture = GestureDescription.Builder()
+                        .addStroke(GestureDescription.StrokeDescription(path, 0, 120))
+                        .build()
+                    dispatchGesture(gesture, null, null)
+                    lastTypedText = ""
+                    return
+                }
+            }
+        }
         var target = findNodeAt(root, x, y)
         while (target != null && !target.isClickable) { target = target.parent }
         val desc = (target?.contentDescription?.toString() ?: "").lowercase()
