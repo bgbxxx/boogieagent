@@ -82,7 +82,7 @@ class GeminiApiClient(private val prefs: PrefsManager) {
 
         var lastError: Exception = Exception("Неизвестная ошибка API")
 
-        val modelsToTry = listOf(prefs.modelName, "gemini-3.8-flash-lite").distinct()
+        val modelsToTry = listOf(prefs.modelName, "gemini-2.5-flash-lite").distinct()
         for (model in modelsToTry) {
             for (attempt in keys.indices) {
                 val apiKey = prefs.getNextApiKey() ?: break
