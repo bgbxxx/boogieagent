@@ -14,7 +14,7 @@ class GeminiApiClient(private val prefs: PrefsManager) {
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS)
-        .readTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(25, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)
         .build()
 
@@ -82,9 +82,11 @@ class GeminiApiClient(private val prefs: PrefsManager) {
 
         var lastError: Exception = Exception("Неизвестная ошибка API")
 
-        for (attempt in keys.indices) {
-            val apiKey = prefs.getNextApiKey() ?: break
-            val url = "https://generativelanguage.googleapis.com/v1beta/models/${prefs.modelName}:generateContent?key=$apiKey"
+        val modelsToTry = listOf(prefs.modelName, "gemini-3.8-flash-lite").distinct()
+        for (model in modelsToTry) {
+            for (attempt in keys.indices) {
+                val apiKey = prefs.getNextApiKey() ?: break
+                val url = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey"
 
             val requestJson = JSONObject().apply {
                 put("systemInstruction", JSONObject().apply {
@@ -149,6 +151,7 @@ class GeminiApiClient(private val prefs: PrefsManager) {
                 }
             } catch (e: Exception) {
                 lastError = e
+            }
             }
         }
         Result.failure(lastError)
