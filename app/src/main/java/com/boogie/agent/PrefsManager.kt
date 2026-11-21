@@ -18,7 +18,7 @@ class PrefsManager(context: Context) {
         set(value) = prefs.edit().putString("user_memory", value).apply()
 
     var modelName: String
-        get() = prefs.getString("model_name", "gemini-2.5-flash") ?: "gemini-2.5-flash"
+        get() = prefs.getString("model_name", "gemini-3.8-flash") ?: "gemini-3.8-flash"
         set(value) = prefs.edit().putString("model_name", value).apply()
 
     fun getApiKeysList(): List<String> {

@@ -158,11 +158,17 @@ class MainActivity : AppCompatActivity() {
             setText(prefs.apiKeysRaw)
             minLines = 3
         }
+        val modelInput = EditText(this).apply {
+            hint = "gemini-3.8-flash"
+            setText(prefs.modelName)
+        }
         val memInput = EditText(this).apply {
             hint = "Твой контекст и стиль общения"
             setText(prefs.userMemory)
             minLines = 3
         }
+        layout.addView(TextView(this).apply { text = "Модель Gemini:" })
+        layout.addView(modelInput)
         layout.addView(TextView(this).apply { text = "API-ключи (ротация при 429):" })
         layout.addView(keysInput)
         layout.addView(TextView(this).apply { text = "Память агента о тебе:" })
@@ -172,6 +178,7 @@ class MainActivity : AppCompatActivity() {
             .setTitle("Настройки Gemini")
             .setView(layout)
             .setPositiveButton("Сохранить") { _, _ ->
+                prefs.modelName = modelInput.text.toString().trim().ifEmpty { "gemini-3.8-flash" }
                 prefs.apiKeysRaw = keysInput.text.toString()
                 prefs.userMemory = memInput.text.toString()
                 Toast.makeText(this, "Сохранено", Toast.LENGTH_SHORT).show()
