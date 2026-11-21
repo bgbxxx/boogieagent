@@ -33,7 +33,81 @@ class OverlayService : Service() {
     }
 
     private fun startForegroundNotification() {
-        val channelId = "boogie_agent_overlay"\n        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {\n            val channel = NotificationChannel(\n                channelId,\n                "Boogie Agent Пульт",\n                NotificationManager.IMPORTANCE_LOW\n            )\n            getSystemService(NotificationManager::class.java).createNotificationChannel(channel)\n        }\n        val notif = NotificationCompat.Builder(this, channelId)\n            .setContentTitle("Boogie Agent активен")\n            .setContentText("Плавающий пульт управления поверх окон")\n            .setSmallIcon(android.R.drawable.ic_dialog_info)\n            .build()\n        startForeground(101, notif)\n    }\n\n    private fun createOverlay() {\n        val params = WindowManager.LayoutParams(\n            WindowManager.LayoutParams.WRAP_CONTENT,\n            WindowManager.LayoutParams.WRAP_CONTENT,\n            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,\n            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,\n            PixelFormat.TRANSLUCENT\n        ).apply {\n            gravity = Gravity.TOP or Gravity.START\n            x = 40\n            y = 180\n        }\n\n        val root = LinearLayout(this).apply {\n            orientation = LinearLayout.VERTICAL\n            setPadding(28, 20, 28, 20)\n            background = GradientDrawable().apply {\n                setColor(Color.parseColor("#E616161D"))\n                cornerRadius = 36f\n                setStroke(2, Color.parseColor("#BB86FC"))\n            }\n        }\n\n        val statusTv = TextView(this).apply {\n            setTextColor(Color.WHITE)\n            textSize = 13f\n            text = "Boogie Agent: готов"\n            maxWidth = 650\n        }\n\n        val previewTv = TextView(this).apply {\n            setTextColor(Color.parseColor("#E0E0E0"))\n            textSize = 13f\n            setPadding(0, 12, 0, 12)\n            visibility = View.GONE\n            maxWidth = 650\n        }\n\n        val btnRow = LinearLayout(this).apply {\n            orientation = LinearLayout.HORIZONTAL\n            setPadding(0, 8, 0, 0)\n        }\n\n        val approveBtn = Button(this).apply {\n            text = "Отправить"\n            textSize = 12f\n            visibility = View.GONE\n            setOnClickListener {\n                AgentAccessibilityService.instance?.approvePendingAction()\n            }\n        }\n\n        val stopBtn = Button(this).apply {\n            text = "СТОП"\n            textSize = 12f\n            setTextColor(Color.parseColor("#FF5252"))\n            setOnClickListener {\n                AgentAccessibilityService.instance?.stopAgent("Нажата кнопка СТОП на пульте")
+        val channelId = "boogie_agent_overlay"
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                channelId,
+                "Boogie Agent Пульт",
+                NotificationManager.IMPORTANCE_LOW
+            )
+            getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
+        }
+        val notif = NotificationCompat.Builder(this, channelId)
+            .setContentTitle("Boogie Agent активен")
+            .setContentText("Плавающий пульт управления поверх окон")
+            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .build()
+        startForeground(101, notif)
+    }
+
+    private fun createOverlay() {
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = 40
+            y = 180
+        }
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(28, 20, 28, 20)
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#E616161D"))
+                cornerRadius = 36f
+                setStroke(2, Color.parseColor("#BB86FC"))
+            }
+        }
+
+        val statusTv = TextView(this).apply {
+            setTextColor(Color.WHITE)
+            textSize = 13f
+            text = "Boogie Agent: готов"
+            maxWidth = 650
+        }
+
+        val previewTv = TextView(this).apply {
+            setTextColor(Color.parseColor("#E0E0E0"))
+            textSize = 13f
+            setPadding(0, 12, 0, 12)
+            visibility = View.GONE
+            maxWidth = 650
+        }
+
+        val btnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, 8, 0, 0)
+        }
+
+        val approveBtn = Button(this).apply {
+            text = "Отправить"
+            textSize = 12f
+            visibility = View.GONE
+            setOnClickListener {
+                AgentAccessibilityService.instance?.approvePendingAction()
+            }
+        }
+
+        val stopBtn = Button(this).apply {
+            text = "СТОП"
+            textSize = 12f
+            setTextColor(Color.parseColor("#FF5252"))
+            setOnClickListener {
+                AgentAccessibilityService.instance?.stopAgent("Нажата кнопка СТОП на пульте")
             }
         }
 

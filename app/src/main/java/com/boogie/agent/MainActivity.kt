@@ -23,16 +23,160 @@ class MainActivity : AppCompatActivity() {
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor("#0F0F14"))\n            setPadding(32, 48, 32, 32)\n        }\n\n        val topBar = LinearLayout(this).apply {\n            orientation = LinearLayout.HORIZONTAL\n        }\n\n        val permsBtn = Button(this).apply {\n            text = "Права (OriginOS)"\n            setOnClickListener { showPermissionsDialog() }\n        }\n\n        val keysBtn = Button(this).apply {\n            text = "API и Память"\n            setOnClickListener { showSettingsDialog() }\n        }\n\n        topBar.addView(permsBtn)\n        topBar.addView(keysBtn)\n\n        scrollView = ScrollView(this).apply {\n            layoutParams = LinearLayout.LayoutParams(\n                LinearLayout.LayoutParams.MATCH_PARENT,\n                0,\n                1f\n            )\n            setPadding(0, 24, 0, 24)\n        }\n\n        chatLogTv = TextView(this).apply {\n            setTextColor(Color.parseColor("#ECECF1"))\n            textSize = 15f\n            text = "Привет! Настрой права и вставь API-ключ Gemini сверху, затем напиши любую задачу для смартфона."\n        }\n        scrollView.addView(chatLogTv)\n\n        val inputRow = LinearLayout(this).apply {\n            orientation = LinearLayout.HORIZONTAL\n        }\n\n        val goalInput = EditText(this).apply {\n            hint = "Напиши задачу (например: узнай в ВК у...)"\n            setHintTextColor(Color.GRAY)\n            setTextColor(Color.WHITE)\n            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)\n        }\n\n        val runBtn = Button(this).apply {\n            text = "Пуск"\n            setOnClickListener {\n                val goal = goalInput.text.toString().trim()\n                if (goal.isEmpty()) return@setOnClickListener\n                if (AgentAccessibilityService.instance == null) {\n                    Toast.makeText(this@MainActivity, "Сначала включи Спец. возможности!", Toast.LENGTH_LONG).show()
+            setBackgroundColor(Color.parseColor("#0F0F14"))
+            setPadding(32, 48, 32, 32)
+        }
+
+        val topBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+
+        val permsBtn = Button(this).apply {
+            text = "Права (OriginOS)"
+            setOnClickListener { showPermissionsDialog() }
+        }
+
+        val keysBtn = Button(this).apply {
+            text = "API и Память"
+            setOnClickListener { showSettingsDialog() }
+        }
+
+        topBar.addView(permsBtn)
+        topBar.addView(keysBtn)
+
+        scrollView = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+            )
+            setPadding(0, 24, 0, 24)
+        }
+
+        chatLogTv = TextView(this).apply {
+            setTextColor(Color.parseColor("#ECECF1"))
+            textSize = 15f
+            text = "Привет! Настрой права и вставь API-ключ Gemini сверху, затем напиши любую задачу для смартфона."
+        }
+        scrollView.addView(chatLogTv)
+
+        val inputRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+
+        val goalInput = EditText(this).apply {
+            hint = "Напиши задачу (например: узнай в ВК у...)"
+            setHintTextColor(Color.GRAY)
+            setTextColor(Color.WHITE)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+
+        val runBtn = Button(this).apply {
+            text = "Пуск"
+            setOnClickListener {
+                val goal = goalInput.text.toString().trim()
+                if (goal.isEmpty()) return@setOnClickListener
+                if (AgentAccessibilityService.instance == null) {
+                    Toast.makeText(this@MainActivity, "Сначала включи Спец. возможности!", Toast.LENGTH_LONG).show()
                     showPermissionsDialog()
                     return@setOnClickListener
                 }
                 startOverlayIfPermitted()
                 goalInput.setText("")
-                appendMessage("Ты: $goal")\n                AgentAccessibilityService.instance?.startGoal(goal)\n            }\n        }\n\n        inputRow.addView(goalInput)\n        inputRow.addView(runBtn)\n\n        root.addView(topBar)\n        root.addView(scrollView)\n        root.addView(inputRow)\n        setContentView(root)\n\n        startOverlayIfPermitted()\n\n        lifecycleScope.launch {\n            AgentState.finalReport.collect { report ->\n                if (!report.isNullOrBlank()) {\n                    appendMessage("Агент (Отчёт):
-$report")\n                }\n            }\n        }\n    }\n\n    private fun appendMessage(msg: String) {\n        chatLogTv.append("
+                appendMessage("Ты: $goal")
+                AgentAccessibilityService.instance?.startGoal(goal)
+            }
+        }
 
-$msg")\n        scrollView.post { scrollView.fullScroll(ScrollView.FOCUS_DOWN) }\n    }\n\n    private fun startOverlayIfPermitted() {\n        if (Settings.canDrawOverlays(this)) {\n            startForegroundService(Intent(this, OverlayService::class.java))\n        }\n    }\n\n    private fun showPermissionsDialog() {\n        val items = arrayOf(\n            "1. Спец. возможности (Accessibility)",\n            "2. Поверх других окон (Overlay)",\n            "3. Доступ к уведомлениям (ВК/ТГ ответы)",\n            "4. Настройки приложения (Автозапуск и батарея OriginOS)"\n        )\n        AlertDialog.Builder(this)\n            .setTitle("Настройка прав на iQOO Z10")\n            .setItems(items) { _, which ->\n                when (which) {\n                    0 -> startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))\n                    1 -> startActivity(\n                        Intent(\n                            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,\n                            Uri.parse("package:$packageName")\n                        )\n                    )\n                    2 -> startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))\n                    3 -> startActivity(\n                        Intent(\n                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,\n                            Uri.parse("package:$packageName")\n                        )\n                    )\n                }\n            }\n            .show()\n    }\n\n    private fun showSettingsDialog() {\n        val layout = LinearLayout(this).apply {\n            orientation = LinearLayout.VERTICAL\n            setPadding(40, 24, 40, 16)\n        }\n        val keysInput = EditText(this).apply {\n            hint = "Бесплатные API-ключи Gemini (по одному на строку)"\n            setText(prefs.apiKeysRaw)\n            minLines = 3\n        }\n        val memInput = EditText(this).apply {\n            hint = "Твой контекст и стиль общения"\n            setText(prefs.userMemory)\n            minLines = 3\n        }\n        layout.addView(TextView(this).apply { text = "API-ключи (ротация при 429):" })\n        layout.addView(keysInput)\n        layout.addView(TextView(this).apply { text = "Память агента о тебе:" })\n        layout.addView(memInput)\n\n        AlertDialog.Builder(this)\n            .setTitle("Настройки Gemini")\n            .setView(layout)\n            .setPositiveButton("Сохранить") { _, _ ->\n                prefs.apiKeysRaw = keysInput.text.toString()\n                prefs.userMemory = memInput.text.toString()\n                Toast.makeText(this, "Сохранено", Toast.LENGTH_SHORT).show()\n            }\n            .setNegativeButton("Отмена", null)
+        inputRow.addView(goalInput)
+        inputRow.addView(runBtn)
+
+        root.addView(topBar)
+        root.addView(scrollView)
+        root.addView(inputRow)
+        setContentView(root)
+
+        startOverlayIfPermitted()
+
+        lifecycleScope.launch {
+            AgentState.finalReport.collect { report ->
+                if (!report.isNullOrBlank()) {
+                    appendMessage("Агент (Отчёт):\n$report")
+                }
+            }
+        }
+    }
+
+    private fun appendMessage(msg: String) {
+        chatLogTv.append("\n\n$msg")
+        scrollView.post { scrollView.fullScroll(ScrollView.FOCUS_DOWN) }
+    }
+
+    private fun startOverlayIfPermitted() {
+        if (Settings.canDrawOverlays(this)) {
+            startForegroundService(Intent(this, OverlayService::class.java))
+        }
+    }
+
+    private fun showPermissionsDialog() {
+        val items = arrayOf(
+            "1. Спец. возможности (Accessibility)",
+            "2. Поверх других окон (Overlay)",
+            "3. Доступ к уведомлениям (ВК/ТГ ответы)",
+            "4. Настройки приложения (Автозапуск и батарея OriginOS)"
+        )
+        AlertDialog.Builder(this)
+            .setTitle("Настройка прав на iQOO Z10")
+            .setItems(items) { _, which ->
+                when (which) {
+                    0 -> startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                    1 -> startActivity(
+                        Intent(
+                            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                            Uri.parse("package:$packageName")
+                        )
+                    )
+                    2 -> startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                    3 -> startActivity(
+                        Intent(
+                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.parse("package:$packageName")
+                        )
+                    )
+                }
+            }
+            .show()
+    }
+
+    private fun showSettingsDialog() {
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(40, 24, 40, 16)
+        }
+        val keysInput = EditText(this).apply {
+            hint = "Бесплатные API-ключи Gemini (по одному на строку)"
+            setText(prefs.apiKeysRaw)
+            minLines = 3
+        }
+        val memInput = EditText(this).apply {
+            hint = "Твой контекст и стиль общения"
+            setText(prefs.userMemory)
+            minLines = 3
+        }
+        layout.addView(TextView(this).apply { text = "API-ключи (ротация при 429):" })
+        layout.addView(keysInput)
+        layout.addView(TextView(this).apply { text = "Память агента о тебе:" })
+        layout.addView(memInput)
+
+        AlertDialog.Builder(this)
+            .setTitle("Настройки Gemini")
+            .setView(layout)
+            .setPositiveButton("Сохранить") { _, _ ->
+                prefs.apiKeysRaw = keysInput.text.toString()
+                prefs.userMemory = memInput.text.toString()
+                Toast.makeText(this, "Сохранено", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Отмена", null)
             .show()
     }
 }

@@ -13,7 +13,7 @@ enum class Status {
 }
 
 data class AgentAction(
-    val action: String,          // open_app, click, type, swipe, back, home, wait_reply, done
+    val action: String,
     val packageName: String = "",
     val x: Int = 0,
     val y: Int = 0,
@@ -45,7 +45,6 @@ object AgentState {
     var currentGoal: String = ""
     var expectedSender: String = ""
     var expectedPackage: String = ""
-    var conversationHistory = mutableListOf<Pair<String, String>>()
     var actionLog = mutableListOf<String>()
     var stepCount = 0
 
@@ -76,7 +75,6 @@ object AgentState {
         currentGoal = ""
         expectedSender = ""
         expectedPackage = ""
-        conversationHistory.clear()
         actionLog.clear()
         stepCount = 0
         _logs.value = emptyList()
