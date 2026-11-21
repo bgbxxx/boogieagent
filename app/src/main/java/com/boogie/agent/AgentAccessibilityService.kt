@@ -35,165 +35,16 @@ class AgentAccessibilityService : AccessibilityService() {
     }
 
     override fun onInterrupt() {
-        stopAgent("Служба Accessibility прервана системой")
-    }
-
-    override fun onDestroy() {
-        instance = null
-        serviceScope.cancel()
-        super.onDestroy()
-    }
-
-    fun startGoal(goal: String, incomingReply: String? = null) {
-        loopJob?.cancel()
-        if (incomingReply == null) {
-            AgentState.reset()
-            AgentState.currentGoal = goal
-            AgentState.addLog("Принял задачу: $goal")
-        } else {
-            AgentState.addLog("Получен ответ собеседника: $incomingReply")
-        }
-        AgentState.setStatus(Status.RUNNING, "Анализирую экран...")
-
-        loopJob = serviceScope.launch {
-            runLoop(incomingReply)
-        }
-    }
-
-    fun approvePendingAction() {
-        val action = AgentState.pendingAction.value ?: return
-        AgentState.setPendingAction(null)
-        AgentState.setStatus(Status.RUNNING, "Подтверждено, отправляю...")
-        loopJob = serviceScope.launch {
-            executeAction(action, bypassedApproval = true)
-            delay(1500)
-            runLoop(null)
-        }
-    }
-
-    fun rejectPendingAction() {
-        stopAgent("Отправка сообщения отменена пользователем.")
-    }
-
-    fun stopAgent(reason: String) {
-        loopJob?.cancel()
-        val report = buildString {
-            appendLine("Выполнение остановлено: $reason")
-            appendLine("
-Выполненные шаги:")
-            AgentState.actionLog.forEachIndexed { idx, s -> appendLine("${idx + 1}. $s") }
-        }
-        AgentState.finishTask(report, aborted = true)
-        returnToAgentApp()
-    }
-
-    private suspend fun runLoop(initialReply: String?) {
-        var replyContext = initialReply
-        while (currentCoroutineContext().isActive && AgentState.stepCount < 35) {
-            AgentState.stepCount++
-            val uiJson = dumpScreenUi()
-            val historyText = AgentState.actionLog.takeLast(12).joinToString("
-")
-
-            AgentState.setStatus(Status.RUNNING, "Шаг ${AgentState.stepCount}: думаю...")
-            val result = gemini.decideNextStep(
-                goal = AgentState.currentGoal,
-                uiDumpJson = uiJson,
-                historySummary = historyText,
-                incomingReply = replyContext
-            )
-            replyContext = null
-
-            val action = result.getOrElse { err ->
-                stopAgent("Ошибка API: ${err.message}")
-                return
-            }
-
-            if (action.thought.isNotEmpty()) {
-                AgentState.addLog(action.thought)
-            }
-
-            val isSendClick = action.action == "click" && lastTypedText.isNotEmpty() && isLikelySendButton(action.x, action.y)
-            if (isSendClick) {
-                AgentState.setPendingAction(action.copy(text = lastTypedText))
-                AgentState.setStatus(Status.AWAITING_APPROVAL, "Жду подтверждения отправки")
-                return
-            }
-
-            val shouldContinue = executeAction(action, bypassedApproval = false)
-            if (!shouldContinue) return
-
-            delay(1800)
-        }
-
-        if (AgentState.stepCount >= 35) {
-            stopAgent("Достигнут лимит шагов (35) для безопасности.")
-        }
-    }
-
-    private suspend fun executeAction(action: AgentAction, bypassedApproval: Boolean): Boolean {
-        when (action.action) {
-            "open_app" -> {
-                val launchIntent = packageManager.getLaunchIntentForPackage(action.packageName)
-                if (launchIntent != null) {
-                    launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    startActivity(launchIntent)
-                    AgentState.addLog("Открываю приложение ${action.packageName}")
-                } else {
-                    AgentState.addLog("Не удалось открыть ${action.packageName}")
-                }
-                return true
-            }
-
-            "click" -> {
-                performTap(action.x, action.y)
-                if (bypassedApproval) {
-                    AgentState.addLog("Отправил сообщение: «$lastTypedText»")
+        stopAgent("Служба Accessibility прервана системой")\n    }\n\n    override fun onDestroy() {\n        instance = null\n        serviceScope.cancel()\n        super.onDestroy()\n    }\n\n    fun startGoal(goal: String, incomingReply: String? = null) {\n        loopJob?.cancel()\n        if (incomingReply == null) {\n            AgentState.reset()\n            AgentState.currentGoal = goal\n            AgentState.addLog("Принял задачу: $goal")\n        } else {\n            AgentState.addLog("Получен ответ собеседника: $incomingReply")\n        }\n        AgentState.setStatus(Status.RUNNING, "Анализирую экран...")\n\n        loopJob = serviceScope.launch {\n            runLoop(incomingReply)\n        }\n    }\n\n    fun approvePendingAction() {\n        val action = AgentState.pendingAction.value ?: return\n        AgentState.setPendingAction(null)\n        AgentState.setStatus(Status.RUNNING, "Подтверждено, отправляю...")\n        loopJob = serviceScope.launch {\n            executeAction(action, bypassedApproval = true)\n            delay(1500)\n            runLoop(null)\n        }\n    }\n\n    fun rejectPendingAction() {\n        stopAgent("Отправка сообщения отменена пользователем.")\n    }\n\n    fun stopAgent(reason: String) {\n        loopJob?.cancel()\n        val report = buildString {\n            appendLine("Выполнение остановлено: $reason")\n            appendLine("
+Выполненные шаги:")\n            AgentState.actionLog.forEachIndexed { idx, s -> appendLine("${idx + 1}. $s") }\n        }\n        AgentState.finishTask(report, aborted = true)\n        returnToAgentApp()\n    }\n\n    private suspend fun runLoop(initialReply: String?) {\n        var replyContext = initialReply\n        while (currentCoroutineContext().isActive && AgentState.stepCount < 35) {\n            AgentState.stepCount++\n            val uiJson = dumpScreenUi()\n            val historyText = AgentState.actionLog.takeLast(12).joinToString("
+")\n\n            AgentState.setStatus(Status.RUNNING, "Шаг ${AgentState.stepCount}: думаю...")\n            val result = gemini.decideNextStep(\n                goal = AgentState.currentGoal,\n                uiDumpJson = uiJson,\n                historySummary = historyText,\n                incomingReply = replyContext\n            )\n            replyContext = null\n\n            val action = result.getOrElse { err ->\n                stopAgent("Ошибка API: ${err.message}")\n                return\n            }\n\n            if (action.thought.isNotEmpty()) {\n                AgentState.addLog(action.thought)\n            }\n\n            val isSendClick = action.action == "click" && lastTypedText.isNotEmpty() && isLikelySendButton(action.x, action.y)\n            if (isSendClick) {\n                AgentState.setPendingAction(action.copy(text = lastTypedText))\n                AgentState.setStatus(Status.AWAITING_APPROVAL, "Жду подтверждения отправки")\n                return\n            }\n\n            val shouldContinue = executeAction(action, bypassedApproval = false)\n            if (!shouldContinue) return\n\n            delay(1800)\n        }\n\n        if (AgentState.stepCount >= 35) {\n            stopAgent("Достигнут лимит шагов (35) для безопасности.")\n        }\n    }\n\n    private suspend fun executeAction(action: AgentAction, bypassedApproval: Boolean): Boolean {\n        when (action.action) {\n            "open_app" -> {\n                val launchIntent = packageManager.getLaunchIntentForPackage(action.packageName)\n                if (launchIntent != null) {\n                    launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)\n                    startActivity(launchIntent)\n                    AgentState.addLog("Открываю приложение ${action.packageName}")\n                } else {\n                    AgentState.addLog("Не удалось открыть ${action.packageName}")\n                }\n                return true\n            }\n\n            "click" -> {\n                performTap(action.x, action.y)\n                if (bypassedApproval) {\n                    AgentState.addLog("Отправил сообщение: «$lastTypedText»")
                     lastTypedText = ""
                 }
                 return true
             }
 
-            "type" -> {
-                performTap(action.x, action.y)
-                delay(400)
-                setTextAtCoordinates(action.x, action.y, action.text)
-                lastTypedText = action.text
-                AgentState.addLog("Набрал текст: «${action.text}»")
-                return true
-            }
-
-            "swipe" -> {
-                performSwipe(action.x, action.y, action.x2, action.y2)
-                return true
-            }
-
-            "back" -> {
-                performGlobalAction(GLOBAL_ACTION_BACK)
-                return true
-            }
-
-            "home" -> {
-                performGlobalAction(GLOBAL_ACTION_HOME)
-                return true
-            }
-
-            "wait_reply" -> {
-                AgentState.expectedSender = action.contactName
-                AgentState.expectedPackage = action.targetApp
-                AgentState.addLog("Сворачиваюсь и жду ответа от «${action.contactName}» в фоне...")
-                AgentState.setStatus(Status.WAITING_FOR_REPLY, "Жду ответ от ${action.contactName}")
-                returnToAgentApp()
-                return false
-            }
-
-            "done" -> {
-                val fullReport = buildString {
-                    appendLine(action.report.ifEmpty { "Задача выполнена." })
-                    appendLine("
---- Лог действий ---")
-                    AgentState.actionLog.forEachIndexed { i, step ->
-                        appendLine("${i + 1}. $step")
+            "type" -> {\n                performTap(action.x, action.y)\n                delay(400)\n                setTextAtCoordinates(action.x, action.y, action.text)\n                lastTypedText = action.text\n                AgentState.addLog("Набрал текст: «${action.text}»")\n                return true\n            }\n\n            "swipe" -> {\n                performSwipe(action.x, action.y, action.x2, action.y2)\n                return true\n            }\n\n            "back" -> {\n                performGlobalAction(GLOBAL_ACTION_BACK)\n                return true\n            }\n\n            "home" -> {\n                performGlobalAction(GLOBAL_ACTION_HOME)\n                return true\n            }\n\n            "wait_reply" -> {\n                AgentState.expectedSender = action.contactName\n                AgentState.expectedPackage = action.targetApp\n                AgentState.addLog("Сворачиваюсь и жду ответа от «${action.contactName}» в фоне...")\n                AgentState.setStatus(Status.WAITING_FOR_REPLY, "Жду ответ от ${action.contactName}")\n                returnToAgentApp()\n                return false\n            }\n\n            "done" -> {\n                val fullReport = buildString {\n                    appendLine(action.report.ifEmpty { "Задача выполнена." })\n                    appendLine("
+--- Лог действий ---")\n                    AgentState.actionLog.forEachIndexed { i, step ->\n                        appendLine("${i + 1}. $step")
                     }
                 }
                 AgentState.finishTask(fullReport, aborted = false)
@@ -211,67 +62,7 @@ class AgentAccessibilityService : AccessibilityService() {
         val desc = (node.contentDescription?.toString() ?: "").lowercase()
         val txt = (node.text?.toString() ?: "").lowercase()
         val id = (node.viewIdResourceName ?: "").lowercase()
-        return desc.contains("отправ") || desc.contains("send") ||
-                txt.contains("отправ") || txt.contains("send") ||
-                id.contains("send")
-    }
-
-    private fun findNodeAt(node: AccessibilityNodeInfo?, x: Int, y: Int): AccessibilityNodeInfo? {
-        if (node == null) return null
-        val rect = Rect()
-        node.getBoundsInScreen(rect)
-        if (!rect.contains(x, y)) return null
-        for (i in 0 until node.childCount) {
-            val child = findNodeAt(node.getChild(i), x, y)
-            if (child != null) return child
-        }
-        return node
-    }
-
-    private fun setTextAtCoordinates(x: Int, y: Int, text: String) {
-        val root = rootInActiveWindow ?: return
-        val target = findEditableNode(root, x, y) ?: root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-        if (target != null) {
-            val args = Bundle().apply {
-                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
-            }
-            target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
-        }
-    }
-
-    private fun findEditableNode(node: AccessibilityNodeInfo?, x: Int, y: Int): AccessibilityNodeInfo? {
-        if (node == null) return null
-        val rect = Rect()
-        node.getBoundsInScreen(rect)
-        if (node.isEditable && rect.contains(x, y)) return node
-        for (i in 0 until node.childCount) {
-            val found = findEditableNode(node.getChild(i), x, y)
-            if (found != null) return found
-        }
-        return null
-    }
-
-    private fun performTap(x: Int, y: Int) {
-        val path = Path().apply { moveTo(x.toFloat(), y.toFloat()) }
-        val gesture = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0, 80))
-            .build()
-        dispatchGesture(gesture, null, null)
-    }
-
-    private fun performSwipe(x1: Int, y1: Int, x2: Int, y2: Int) {
-        val path = Path().apply {
-            moveTo(x1.toFloat(), y1.toFloat())
-            lineTo(x2.toFloat(), y2.toFloat())
-        }
-        val gesture = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0, 300))
-            .build()
-        dispatchGesture(gesture, null, null)
-    }
-
-    private fun dumpScreenUi(): String {
-        val root = rootInActiveWindow ?: return "[]"
+        return desc.contains("отправ") || desc.contains("send") ||\n                txt.contains("отправ") || txt.contains("send") ||\n                id.contains("send")\n    }\n\n    private fun findNodeAt(node: AccessibilityNodeInfo?, x: Int, y: Int): AccessibilityNodeInfo? {\n        if (node == null) return null\n        val rect = Rect()\n        node.getBoundsInScreen(rect)\n        if (!rect.contains(x, y)) return null\n        for (i in 0 until node.childCount) {\n            val child = findNodeAt(node.getChild(i), x, y)\n            if (child != null) return child\n        }\n        return node\n    }\n\n    private fun setTextAtCoordinates(x: Int, y: Int, text: String) {\n        val root = rootInActiveWindow ?: return\n        val target = findEditableNode(root, x, y) ?: root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)\n        if (target != null) {\n            val args = Bundle().apply {\n                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)\n            }\n            target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)\n        }\n    }\n\n    private fun findEditableNode(node: AccessibilityNodeInfo?, x: Int, y: Int): AccessibilityNodeInfo? {\n        if (node == null) return null\n        val rect = Rect()\n        node.getBoundsInScreen(rect)\n        if (node.isEditable && rect.contains(x, y)) return node\n        for (i in 0 until node.childCount) {\n            val found = findEditableNode(node.getChild(i), x, y)\n            if (found != null) return found\n        }\n        return null\n    }\n\n    private fun performTap(x: Int, y: Int) {\n        val path = Path().apply { moveTo(x.toFloat(), y.toFloat()) }\n        val gesture = GestureDescription.Builder()\n            .addStroke(GestureDescription.StrokeDescription(path, 0, 80))\n            .build()\n        dispatchGesture(gesture, null, null)\n    }\n\n    private fun performSwipe(x1: Int, y1: Int, x2: Int, y2: Int) {\n        val path = Path().apply {\n            moveTo(x1.toFloat(), y1.toFloat())\n            lineTo(x2.toFloat(), y2.toFloat())\n        }\n        val gesture = GestureDescription.Builder()\n            .addStroke(GestureDescription.StrokeDescription(path, 0, 300))\n            .build()\n        dispatchGesture(gesture, null, null)\n    }\n\n    private fun dumpScreenUi(): String {\n        val root = rootInActiveWindow ?: return "[]"
         val elements = JSONArray()
         traverseNode(root, elements)
         return elements.toString()
@@ -289,12 +80,7 @@ class AgentAccessibilityService : AccessibilityService() {
             node.getBoundsInScreen(rect)
             if (rect.width() > 0 && rect.height() > 0) {
                 val obj = JSONObject().apply {
-                    if (text.isNotEmpty()) put("text", text.take(120))
-                    if (desc.isNotEmpty()) put("desc", desc.take(80))
-                    if (isClickable) put("click", true)
-                    if (isEditable) put("input", true)
-                    put("x", rect.centerX())
-                    put("y", rect.centerY())
+                    if (text.isNotEmpty()) put("text", text.take(120))\n                    if (desc.isNotEmpty()) put("desc", desc.take(80))\n                    if (isClickable) put("click", true)\n                    if (isEditable) put("input", true)\n                    put("x", rect.centerX())\n                    put("y", rect.centerY())
                 }
                 out.put(obj)
             }
