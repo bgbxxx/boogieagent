@@ -38,6 +38,8 @@ class GeminiApiClient(private val prefs: PrefsManager) {
 - Telegram: org.telegram.messenger
 - ExteraGram: com.exteragram.messenger
 - Часы / Будильник: com.android.deskclock
+- Chrome (браузер): com.android.chrome
+- Яндекс Браузер: com.yandex.browser
 
 ПРАВИЛА РАБОТЫ:
 1. Анализируй текущее состояние экрана (список UI-элементов с текстом, описанием и координатами центра x, y).
@@ -106,7 +108,8 @@ class GeminiApiClient(private val prefs: PrefsManager) {
 
                 client.newCall(request).execute().use { response ->
                     val bodyStr = response.body?.string() ?: ""
-                    if (response.code == 429) {
+                    if (response.code == 429 || response.code == 503 || response.code == 500) {
+                        Thread.sleep(1500)
                         lastError = Exception("Лимит запросов (429) на ключе #${attempt + 1}")
                         return@use
                     }
