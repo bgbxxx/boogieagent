@@ -65,7 +65,7 @@ class OverlayService : Service() {
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(28, 20, 28, 20)
+            setPadding(28, 18, 24, 18)
             background = GradientDrawable().apply {
                 setColor(Color.parseColor("#E616161D"))
                 cornerRadius = 36f
@@ -73,12 +73,31 @@ class OverlayService : Service() {
             }
         }
 
+        val headerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
         val statusTv = TextView(this).apply {
             setTextColor(Color.WHITE)
             textSize = 13f
             text = "Boogie Agent: готов"
-            maxWidth = 650
+            maxWidth = 560
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
+
+        val closeBtn = TextView(this).apply {
+            text = "✕"
+            textSize = 16f
+            setTextColor(Color.parseColor("#AAAAAA"))
+            setPadding(24, 4, 8, 4)
+            setOnClickListener {
+                stopSelf()
+            }
+        }
+
+        headerRow.addView(statusTv)
+        headerRow.addView(closeBtn)
 
         val previewTv = TextView(this).apply {
             setTextColor(Color.parseColor("#E0E0E0"))
@@ -106,6 +125,7 @@ class OverlayService : Service() {
             text = "СТОП"
             textSize = 12f
             setTextColor(Color.parseColor("#FF5252"))
+            visibility = View.GONE
             setOnClickListener {
                 AgentAccessibilityService.instance?.stopAgent("Нажата кнопка СТОП на пульте")
             }
@@ -113,7 +133,7 @@ class OverlayService : Service() {
 
         btnRow.addView(approveBtn)
         btnRow.addView(stopBtn)
-        root.addView(statusTv)
+        root.addView(headerRow)
         root.addView(previewTv)
         root.addView(btnRow)
 
@@ -177,7 +197,11 @@ class OverlayService : Service() {
 
     override fun onDestroy() {
         scope.cancel()
-        overlayView?.let { windowManager.removeView(it) }
+        overlayView?.let {
+            if (it.isAttachedToWindow) {
+                windowManager.removeView(it)
+            }
+        }
         super.onDestroy()
     }
 
