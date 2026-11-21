@@ -236,9 +236,13 @@ class AgentAccessibilityService : AccessibilityService() {
     }
 
     private fun performTap(x: Int, y: Int) {
+        val root = rootInActiveWindow
+        var target = findNodeAt(root, x, y)
+        while (target != null && !target.isClickable) { target = target.parent }
+        if (target != null && target.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return
         val path = Path().apply { moveTo(x.toFloat(), y.toFloat()) }
         val gesture = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0, 80))
+            .addStroke(GestureDescription.StrokeDescription(path, 0, 120))
             .build()
         dispatchGesture(gesture, null, null)
     }
