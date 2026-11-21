@@ -53,6 +53,7 @@ class OverlayService : Service() {
     }
 
     private fun createOverlay() {
+        val pal = DynamicTheme.getPalette(this)
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -69,9 +70,9 @@ class OverlayService : Service() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(12), dp(14), dp(12))
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#F21D1B20"))
+                setColor((pal.surfaceContainer and 0x00FFFFFF) or (0xF2 shl 24))
                 cornerRadius = dp(26).toFloat()
-                setStroke(dp(1), Color.parseColor("#D0BCFF"))
+                setStroke(dp(1), pal.primary)
             }
         }
 
@@ -86,12 +87,12 @@ class OverlayService : Service() {
             }
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(Color.parseColor("#D0BCFF"))
+                setColor(pal.primary)
             }
         }
 
         val statusTv = TextView(this).apply {
-            setTextColor(Color.parseColor("#E6E0E9"))
+            setTextColor(pal.onSurface)
             textSize = 13f
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             text = "Boogie Agent: готов"
@@ -102,7 +103,7 @@ class OverlayService : Service() {
         val closeBtn = TextView(this).apply {
             text = "✕"
             textSize = 14f
-            setTextColor(Color.parseColor("#CAC4D0"))
+            setTextColor(pal.onSurfaceVariant)
             gravity = Gravity.CENTER
             setPadding(dp(10), dp(4), dp(6), dp(4))
             setOnClickListener {
@@ -115,13 +116,13 @@ class OverlayService : Service() {
         headerRow.addView(closeBtn)
 
         val previewTv = TextView(this).apply {
-            setTextColor(Color.parseColor("#E8DEF8"))
+            setTextColor(pal.onSecondaryContainer)
             textSize = 13f
             setPadding(dp(12), dp(10), dp(12), dp(10))
             visibility = View.GONE
             maxWidth = dp(250)
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#2B2930"))
+                setColor(pal.surfaceContainerHigh)
                 cornerRadius = dp(16).toFloat()
             }
             layoutParams = LinearLayout.LayoutParams(
@@ -142,11 +143,11 @@ class OverlayService : Service() {
             text = "Отправить"
             textSize = 12.5f
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            setTextColor(Color.parseColor("#381E72"))
+            setTextColor(pal.onPrimary)
             setPadding(dp(16), dp(8), dp(16), dp(8))
             visibility = View.GONE
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#D0BCFF"))
+                setColor(pal.primary)
                 cornerRadius = dp(20).toFloat()
             }
             layoutParams = LinearLayout.LayoutParams(
@@ -234,7 +235,7 @@ class OverlayService : Service() {
                         stopBtn.visibility = View.GONE
                     }
                     else -> {
-                        dotDrawable?.setColor(Color.parseColor("#D0BCFF"))
+                        dotDrawable?.setColor(pal.primary)
                         previewTv.visibility = View.GONE
                         approveBtn.visibility = View.GONE
                         stopBtn.visibility = View.GONE

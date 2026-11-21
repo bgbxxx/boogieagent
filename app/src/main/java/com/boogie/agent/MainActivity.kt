@@ -25,20 +25,30 @@ class MainActivity : AppCompatActivity() {
     private lateinit var chatContainer: LinearLayout
     private lateinit var scrollView: ScrollView
 
-    // MD3 Expressive Dark Tonal Palette
-    private val bgSurface = Color.parseColor("#0E0D13")
-    private val surfaceContainer = Color.parseColor("#1D1B20")
-    private val surfaceContainerHigh = Color.parseColor("#2B2930")
-    private val primaryColor = Color.parseColor("#D0BCFF")
-    private val onPrimaryColor = Color.parseColor("#381E72")
-    private val secondaryContainer = Color.parseColor("#4A4458")
-    private val onSecondaryContainer = Color.parseColor("#E8DEF8")
-    private val onSurface = Color.parseColor("#E6E0E9")
-    private val onSurfaceVariant = Color.parseColor("#CAC4D0")
-    private val outlineVariant = Color.parseColor("#49454F")
+    private var bgSurface = 0
+    private var surfaceContainer = 0
+    private var surfaceContainerHigh = 0
+    private var primaryColor = 0
+    private var onPrimaryColor = 0
+    private var secondaryContainer = 0
+    private var onSecondaryContainer = 0
+    private var onSurface = 0
+    private var onSurfaceVariant = 0
+    private var outlineVariant = 0
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val p = DynamicTheme.getPalette(this)
+        bgSurface = p.bgSurface
+        surfaceContainer = p.surfaceContainer
+        surfaceContainerHigh = p.surfaceContainerHigh
+        primaryColor = p.primary
+        onPrimaryColor = p.onPrimary
+        secondaryContainer = p.secondaryContainer
+        onSecondaryContainer = p.onSecondaryContainer
+        onSurface = p.onSurface
+        onSurfaceVariant = p.onSurfaceVariant
+        outlineVariant = p.outlineVariant
         window.statusBarColor = bgSurface
         window.navigationBarColor = bgSurface
         prefs = PrefsManager(this)
@@ -71,7 +81,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val subtitleTv = TextView(this).apply {
-            text = "Автономный UI-агент • MD3 Expressive"
+            text = "Автономный UI-агент • Material You"
             textSize = 12f
             setTextColor(primaryColor)
         }
