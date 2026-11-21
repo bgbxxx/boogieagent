@@ -220,6 +220,9 @@ class AgentAccessibilityService : AccessibilityService() {
                 putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
             }
             target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                target.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+            }
         }
     }
 
@@ -239,7 +242,11 @@ class AgentAccessibilityService : AccessibilityService() {
         val root = rootInActiveWindow
         var target = findNodeAt(root, x, y)
         while (target != null && !target.isClickable) { target = target.parent }
-        if (target != null && target.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return
+        val desc = (target?.contentDescription?.toString() ?: "").lowercase()
+        val id = (target?.viewIdResourceName ?: "").lowercase()
+        if (target != null && (desc.contains("send") || desc.contains("отправ") || id.contains("send"))) {
+            if (target.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return
+        }
         val path = Path().apply { moveTo(x.toFloat(), y.toFloat()) }
         val gesture = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(path, 0, 120))
