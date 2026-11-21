@@ -14,7 +14,7 @@ class GeminiApiClient(private val prefs: PrefsManager) {
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS)
-        .readTimeout(45, TimeUnit.SECONDS)
+        .readTimeout(12, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)
         .build()
 
@@ -93,7 +93,7 @@ class GeminiApiClient(private val prefs: PrefsManager) {
                     put("parts", JSONArray().put(JSONObject().put("text", userMessage)))
                 }))
                 put("generationConfig", JSONObject().apply {
-                    put("temperature", 0.2)
+                    put("temperature", 0.2); put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
                     put("responseMimeType", "application/json")
                 })
             }
