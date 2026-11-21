@@ -97,7 +97,7 @@ class GeminiApiClient(private val prefs: PrefsManager) {
                     put("parts", JSONArray().put(JSONObject().put("text", userMessage)))
                 }))
                 put("generationConfig", JSONObject().apply {
-                    put("temperature", 0.2); put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
+                    put("temperature", 0.2); if (!model.contains("lite")) put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
                     put("responseMimeType", "application/json")
                 })
             }
