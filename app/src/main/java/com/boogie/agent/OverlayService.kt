@@ -6,6 +6,7 @@ import android.app.Service
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.IBinder
@@ -13,7 +14,6 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
-import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.app.NotificationCompat
@@ -32,6 +32,8 @@ class OverlayService : Service() {
         createOverlay()
     }
 
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
     private fun startForegroundNotification() {
         val channelId = "boogie_agent_overlay"
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -44,7 +46,7 @@ class OverlayService : Service() {
         }
         val notif = NotificationCompat.Builder(this, channelId)
             .setContentTitle("Boogie Agent активен")
-            .setContentText("Плавающий пульт управления поверх окон")
+            .setContentText("Плавающий пульт MD3 Expressive поверх окон")
             .setSmallIcon(android.R.drawable.ic_dialog_info)
             .build()
         startForeground(101, notif)
@@ -59,17 +61,17 @@ class OverlayService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = 40
-            y = 180
+            x = dp(16)
+            y = dp(72)
         }
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(28, 18, 24, 18)
+            setPadding(dp(16), dp(12), dp(14), dp(12))
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#E616161D"))
-                cornerRadius = 36f
-                setStroke(2, Color.parseColor("#BB86FC"))
+                setColor(Color.parseColor("#F21D1B20"))
+                cornerRadius = dp(26).toFloat()
+                setStroke(dp(1), Color.parseColor("#D0BCFF"))
             }
         }
 
@@ -78,54 +80,97 @@ class OverlayService : Service() {
             gravity = Gravity.CENTER_VERTICAL
         }
 
+        val statusDot = View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(9), dp(9)).apply {
+                marginEnd = dp(10)
+            }
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.parseColor("#D0BCFF"))
+            }
+        }
+
         val statusTv = TextView(this).apply {
-            setTextColor(Color.WHITE)
+            setTextColor(Color.parseColor("#E6E0E9"))
             textSize = 13f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             text = "Boogie Agent: готов"
-            maxWidth = 560
+            maxWidth = dp(220)
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
 
         val closeBtn = TextView(this).apply {
             text = "✕"
-            textSize = 16f
-            setTextColor(Color.parseColor("#AAAAAA"))
-            setPadding(24, 4, 8, 4)
+            textSize = 14f
+            setTextColor(Color.parseColor("#CAC4D0"))
+            gravity = Gravity.CENTER
+            setPadding(dp(10), dp(4), dp(6), dp(4))
             setOnClickListener {
                 stopSelf()
             }
         }
 
+        headerRow.addView(statusDot)
         headerRow.addView(statusTv)
         headerRow.addView(closeBtn)
 
         val previewTv = TextView(this).apply {
-            setTextColor(Color.parseColor("#E0E0E0"))
+            setTextColor(Color.parseColor("#E8DEF8"))
             textSize = 13f
-            setPadding(0, 12, 0, 12)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
             visibility = View.GONE
-            maxWidth = 650
+            maxWidth = dp(250)
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#2B2930"))
+                cornerRadius = dp(16).toFloat()
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(8)
+            }
         }
 
         val btnRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(0, 8, 0, 0)
+            gravity = Gravity.END
+            setPadding(0, dp(10), 0, 0)
         }
 
-        val approveBtn = Button(this).apply {
+        val approveBtn = TextView(this).apply {
             text = "Отправить"
-            textSize = 12f
+            textSize = 12.5f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setTextColor(Color.parseColor("#381E72"))
+            setPadding(dp(16), dp(8), dp(16), dp(8))
             visibility = View.GONE
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#D0BCFF"))
+                cornerRadius = dp(20).toFloat()
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                marginEnd = dp(8)
+            }
             setOnClickListener {
                 AgentAccessibilityService.instance?.approvePendingAction()
             }
         }
 
-        val stopBtn = Button(this).apply {
-            text = "СТОП"
-            textSize = 12f
-            setTextColor(Color.parseColor("#FF5252"))
+        val stopBtn = TextView(this).apply {
+            text = "Стоп"
+            textSize = 12.5f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setTextColor(Color.parseColor("#601410"))
+            setPadding(dp(16), dp(8), dp(16), dp(8))
             visibility = View.GONE
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#F2B8B5"))
+                cornerRadius = dp(20).toFloat()
+            }
             setOnClickListener {
                 AgentAccessibilityService.instance?.stopAgent("Нажата кнопка СТОП на пульте")
             }
@@ -166,8 +211,10 @@ class OverlayService : Service() {
         scope.launch {
             AgentState.status.collect { st ->
                 statusTv.text = AgentState.currentStepText.value
+                val dotDrawable = statusDot.background as? GradientDrawable
                 when (st) {
                     Status.AWAITING_APPROVAL -> {
+                        dotDrawable?.setColor(Color.parseColor("#F2B8B5"))
                         val msg = AgentState.pendingAction.value?.text ?: ""
                         previewTv.text = "Подтверди отправку:\n«$msg»"
                         previewTv.visibility = View.VISIBLE
@@ -175,11 +222,19 @@ class OverlayService : Service() {
                         stopBtn.visibility = View.VISIBLE
                     }
                     Status.RUNNING -> {
+                        dotDrawable?.setColor(Color.parseColor("#A8C7FA"))
                         previewTv.visibility = View.GONE
                         approveBtn.visibility = View.GONE
                         stopBtn.visibility = View.VISIBLE
                     }
+                    Status.COMPLETED -> {
+                        dotDrawable?.setColor(Color.parseColor("#B5F1CC"))
+                        previewTv.visibility = View.GONE
+                        approveBtn.visibility = View.GONE
+                        stopBtn.visibility = View.GONE
+                    }
                     else -> {
+                        dotDrawable?.setColor(Color.parseColor("#D0BCFF"))
                         previewTv.visibility = View.GONE
                         approveBtn.visibility = View.GONE
                         stopBtn.visibility = View.GONE

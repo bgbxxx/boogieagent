@@ -1,10 +1,18 @@
 package com.boogie.agent
 
+import android.animation.ObjectAnimator
+import android.animation.PropertyValuesHolder
 import android.content.Intent
 import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.animation.OvershootInterpolator
 import android.widget.*
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
@@ -14,65 +22,179 @@ import kotlinx.coroutines.launch
 class MainActivity : AppCompatActivity() {
 
     private lateinit var prefs: PrefsManager
-    private lateinit var chatLogTv: TextView
+    private lateinit var chatContainer: LinearLayout
     private lateinit var scrollView: ScrollView
+
+    // MD3 Expressive Dark Tonal Palette
+    private val bgSurface = Color.parseColor("#0E0D13")
+    private val surfaceContainer = Color.parseColor("#1D1B20")
+    private val surfaceContainerHigh = Color.parseColor("#2B2930")
+    private val primaryColor = Color.parseColor("#D0BCFF")
+    private val onPrimaryColor = Color.parseColor("#381E72")
+    private val secondaryContainer = Color.parseColor("#4A4458")
+    private val onSecondaryContainer = Color.parseColor("#E8DEF8")
+    private val onSurface = Color.parseColor("#E6E0E9")
+    private val onSurfaceVariant = Color.parseColor("#CAC4D0")
+    private val outlineVariant = Color.parseColor("#49454F")
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.statusBarColor = bgSurface
+        window.navigationBarColor = bgSurface
         prefs = PrefsManager(this)
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor("#0F0F14"))
-            setPadding(32, 48, 32, 32)
+            setBackgroundColor(bgSurface)
+            setPadding(dp(16), dp(16), dp(16), dp(14))
         }
 
+        // Expressive Top App Bar
         val topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(4), dp(4), dp(4), dp(14))
         }
 
-        val permsBtn = Button(this).apply {
-            text = "Права (OriginOS)"
+        val titleCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+
+        val titleTv = TextView(this).apply {
+            text = "Boogie Agent"
+            textSize = 24f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setTextColor(onSurface)
+            letterSpacing = -0.02f
+        }
+
+        val subtitleTv = TextView(this).apply {
+            text = "Автономный UI-агент • MD3 Expressive"
+            textSize = 12f
+            setTextColor(primaryColor)
+        }
+
+        titleCol.addView(titleTv)
+        titleCol.addView(subtitleTv)
+
+        val permsBtn = createPillButton("Права", secondaryContainer, onSecondaryContainer).apply {
             setOnClickListener { showPermissionsDialog() }
         }
 
-        val keysBtn = Button(this).apply {
-            text = "API и Память"
+        val spacer = View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(8), 1)
+        }
+
+        val keysBtn = createPillButton("API и Память", primaryColor, onPrimaryColor).apply {
             setOnClickListener { showSettingsDialog() }
         }
 
+        topBar.addView(titleCol)
         topBar.addView(permsBtn)
+        topBar.addView(spacer)
         topBar.addView(keysBtn)
 
+        // Feed / Chat Scroll Area
         scrollView = ScrollView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 0,
                 1f
             )
-            setPadding(0, 24, 0, 24)
+            isVerticalScrollBarEnabled = false
         }
 
-        chatLogTv = TextView(this).apply {
-            setTextColor(Color.parseColor("#ECECF1"))
-            textSize = 15f
-            text = "Привет! Настрой права и вставь API-ключ Gemini сверху, затем напиши любую задачу для смартфона."
+        chatContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(4), 0, dp(12))
         }
-        scrollView.addView(chatLogTv)
+        scrollView.addView(chatContainer)
 
-        val inputRow = LinearLayout(this).apply {
+        appendAgentCard(
+            "Готов к работе",
+            "Настрой права OriginOS, добавь ключи Gemini в «API и Память» и напиши любую задачу ниже — я сам открою нужное приложение, найду информацию и отправлю сообщение."
+        )
+
+        // Expressive Quick Chips Row
+        val chipsScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            setPadding(0, dp(6), 0, dp(10))
+        }
+        val chipsRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
         }
 
+        val presets = listOf(
+            "Погода в ExteraGram" to "Зайди в Chrome, найди погоду на завтра, потом открой ExteraGram и напиши ",
+            "Написать в ВК" to "Открой ВКонтакте, найди диалог с  и напиши ",
+            "Написать в Telegram" to "Открой Telegram, найди чат  и отправь ",
+            "Поставить будильник" to "Открой Часы и поставь будильник на 07:30"
+        )
+
         val goalInput = EditText(this).apply {
-            hint = "Напиши задачу (например: узнай в ВК у...)"
-            setHintTextColor(Color.GRAY)
-            setTextColor(Color.WHITE)
+            hint = "Опиши задачу для смартфона..."
+            setHintTextColor(onSurfaceVariant)
+            setTextColor(onSurface)
+            textSize = 15f
+            background = null
+            maxLines = 4
+            setPadding(dp(16), dp(12), dp(12), dp(12))
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
 
-        val runBtn = Button(this).apply {
+        presets.forEach { (label, template) ->
+            val chip = TextView(this).apply {
+                text = label
+                textSize = 12.5f
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                setTextColor(onSecondaryContainer)
+                setPadding(dp(14), dp(8), dp(14), dp(8))
+                background = GradientDrawable().apply {
+                    setColor(surfaceContainerHigh)
+                    cornerRadius = dp(20).toFloat()
+                    setStroke(dp(1), outlineVariant)
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    marginEnd = dp(8)
+                }
+                setOnClickListener {
+                    goalInput.setText(template)
+                    goalInput.setSelection(template.length)
+                    goalInput.requestFocus()
+                }
+            }
+            applySpringTouch(chip)
+            chipsRow.addView(chip)
+        }
+        chipsScroll.addView(chipsRow)
+
+        // Expressive Bottom Input Dock
+        val inputDock = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(6), dp(6), dp(8), dp(6))
+            background = GradientDrawable().apply {
+                setColor(surfaceContainer)
+                cornerRadius = dp(28).toFloat()
+                setStroke(dp(1), outlineVariant)
+            }
+        }
+
+        val runBtn = TextView(this).apply {
             text = "Пуск"
+            textSize = 14f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setTextColor(onPrimaryColor)
+            gravity = Gravity.CENTER
+            setPadding(dp(20), dp(12), dp(20), dp(12))
+            background = GradientDrawable().apply {
+                setColor(primaryColor)
+                cornerRadius = dp(22).toFloat()
+            }
             setOnClickListener {
                 val goal = goalInput.text.toString().trim()
                 if (goal.isEmpty()) return@setOnClickListener
@@ -83,17 +205,19 @@ class MainActivity : AppCompatActivity() {
                 }
                 startOverlayIfPermitted()
                 goalInput.setText("")
-                appendMessage("Ты: $goal")
+                appendUserBubble(goal)
                 AgentAccessibilityService.instance?.startGoal(goal)
             }
         }
+        applySpringTouch(runBtn)
 
-        inputRow.addView(goalInput)
-        inputRow.addView(runBtn)
+        inputDock.addView(goalInput)
+        inputDock.addView(runBtn)
 
         root.addView(topBar)
         root.addView(scrollView)
-        root.addView(inputRow)
+        root.addView(chipsScroll)
+        root.addView(inputDock)
         setContentView(root)
 
         startOverlayIfPermitted()
@@ -101,16 +225,119 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             AgentState.finalReport.collect { report ->
                 if (!report.isNullOrBlank()) {
-                    appendMessage("Агент (Отчёт):\n$report")
+                    appendAgentCard("Отчёт о выполнении", report)
                 }
             }
         }
     }
 
-    private fun appendMessage(msg: String) {
-        chatLogTv.append("\n\n$msg")
+    private fun createPillButton(label: String, bgColor: Int, fgColor: Int): TextView {
+        return TextView(this).apply {
+            text = label
+            textSize = 13f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setTextColor(fgColor)
+            setPadding(dp(16), dp(10), dp(16), dp(10))
+            background = GradientDrawable().apply {
+                setColor(bgColor)
+                cornerRadius = dp(24).toFloat()
+            }
+            applySpringTouch(this)
+        }
+    }
+
+    private fun appendUserBubble(text: String) {
+        val wrapper = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+            setPadding(dp(44), dp(6), 0, dp(6))
+        }
+        val bubble = TextView(this).apply {
+            this.text = text
+            textSize = 15f
+            setTextColor(onPrimaryColor)
+            setPadding(dp(18), dp(13), dp(18), dp(13))
+            background = GradientDrawable().apply {
+                setColor(primaryColor)
+                cornerRadii = floatArrayOf(
+                    dp(24).toFloat(), dp(24).toFloat(),
+                    dp(24).toFloat(), dp(24).toFloat(),
+                    dp(6).toFloat(), dp(6).toFloat(),
+                    dp(24).toFloat(), dp(24).toFloat()
+                )
+            }
+        }
+        wrapper.addView(bubble)
+        chatContainer.addView(wrapper)
+        scrollToBottom()
+    }
+
+    private fun appendAgentCard(header: String, body: String) {
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(15), dp(18), dp(15))
+            background = GradientDrawable().apply {
+                setColor(surfaceContainer)
+                cornerRadii = floatArrayOf(
+                    dp(24).toFloat(), dp(24).toFloat(),
+                    dp(24).toFloat(), dp(24).toFloat(),
+                    dp(24).toFloat(), dp(24).toFloat(),
+                    dp(6).toFloat(), dp(6).toFloat()
+                )
+                setStroke(dp(1), outlineVariant)
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(6)
+                bottomMargin = dp(6)
+                marginEnd = dp(24)
+            }
+        }
+
+        val headerTv = TextView(this).apply {
+            text = header
+            textSize = 13f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setTextColor(primaryColor)
+            setPadding(0, 0, 0, dp(6))
+        }
+
+        val bodyTv = TextView(this).apply {
+            text = body
+            textSize = 14.5f
+            setLineSpacing(dp(2).toFloat(), 1.05f)
+            setTextColor(onSurface)
+        }
+
+        card.addView(headerTv)
+        card.addView(bodyTv)
+        chatContainer.addView(card)
+        scrollToBottom()
+    }
+
+    private fun scrollToBottom() {
         scrollView.post { scrollView.fullScroll(ScrollView.FOCUS_DOWN) }
     }
+
+    private fun applySpringTouch(view: View) {
+        view.setOnTouchListener { v, event ->
+            when (event.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    v.animate().scaleX(0.94f).scaleY(0.94f).setDuration(90).start()
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    v.animate().scaleX(1f).scaleY(1f)
+                        .setInterpolator(OvershootInterpolator(2.2f))
+                        .setDuration(220).start()
+                }
+            }
+            false
+        }
+    }
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
     private fun startOverlayIfPermitted() {
         if (Settings.canDrawOverlays(this)) {
@@ -126,7 +353,7 @@ class MainActivity : AppCompatActivity() {
             "4. Настройки приложения (Автозапуск и батарея OriginOS)"
         )
         AlertDialog.Builder(this)
-            .setTitle("Настройка прав на iQOO Z10")
+            .setTitle("Права на iQOO Z10 (OriginOS 6)")
             .setItems(items) { _, which ->
                 when (which) {
                     0 -> startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
@@ -151,16 +378,16 @@ class MainActivity : AppCompatActivity() {
     private fun showSettingsDialog() {
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(40, 24, 40, 16)
+            setPadding(dp(20), dp(12), dp(20), dp(8))
+        }
+        val modelInput = EditText(this).apply {
+            hint = "gemini-3.8-flash"
+            setText(prefs.modelName)
         }
         val keysInput = EditText(this).apply {
             hint = "Бесплатные API-ключи Gemini (по одному на строку)"
             setText(prefs.apiKeysRaw)
             minLines = 3
-        }
-        val modelInput = EditText(this).apply {
-            hint = "gemini-3.8-flash"
-            setText(prefs.modelName)
         }
         val memInput = EditText(this).apply {
             hint = "Твой контекст и стиль общения"
@@ -169,13 +396,13 @@ class MainActivity : AppCompatActivity() {
         }
         layout.addView(TextView(this).apply { text = "Модель Gemini:" })
         layout.addView(modelInput)
-        layout.addView(TextView(this).apply { text = "API-ключи (ротация при 429):" })
+        layout.addView(TextView(this).apply { text = "API-ключи (ротация при 429):"; setPadding(0, dp(8), 0, 0) })
         layout.addView(keysInput)
-        layout.addView(TextView(this).apply { text = "Память агента о тебе:" })
+        layout.addView(TextView(this).apply { text = "Память агента о тебе:"; setPadding(0, dp(8), 0, 0) })
         layout.addView(memInput)
 
         AlertDialog.Builder(this)
-            .setTitle("Настройки Gemini")
+            .setTitle("Настройки Gemini и Памяти")
             .setView(layout)
             .setPositiveButton("Сохранить") { _, _ ->
                 prefs.modelName = modelInput.text.toString().trim().ifEmpty { "gemini-3.8-flash" }
