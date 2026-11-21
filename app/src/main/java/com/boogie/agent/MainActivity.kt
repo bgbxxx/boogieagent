@@ -46,6 +46,7 @@ class MainActivity : AppCompatActivity() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(bgSurface)
+            fitsSystemWindows = true
             setPadding(dp(16), dp(16), dp(16), dp(14))
         }
 
