@@ -57,7 +57,7 @@ class GeminiApiClient(private val prefs: PrefsManager) {
 
 Формат ответа (строго JSON):
 {
-  "thought": "краткое объяснение текущего шага на русском",
+  "thought": "3-5 слов о шаге",
   "action": "open_app|click|type|swipe|back|home|wait_reply|done",
   "packageName": "",
   "x": 0,
@@ -97,7 +97,8 @@ class GeminiApiClient(private val prefs: PrefsManager) {
                     put("parts", JSONArray().put(JSONObject().put("text", userMessage)))
                 }))
                 put("generationConfig", JSONObject().apply {
-                    put("temperature", 0.2); if (!model.contains("lite")) put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
+                    put("temperature", 0.1)
+                    put("maxOutputTokens", 220); if (!model.contains("lite")) put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
                     put("responseMimeType", "application/json")
                 })
             }

@@ -65,7 +65,7 @@ class AgentAccessibilityService : AccessibilityService() {
         AgentState.setStatus(Status.RUNNING, "Подтверждено, отправляю...")
         loopJob = serviceScope.launch {
             executeAction(action, bypassedApproval = true)
-            delay(1500)
+            delay(700)
             runLoop(null)
         }
     }
@@ -78,7 +78,6 @@ class AgentAccessibilityService : AccessibilityService() {
             AgentState.actionLog.forEachIndexed { idx, s -> appendLine("${idx + 1}. $s") }
         }
         AgentState.finishTask(report, aborted = true)
-        returnToAgentApp()
     }
 
     private suspend fun runLoop(initialReply: String?) {
@@ -116,7 +115,7 @@ class AgentAccessibilityService : AccessibilityService() {
             val shouldContinue = executeAction(action, bypassedApproval = false)
             if (!shouldContinue) return
 
-            delay(1800)
+            delay(750)
         }
 
         if (AgentState.stepCount >= 35) {
@@ -147,7 +146,7 @@ class AgentAccessibilityService : AccessibilityService() {
             }
             "type" -> {
                 performTap(action.x, action.y)
-                delay(400)
+                delay(200)
                 setTextAtCoordinates(action.x, action.y, action.text)
                 lastTypedText = action.text
                 AgentState.addLog("Набрал текст: «${action.text}»")
@@ -312,7 +311,7 @@ class AgentAccessibilityService : AccessibilityService() {
     }
 
     private fun traverseNode(node: AccessibilityNodeInfo?, out: JSONArray) {
-        if (node == null || out.length() > 90) return
+        if (node == null || out.length() > 55 || !node.isVisibleToUser) return
         val text = node.text?.toString()?.trim() ?: ""
         val desc = node.contentDescription?.toString()?.trim() ?: ""
         val isClickable = node.isClickable
