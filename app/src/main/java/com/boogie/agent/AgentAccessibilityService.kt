@@ -33,6 +33,7 @@ class AgentAccessibilityService : AccessibilityService() {
     private var lastTypedText: String = ""
     private var lastActionSig: String = ""
     private var repeatCount: Int = 0
+    @Volatile private var uiUpdateSignal: CompletableDeferred<Unit>? = null
     private val nodeMap = mutableMapOf<String, AccessibilityNodeInfo>()
 
     override fun onServiceConnected() {
@@ -42,7 +43,24 @@ class AgentAccessibilityService : AccessibilityService() {
         gemini = GeminiApiClient(prefs)
     }
 
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        val type = event?.eventType ?: return
+        if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
+            type == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
+        ) {
+            uiUpdateSignal?.complete(Unit)
+        }
+    }
+
+    private suspend fun waitForUiUpdate(maxWaitMs: Long, minSettleMs: Long = 130L) {
+        val deferred = CompletableDeferred<Unit>()
+        uiUpdateSignal = deferred
+        withTimeoutOrNull(maxWaitMs) {
+            deferred.await()
+        }
+        uiUpdateSignal = null
+        delay(minSettleMs)
+    }
 
     override fun onInterrupt() {
         stopAgent("Служба Accessibility прервана системой")
@@ -192,9 +210,9 @@ class AgentAccessibilityService : AccessibilityService() {
                 if (!shouldContinue) return
 
                 if (idx < actionsBatch.lastIndex) {
-                    delay(320)
+                    waitForUiUpdate(350L, 100L)
                 } else {
-                    delay(650)
+                    waitForUiUpdate(750L, 130L)
                 }
             }
         }
@@ -226,7 +244,7 @@ class AgentAccessibilityService : AccessibilityService() {
             "web_search" -> {
                 val ok = executeWebSearch(action.text)
                 AgentState.addLog(if (ok) "Открыл в браузере: ${action.text}" else "Не удалось открыть браузер")
-                delay(1200)
+                waitForUiUpdate(1200L, 180L)
                 return true
             }
             "dial" -> {
@@ -238,7 +256,7 @@ class AgentAccessibilityService : AccessibilityService() {
             "open_app" -> {
                 val ok = launchAppSmart(action.packageName)
                 AgentState.addLog(if (ok) "Открыл приложение: ${action.packageName}" else "Не удалось найти приложение: ${action.packageName}")
-                delay(900)
+                waitForUiUpdate(1100L, 160L)
                 return true
             }
             "click" -> {
@@ -248,7 +266,7 @@ class AgentAccessibilityService : AccessibilityService() {
                     AgentState.addLog("Отправил сообщение: «$lastTypedText»")
                     lastTypedText = ""
                 }
-                if (wasSend) delay(900)
+                if (wasSend) waitForUiUpdate(1100L, 160L)
                 return true
             }
             "type" -> {
@@ -626,12 +644,12 @@ class AgentAccessibilityService : AccessibilityService() {
                 val id = "n${out.length() + 1}"
                 nodeMap[id] = node
                 val obj = JSONObject().apply {
-                    put("id", id)
-                    if (text.isNotEmpty()) put("text", text.take(120))
-                    if (desc.isNotEmpty()) put("desc", desc.take(80))
-                    if (isClickable) put("click", true)
-                    if (isEditable) put("input", true)
-                    if (isCheckable) put("checked", node.isChecked)
+                    put("i", id)
+                    if (text.isNotEmpty()) put("t", text.take(110))
+                    if (desc.isNotEmpty()) put("d", desc.take(75))
+                    if (isClickable) put("c", 1)
+                    if (isEditable) put("e", 1)
+                    if (isCheckable) put("k", node.isChecked)
                     put("x", rect.centerX())
                     put("y", rect.centerY())
                 }
