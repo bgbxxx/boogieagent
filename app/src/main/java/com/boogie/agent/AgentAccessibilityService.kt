@@ -489,6 +489,7 @@ class AgentAccessibilityService : AccessibilityService() {
                 putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
             }
             target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+            delay(260)
             val pkg = (rootInActiveWindow?.packageName?.toString() ?: "").lowercase()
             val isMessenger = pkg.contains("telegram") || pkg.contains("exteragram") || pkg.contains("vkontakte") || pkg.contains("whatsapp")
             if (!isMessenger && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -596,7 +597,7 @@ class AgentAccessibilityService : AccessibilityService() {
         val desc = (node.contentDescription?.toString() ?: "").lowercase()
         val txt = (node.text?.toString() ?: "").lowercase()
         val id = (node.viewIdResourceName ?: "").lowercase()
-        val isSend = (desc.contains("отправ") || desc.contains("send") || txt == "отправить" || txt == "send" || id.contains("send"))
+        val isSend = (desc.contains("отправ") || desc.contains("send") || desc.contains("submit") || txt == "отправить" || txt == "send" || txt == "submit" || id.contains("send") || id.contains("submit"))
         val isEmoji = (desc.contains("эмодзи") || desc.contains("emoji") || desc.contains("стикер") || desc.contains("sticker") || desc.contains("клавиатур"))
         if (isSend && !isEmoji) {
             val rect = Rect()
