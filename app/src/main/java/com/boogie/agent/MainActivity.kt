@@ -425,12 +425,18 @@ class MainActivity : AppCompatActivity() {
             setText(prefs.userMemory)
             minLines = 3
         }
+        val autoSendSwitch = com.google.android.material.switchmaterial.SwitchMaterial(this).apply {
+            text = "Отправлять сообщения без подтверждения"
+            isChecked = prefs.autoSendMessages
+            setPadding(0, dp(12), 0, dp(4))
+        }
         layout.addView(TextView(this).apply { text = "Модель Gemini:" })
         layout.addView(modelInput)
         layout.addView(TextView(this).apply { text = "API-ключи (ротация при 429):"; setPadding(0, dp(8), 0, 0) })
         layout.addView(keysInput)
         layout.addView(TextView(this).apply { text = "Память агента о тебе:"; setPadding(0, dp(8), 0, 0) })
         layout.addView(memInput)
+        layout.addView(autoSendSwitch)
 
         AlertDialog.Builder(this)
             .setTitle("Настройки Gemini и Памяти")
@@ -439,6 +445,7 @@ class MainActivity : AppCompatActivity() {
                 prefs.modelName = modelInput.text.toString().trim().ifEmpty { "gemini-3.8-flash" }
                 prefs.apiKeysRaw = keysInput.text.toString()
                 prefs.userMemory = memInput.text.toString()
+                prefs.autoSendMessages = autoSendSwitch.isChecked
                 Toast.makeText(this, "Сохранено", Toast.LENGTH_SHORT).show()
             }
             .setNegativeButton("Отмена", null)

@@ -18,6 +18,10 @@ class PrefsManager(context: Context) {
         ) ?: ""
         set(value) = prefs.edit().putString("user_memory", value).apply()
 
+    var autoSendMessages: Boolean
+        get() = prefs.getBoolean("auto_send_messages", false)
+        set(value) = prefs.edit().putBoolean("auto_send_messages", value).apply()
+
     var modelName: String
         get() = prefs.getString("model_name", "gemini-3.8-flash") ?: "gemini-3.8-flash"
         set(value) = prefs.edit().putString("model_name", value).apply()

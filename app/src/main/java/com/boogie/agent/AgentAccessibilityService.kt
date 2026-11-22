@@ -130,7 +130,7 @@ class AgentAccessibilityService : AccessibilityService() {
                 AgentState.addLog(action.thought)
             }
 
-            val isSendClick = action.action == "click" && lastTypedText.isNotEmpty() && isLikelySendButton(action)
+            val isSendClick = !prefs.autoSendMessages && action.action == "click" && lastTypedText.isNotEmpty() && isLikelySendButton(action)
             if (isSendClick) {
                 AgentState.setPendingAction(action.copy(text = lastTypedText))
                 AgentState.setStatus(Status.AWAITING_APPROVAL, "Жду подтверждения отправки")
