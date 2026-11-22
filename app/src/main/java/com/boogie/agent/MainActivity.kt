@@ -119,10 +119,15 @@ class MainActivity : AppCompatActivity() {
         }
         scrollView.addView(chatContainer)
 
-        appendAgentCard(
-            "Готов к работе",
-            "Настрой права OriginOS, добавь ключи Gemini в «API и Память» и напиши любую задачу ниже — я сам открою нужное приложение, найду информацию и отправлю сообщение."
-        )
+        if (!prefs.isSystemScanned) {
+            val scanReport = SystemScanner.scanAndSave(this, prefs)
+            appendAgentCard("Первичное сканирование системы завершено", scanReport)
+        } else {
+            appendAgentCard(
+                "Готов к работе",
+                "Системный индекс загружен. Напиши или скажи задачу — я знаю все установленные приложения и готов к действию."
+            )
+        }
 
         // Expressive Quick Chips Row
         val chipsScroll = HorizontalScrollView(this).apply {
@@ -415,7 +420,15 @@ class MainActivity : AppCompatActivity() {
         val autoSendSwitch = com.google.android.material.switchmaterial.SwitchMaterial(this).apply {
             text = "Отправлять сообщения без подтверждения"
             isChecked = prefs.autoSendMessages
-            setPadding(0, dp(4), 0, dp(12))
+            setPadding(0, dp(4), 0, dp(8))
+        }
+        val rescanBtn = createPillButton("Пересканировать систему", secondaryContainer, onSecondaryContainer).apply {
+            gravity = Gravity.CENTER
+            setOnClickListener {
+                val info = SystemScanner.scanAndSave(this@MainActivity, prefs)
+                Toast.makeText(this@MainActivity, "Система обновлена!", Toast.LENGTH_SHORT).show()
+                appendAgentCard("Обновление индекса системы", info)
+            }
         }
         val modelInput = EditText(this).apply {
             hint = "gemini-3.8-flash"
@@ -434,6 +447,7 @@ class MainActivity : AppCompatActivity() {
             maxLines = 6
         }
         layout.addView(autoSendSwitch)
+        layout.addView(rescanBtn)
         layout.addView(TextView(this).apply { text = "Модель Gemini:" })
         layout.addView(modelInput)
         layout.addView(TextView(this).apply { text = "API-ключи (ротация при 429):"; setPadding(0, dp(8), 0, 0) })

@@ -61,7 +61,7 @@ class AgentAccessibilityService : AccessibilityService() {
             AgentState.addLog("Принял задачу: $goal")
 
             // Zero-latency локальный перехватчик без обращения к Gemini API
-            val fastCmd = LocalFastPath.parse(goal)
+            val fastCmd = LocalFastPath.parse(goal, prefs)
             if (fastCmd != null) {
                 when (fastCmd) {
                     is FastCommand.SetAlarm -> {
@@ -319,6 +319,13 @@ class AgentAccessibilityService : AccessibilityService() {
         val q = query.trim()
         if (q.isEmpty()) return false
         return try {
+            SystemScanner.findPackageInCache(prefs, q)?.let { cachedPkg ->
+                packageManager.getLaunchIntentForPackage(cachedPkg)?.let {
+                    it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    startActivity(it)
+                    return true
+                }
+            }
             packageManager.getLaunchIntentForPackage(q)?.let {
                 it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 startActivity(it)

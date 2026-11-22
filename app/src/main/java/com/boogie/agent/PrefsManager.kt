@@ -18,6 +18,18 @@ class PrefsManager(context: Context) {
         ) ?: ""
         set(value) = prefs.edit().putString("user_memory", value).apply()
 
+    var isSystemScanned: Boolean
+        get() = prefs.getBoolean("is_system_scanned", false)
+        set(value) = prefs.edit().putBoolean("is_system_scanned", value).apply()
+
+    var cachedAppsJson: String
+        get() = prefs.getString("cached_apps_json", "") ?: ""
+        set(value) = prefs.edit().putString("cached_apps_json", value).apply()
+
+    var systemProfileSummary: String
+        get() = prefs.getString("system_profile_summary", "") ?: ""
+        set(value) = prefs.edit().putString("system_profile_summary", value).apply()
+
     var autoSendMessages: Boolean
         get() = prefs.getBoolean("auto_send_messages", false)
         set(value) = prefs.edit().putBoolean("auto_send_messages", value).apply()

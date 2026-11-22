@@ -34,7 +34,7 @@ object LocalFastPath {
         "soundcloud" to "com.soundcloud.android"
     )
 
-    fun parse(rawGoal: String): FastCommand? {
+    fun parse(rawGoal: String, prefs: PrefsManager? = null): FastCommand? {
         val text = rawGoal.trim()
         val lower = text.lowercase(Locale.getDefault())
 
@@ -98,7 +98,7 @@ object LocalFastPath {
         if (openMatch != null) {
             val rawTarget = openMatch.groupValues[1].trim().trimEnd('.', '!', '?')
             val key = rawTarget.lowercase(Locale.getDefault())
-            val resolved = appAliases[key] ?: rawTarget
+            val resolved = appAliases[key] ?: prefs?.let { SystemScanner.findPackageInCache(it, key) } ?: rawTarget
             if (resolved.isNotEmpty()) {
                 return FastCommand.OpenApp(resolved)
             }
