@@ -1,9 +1,6 @@
 package com.boogie.agent
 
-import android.animation.ObjectAnimator
-import android.animation.PropertyValuesHolder
 import android.content.Intent
-import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
@@ -140,7 +137,7 @@ class MainActivity : AppCompatActivity() {
             "Погода в ExteraGram" to "Зайди в Chrome, найди погоду на завтра, потом открой ExteraGram и напиши ",
             "Написать в ВК" to "Открой ВКонтакте, найди диалог с  и напиши ",
             "Написать в Telegram" to "Открой Telegram, найди чат  и отправь ",
-            "Поставить будильник" to "Открой Часы и поставь будильник на 07:30"
+            "Поставить будильник" to "Поставь будильник на 07:30"
         )
 
         val goalInput = EditText(this).apply {
@@ -259,6 +256,7 @@ class MainActivity : AppCompatActivity() {
             AgentState.finalReport.collect { report ->
                 if (!report.isNullOrBlank()) {
                     appendAgentCard("Отчёт о выполнении", report)
+                    AgentState.consumeReport()
                 }
             }
         }

@@ -15,6 +15,9 @@ enum class Status {
 data class AgentAction(
     val action: String,
     val packageName: String = "",
+    val hour: Int = -1,
+    val minute: Int = -1,
+    val seconds: Int = 0,
     val x: Int = 0,
     val y: Int = 0,
     val x2: Int = 0,
@@ -69,6 +72,10 @@ object AgentState {
         _finalReport.value = report
         _pendingAction.value = null
         _status.value = if (aborted) Status.ABORTED else Status.COMPLETED
+    }
+
+    fun consumeReport() {
+        _finalReport.value = null
     }
 
     fun reset() {

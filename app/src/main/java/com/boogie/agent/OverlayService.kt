@@ -10,6 +10,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.IBinder
+import android.provider.Settings
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -28,6 +29,10 @@ class OverlayService : Service() {
     override fun onCreate() {
         super.onCreate()
         startForegroundNotification()
+        if (!Settings.canDrawOverlays(this)) {
+            stopSelf()
+            return
+        }
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         createOverlay()
     }
@@ -137,6 +142,7 @@ class OverlayService : Service() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.END
             setPadding(0, dp(10), 0, 0)
+            visibility = View.GONE
         }
 
         val approveBtn = TextView(this).apply {
@@ -219,24 +225,28 @@ class OverlayService : Service() {
                         val msg = AgentState.pendingAction.value?.text ?: ""
                         previewTv.text = "Подтверди отправку:\n«$msg»"
                         previewTv.visibility = View.VISIBLE
+                        btnRow.visibility = View.VISIBLE
                         approveBtn.visibility = View.VISIBLE
                         stopBtn.visibility = View.VISIBLE
                     }
                     Status.RUNNING -> {
                         dotDrawable?.setColor(Color.parseColor("#A8C7FA"))
                         previewTv.visibility = View.GONE
+                        btnRow.visibility = View.VISIBLE
                         approveBtn.visibility = View.GONE
                         stopBtn.visibility = View.VISIBLE
                     }
                     Status.COMPLETED -> {
                         dotDrawable?.setColor(Color.parseColor("#B5F1CC"))
                         previewTv.visibility = View.GONE
+                        btnRow.visibility = View.GONE
                         approveBtn.visibility = View.GONE
                         stopBtn.visibility = View.GONE
                     }
                     else -> {
                         dotDrawable?.setColor(pal.primary)
                         previewTv.visibility = View.GONE
+                        btnRow.visibility = View.GONE
                         approveBtn.visibility = View.GONE
                         stopBtn.visibility = View.GONE
                     }
@@ -260,6 +270,8 @@ class OverlayService : Service() {
         }
         super.onDestroy()
     }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_NOT_STICKY
 
     override fun onBind(intent: Intent?): IBinder? = null
 }

@@ -1,10 +1,11 @@
 package com.boogie.agent
 
 import android.content.Context
+import java.util.concurrent.atomic.AtomicInteger
 
 class PrefsManager(context: Context) {
     private val prefs = context.getSharedPreferences("boogie_agent_prefs", Context.MODE_PRIVATE)
-    private var keyIndex = 0
+    private val keyIndex = AtomicInteger(0)
 
     var apiKeysRaw: String
         get() = prefs.getString("api_keys", "") ?: ""
@@ -30,8 +31,7 @@ class PrefsManager(context: Context) {
     fun getNextApiKey(): String? {
         val keys = getApiKeysList()
         if (keys.isEmpty()) return null
-        val key = keys[keyIndex % keys.size]
-        keyIndex++
-        return key
+        val idx = Math.floorMod(keyIndex.getAndIncrement(), keys.size)
+        return keys[idx]
     }
 }
