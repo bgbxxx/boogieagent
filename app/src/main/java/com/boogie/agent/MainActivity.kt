@@ -407,9 +407,15 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showSettingsDialog() {
+        val scroll = ScrollView(this)
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(12), dp(20), dp(8))
+        }
+        val autoSendSwitch = com.google.android.material.switchmaterial.SwitchMaterial(this).apply {
+            text = "Отправлять сообщения без подтверждения"
+            isChecked = prefs.autoSendMessages
+            setPadding(0, dp(4), 0, dp(12))
         }
         val modelInput = EditText(this).apply {
             hint = "gemini-3.8-flash"
@@ -419,28 +425,26 @@ class MainActivity : AppCompatActivity() {
             hint = "Бесплатные API-ключи Gemini (по одному на строку)"
             setText(prefs.apiKeysRaw)
             minLines = 3
+            maxLines = 5
         }
         val memInput = EditText(this).apply {
             hint = "Твой контекст и стиль общения"
             setText(prefs.userMemory)
             minLines = 3
+            maxLines = 6
         }
-        val autoSendSwitch = com.google.android.material.switchmaterial.SwitchMaterial(this).apply {
-            text = "Отправлять сообщения без подтверждения"
-            isChecked = prefs.autoSendMessages
-            setPadding(0, dp(12), 0, dp(4))
-        }
+        layout.addView(autoSendSwitch)
         layout.addView(TextView(this).apply { text = "Модель Gemini:" })
         layout.addView(modelInput)
         layout.addView(TextView(this).apply { text = "API-ключи (ротация при 429):"; setPadding(0, dp(8), 0, 0) })
         layout.addView(keysInput)
         layout.addView(TextView(this).apply { text = "Память агента о тебе:"; setPadding(0, dp(8), 0, 0) })
         layout.addView(memInput)
-        layout.addView(autoSendSwitch)
+        scroll.addView(layout)
 
         AlertDialog.Builder(this)
             .setTitle("Настройки Gemini и Памяти")
-            .setView(layout)
+            .setView(scroll)
             .setPositiveButton("Сохранить") { _, _ ->
                 prefs.modelName = modelInput.text.toString().trim().ifEmpty { "gemini-3.8-flash" }
                 prefs.apiKeysRaw = keysInput.text.toString()
