@@ -154,42 +154,49 @@ class AgentAccessibilityService : AccessibilityService() {
             )
             replyContext = null
 
-            val action = result.getOrElse { err ->
+            val actionsBatch = result.getOrElse { err ->
                 stopAgent("Ошибка API: ${err.message}")
                 return
             }
 
-            if (action.thought.isNotEmpty()) {
-                AgentState.addLog(action.thought)
+            for ((idx, action) in actionsBatch.withIndex()) {
+                if (!currentCoroutineContext().isActive) return
+
+                if (action.thought.isNotEmpty()) {
+                    AgentState.addLog(action.thought)
+                }
+
+                val isSendClick = !prefs.autoSendMessages && action.action == "click" && lastTypedText.isNotEmpty() && isLikelySendButton(action)
+                if (isSendClick) {
+                    AgentState.setPendingAction(action.copy(text = lastTypedText))
+                    AgentState.setStatus(Status.AWAITING_APPROVAL, "Жду подтверждения отправки")
+                    return
+                }
+
+                val sig = "${action.action}:${action.nodeId}:${action.x}:${action.y}:${action.text}"
+                if (sig == lastActionSig) {
+                    repeatCount++
+                } else {
+                    lastActionSig = sig
+                    repeatCount = 0
+                }
+
+                if (repeatCount >= 2) {
+                    AgentState.addLog("СИСТЕМА: Действие '${action.action}' уже выполнено дважды! Переходи к следующему этапу или вызови done.")
+                    lastActionSig = ""
+                    repeatCount = 0
+                    break
+                }
+
+                val shouldContinue = executeAction(action, bypassedApproval = false)
+                if (!shouldContinue) return
+
+                if (idx < actionsBatch.lastIndex) {
+                    delay(320)
+                } else {
+                    delay(650)
+                }
             }
-
-            val isSendClick = !prefs.autoSendMessages && action.action == "click" && lastTypedText.isNotEmpty() && isLikelySendButton(action)
-            if (isSendClick) {
-                AgentState.setPendingAction(action.copy(text = lastTypedText))
-                AgentState.setStatus(Status.AWAITING_APPROVAL, "Жду подтверждения отправки")
-                return
-            }
-
-            val sig = "${action.action}:${action.nodeId}:${action.x}:${action.y}:${action.text}"
-            if (sig == lastActionSig) {
-                repeatCount++
-            } else {
-                lastActionSig = sig
-                repeatCount = 0
-            }
-
-            if (repeatCount >= 2) {
-                AgentState.addLog("СИСТЕМА: Действие '${action.action}' уже выполнено дважды! Запрещено повторять его снова. Переходи к следующему шагу задачи или вызови done.")
-                lastActionSig = ""
-                repeatCount = 0
-                delay(500)
-                continue
-            }
-
-            val shouldContinue = executeAction(action, bypassedApproval = false)
-            if (!shouldContinue) return
-
-            delay(700)
         }
 
         if (AgentState.stepCount >= 35) {
