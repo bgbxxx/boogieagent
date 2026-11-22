@@ -3,17 +3,22 @@ package com.boogie.agent
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.Rect
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.AlarmClock
+import android.util.Base64
+import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import kotlinx.coroutines.*
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import kotlin.coroutines.resume
 
 class AgentAccessibilityService : AccessibilityService() {
 
@@ -26,6 +31,7 @@ class AgentAccessibilityService : AccessibilityService() {
     private lateinit var prefs: PrefsManager
     private lateinit var gemini: GeminiApiClient
     private var lastTypedText: String = ""
+    private val nodeMap = mutableMapOf<String, AccessibilityNodeInfo>()
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -42,6 +48,7 @@ class AgentAccessibilityService : AccessibilityService() {
 
     override fun onDestroy() {
         instance = null
+        nodeMap.clear()
         serviceScope.cancel()
         super.onDestroy()
     }
@@ -77,6 +84,7 @@ class AgentAccessibilityService : AccessibilityService() {
 
     fun stopAgent(reason: String) {
         loopJob?.cancel()
+        nodeMap.clear()
         val report = buildString {
             appendLine("Выполнение остановлено: $reason")
             appendLine("\nВыполненные шаги:")
@@ -87,17 +95,29 @@ class AgentAccessibilityService : AccessibilityService() {
 
     private suspend fun runLoop(initialReply: String?) {
         var replyContext = initialReply
+        val dm = resources.displayMetrics
         while (currentCoroutineContext().isActive && AgentState.stepCount < 35) {
             AgentState.stepCount++
-            val uiJson = dumpScreenUi()
-            val historyText = AgentState.actionLog.takeLast(12).joinToString("\n")
+            val (uiJson, nodeCount) = dumpScreenUi()
+            var screenshotB64: String? = null
 
+            // Если дерево UI пустое или почти пустое (WebView / игра / канвас) -> подключаем Vision
+            if (nodeCount < 2 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                AgentState.setStatus(Status.RUNNING, "Шаг ${AgentState.stepCount}: Vision-анализ...")
+                screenshotB64 = captureScreenshotBase64()
+            }
+
+            val historyText = AgentState.actionLog.takeLast(12).joinToString("\n")
             AgentState.setStatus(Status.RUNNING, "Шаг ${AgentState.stepCount}: думаю...")
+
             val result = gemini.decideNextStep(
                 goal = AgentState.currentGoal,
                 uiDumpJson = uiJson,
                 historySummary = historyText,
-                incomingReply = replyContext
+                incomingReply = replyContext,
+                screenshotBase64 = screenshotB64,
+                screenWidth = dm.widthPixels,
+                screenHeight = dm.heightPixels
             )
             replyContext = null
 
@@ -110,7 +130,7 @@ class AgentAccessibilityService : AccessibilityService() {
                 AgentState.addLog(action.thought)
             }
 
-            val isSendClick = action.action == "click" && lastTypedText.isNotEmpty() && isLikelySendButton(action.x, action.y)
+            val isSendClick = action.action == "click" && lastTypedText.isNotEmpty() && isLikelySendButton(action)
             if (isSendClick) {
                 AgentState.setPendingAction(action.copy(text = lastTypedText))
                 AgentState.setStatus(Status.AWAITING_APPROVAL, "Жду подтверждения отправки")
@@ -166,7 +186,7 @@ class AgentAccessibilityService : AccessibilityService() {
                 return true
             }
             "click" -> {
-                performTap(action.x, action.y)
+                performSmartClick(action.nodeId, action.x, action.y)
                 if (bypassedApproval) {
                     AgentState.addLog("Отправил сообщение: «$lastTypedText»")
                     lastTypedText = ""
@@ -174,9 +194,7 @@ class AgentAccessibilityService : AccessibilityService() {
                 return true
             }
             "type" -> {
-                performTap(action.x, action.y)
-                delay(200)
-                setTextAtCoordinates(action.x, action.y, action.text)
+                performSmartType(action.nodeId, action.x, action.y, action.text)
                 lastTypedText = action.text
                 AgentState.addLog("Набрал текст: «${action.text}»")
                 return true
@@ -214,6 +232,57 @@ class AgentAccessibilityService : AccessibilityService() {
                 return false
             }
             else -> return true
+        }
+    }
+
+    private suspend fun captureScreenshotBase64(): String? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+        return withTimeoutOrNull(3000L) {
+            suspendCancellableCoroutine { cont ->
+                try {
+                    takeScreenshot(
+                        Display.DEFAULT_DISPLAY,
+                        mainExecutor,
+                        object : TakeScreenshotCallback {
+                            override fun onSuccess(screenshot: ScreenshotResult) {
+                                try {
+                                    val hwBmp = Bitmap.wrapHardwareBuffer(
+                                        screenshot.hardwareBuffer,
+                                        screenshot.colorSpace
+                                    )
+                                    screenshot.hardwareBuffer.close()
+                                    if (hwBmp == null) {
+                                        if (cont.isActive) cont.resume(null)
+                                        return
+                                    }
+                                    val softBmp = hwBmp.copy(Bitmap.Config.ARGB_8888, false)
+                                    hwBmp.recycle()
+
+                                    val targetW = 720
+                                    val scale = targetW.toFloat() / softBmp.width.coerceAtLeast(1)
+                                    val targetH = (softBmp.height * scale).toInt().coerceAtLeast(1)
+                                    val scaled = Bitmap.createScaledBitmap(softBmp, targetW, targetH, true)
+                                    softBmp.recycle()
+
+                                    val baos = ByteArrayOutputStream()
+                                    scaled.compress(Bitmap.CompressFormat.JPEG, 70, baos)
+                                    scaled.recycle()
+                                    val b64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
+                                    if (cont.isActive) cont.resume(b64)
+                                } catch (_: Exception) {
+                                    if (cont.isActive) cont.resume(null)
+                                }
+                            }
+
+                            override fun onFailure(errorCode: Int) {
+                                if (cont.isActive) cont.resume(null)
+                            }
+                        }
+                    )
+                } catch (_: Exception) {
+                    if (cont.isActive) cont.resume(null)
+                }
+            }
         }
     }
 
@@ -293,35 +362,120 @@ class AgentAccessibilityService : AccessibilityService() {
         true
     } catch (_: Exception) { false }
 
-    private fun isLikelySendButton(x: Int, y: Int): Boolean {
+    private fun isLikelySendButton(action: AgentAction): Boolean {
+        val mappedNode = if (action.nodeId.isNotEmpty()) nodeMap[action.nodeId] else null
+        if (mappedNode != null) {
+            val desc = (mappedNode.contentDescription?.toString() ?: "").lowercase()
+            val txt = (mappedNode.text?.toString() ?: "").lowercase()
+            val id = (mappedNode.viewIdResourceName ?: "").lowercase()
+            if (desc.contains("отправ") || desc.contains("send") || txt.contains("отправ") || txt.contains("send") || id.contains("send")) {
+                return true
+            }
+        }
         val root = rootInActiveWindow ?: return false
         val sendNode = findSendButtonNode(root)
         if (sendNode != null) {
             val rect = Rect()
             sendNode.getBoundsInScreen(rect)
-            if (kotlin.math.abs(rect.centerX() - x) < 250 && kotlin.math.abs(rect.centerY() - y) < 250) {
+            if (kotlin.math.abs(rect.centerX() - action.x) < 250 && kotlin.math.abs(rect.centerY() - action.y) < 250) {
                 return true
             }
         }
-        val node = findNodeAt(root, x, y) ?: return false
-        val desc = (node.contentDescription?.toString() ?: "").lowercase()
-        val txt = (node.text?.toString() ?: "").lowercase()
-        val id = (node.viewIdResourceName ?: "").lowercase()
-        return desc.contains("отправ") || desc.contains("send") ||
-                txt.contains("отправ") || txt.contains("send") ||
-                id.contains("send")
+        return false
     }
 
-    private fun findNodeAt(node: AccessibilityNodeInfo?, x: Int, y: Int): AccessibilityNodeInfo? {
-        if (node == null) return null
-        val rect = Rect()
-        node.getBoundsInScreen(rect)
-        if (!rect.contains(x, y)) return null
-        for (i in 0 until node.childCount) {
-            val child = findNodeAt(node.getChild(i), x, y)
-            if (child != null) return child
+    private suspend fun performSmartType(nodeId: String, x: Int, y: Int, text: String) {
+        val mapped = if (nodeId.isNotEmpty()) nodeMap[nodeId] else null
+        var target: AccessibilityNodeInfo? = mapped
+        if (target != null && !target.isEditable) {
+            target = findEditableChild(target) ?: target
         }
-        return node
+        if (target == null) {
+            val root = rootInActiveWindow
+            target = findEditableNode(root, x, y) ?: root?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+        }
+
+        if (target != null) {
+            val rect = Rect()
+            target.getBoundsInScreen(rect)
+            if (rect.width() > 0 && rect.height() > 0) {
+                dispatchGestureTap(rect.centerX(), rect.centerY())
+                delay(180)
+            }
+            val args = Bundle().apply {
+                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+            }
+            target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+            val pkg = (rootInActiveWindow?.packageName?.toString() ?: "").lowercase()
+            val isMessenger = pkg.contains("telegram") || pkg.contains("exteragram") || pkg.contains("vkontakte") || pkg.contains("whatsapp")
+            if (!isMessenger && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                target.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+            }
+        } else {
+            dispatchGestureTap(x, y)
+            delay(200)
+            setTextAtCoordinates(x, y, text)
+        }
+    }
+
+    private fun findEditableChild(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+        if (node == null) return null
+        if (node.isEditable) return node
+        for (i in 0 until node.childCount) {
+            val found = findEditableChild(node.getChild(i))
+            if (found != null) return found
+        }
+        return null
+    }
+
+    private fun performSmartClick(nodeId: String, x: Int, y: Int) {
+        val root = rootInActiveWindow
+        // 1. Авто-примагничивание к кнопке отправки после ввода текста
+        if (lastTypedText.isNotEmpty() && root != null) {
+            val sendNode = findSendButtonNode(root)
+            if (sendNode != null) {
+                val rect = Rect()
+                sendNode.getBoundsInScreen(rect)
+                if (kotlin.math.abs(rect.centerX() - x) < 250 && kotlin.math.abs(rect.centerY() - y) < 250) {
+                    if (sendNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                        lastTypedText = ""
+                        return
+                    }
+                    dispatchGestureTap(rect.centerX(), rect.centerY())
+                    lastTypedText = ""
+                    return
+                }
+            }
+        }
+
+        // 2. Поиск точного узла по nodeId ("n1", "n2"...)
+        val mapped = if (nodeId.isNotEmpty()) nodeMap[nodeId] else null
+        if (mapped != null) {
+            var clickable: AccessibilityNodeInfo? = mapped
+            while (clickable != null && !clickable.isClickable) {
+                clickable = clickable.parent
+            }
+            if (clickable != null && clickable.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                return
+            }
+            val rect = Rect()
+            mapped.getBoundsInScreen(rect)
+            if (rect.width() > 0 && rect.height() > 0) {
+                dispatchGestureTap(rect.centerX(), rect.centerY())
+                return
+            }
+        }
+
+        // 3. Фоллбэк по координатам (в том числе для Vision-режима)
+        dispatchGestureTap(x, y)
+    }
+
+    private fun dispatchGestureTap(x: Int, y: Int) {
+        val path = Path().apply { moveTo(x.toFloat(), y.toFloat()) }
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0, 120))
+            .build()
+        dispatchGesture(gesture, null, null)
     }
 
     private fun setTextAtCoordinates(x: Int, y: Int, text: String) {
@@ -371,42 +525,6 @@ class AgentAccessibilityService : AccessibilityService() {
         return null
     }
 
-    private fun performTap(x: Int, y: Int) {
-        val root = rootInActiveWindow
-        if (lastTypedText.isNotEmpty() && root != null) {
-            val sendNode = findSendButtonNode(root)
-            if (sendNode != null) {
-                val rect = Rect()
-                sendNode.getBoundsInScreen(rect)
-                if (kotlin.math.abs(rect.centerX() - x) < 250 && kotlin.math.abs(rect.centerY() - y) < 250) {
-                    if (sendNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
-                        lastTypedText = ""
-                        return
-                    }
-                    val path = Path().apply { moveTo(rect.centerX().toFloat(), rect.centerY().toFloat()) }
-                    val gesture = GestureDescription.Builder()
-                        .addStroke(GestureDescription.StrokeDescription(path, 0, 120))
-                        .build()
-                    dispatchGesture(gesture, null, null)
-                    lastTypedText = ""
-                    return
-                }
-            }
-        }
-        var target = findNodeAt(root, x, y)
-        while (target != null && !target.isClickable) { target = target.parent }
-        val desc = (target?.contentDescription?.toString() ?: "").lowercase()
-        val id = (target?.viewIdResourceName ?: "").lowercase()
-        if (target != null && (desc.contains("send") || desc.contains("отправ") || id.contains("send"))) {
-            if (target.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return
-        }
-        val path = Path().apply { moveTo(x.toFloat(), y.toFloat()) }
-        val gesture = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0, 120))
-            .build()
-        dispatchGesture(gesture, null, null)
-    }
-
     private fun performSwipe(x1: Int, y1: Int, x2: Int, y2: Int) {
         val path = Path().apply {
             moveTo(x1.toFloat(), y1.toFloat())
@@ -418,11 +536,12 @@ class AgentAccessibilityService : AccessibilityService() {
         dispatchGesture(gesture, null, null)
     }
 
-    private fun dumpScreenUi(): String {
-        val root = rootInActiveWindow ?: return "[]"
+    private fun dumpScreenUi(): Pair<String, Int> {
+        nodeMap.clear()
+        val root = rootInActiveWindow ?: return Pair("[]", 0)
         val elements = JSONArray()
         traverseNode(root, elements, 0)
-        return elements.toString()
+        return Pair(elements.toString(), elements.length())
     }
 
     private fun traverseNode(node: AccessibilityNodeInfo?, out: JSONArray, depth: Int) {
@@ -437,7 +556,10 @@ class AgentAccessibilityService : AccessibilityService() {
             val rect = Rect()
             node.getBoundsInScreen(rect)
             if (rect.width() > 0 && rect.height() > 0) {
+                val id = "n${out.length() + 1}"
+                nodeMap[id] = node
                 val obj = JSONObject().apply {
+                    put("id", id)
                     if (text.isNotEmpty()) put("text", text.take(120))
                     if (desc.isNotEmpty()) put("desc", desc.take(80))
                     if (isClickable) put("click", true)

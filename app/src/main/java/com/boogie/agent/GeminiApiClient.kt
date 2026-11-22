@@ -23,7 +23,10 @@ class GeminiApiClient(private val prefs: PrefsManager) {
         goal: String,
         uiDumpJson: String,
         historySummary: String,
-        incomingReply: String? = null
+        incomingReply: String? = null,
+        screenshotBase64: String? = null,
+        screenWidth: Int = 1080,
+        screenHeight: Int = 2400
     ): Result<AgentAction> = withContext(Dispatchers.IO) {
         val keys = prefs.getApiKeysList()
         if (keys.isEmpty()) {
@@ -31,29 +34,31 @@ class GeminiApiClient(private val prefs: PrefsManager) {
         }
 
         val systemPrompt = """
-Ты - автономный UI-агент на смартфоне Android (iQOO Z10 5G, OriginOS 6). Твоя задача - выполнять поручения пользователя максимально быстро и точно.
+Ты - автономный UI-агент на смартфоне Android (iQOO Z10 5G, OriginOS 6, экран ${screenWidth}x${screenHeight}). Твоя задача - выполнять поручения пользователя максимально быстро и точно.
 Контекст о пользователе: ${prefs.userMemory}
 
 ПРАВИЛА РАБОТЫ:
-1. Анализируй элементы экрана (text, desc, checked, click, input, x, y).
-2. Возвращай ТОЛЬКО валидный JSON без Markdown-обёрток.
-3. ВСЕГДА используй быстрые системные интенты (set_alarm, set_timer, web_search, dial) вместо ручных кликов по меню:
-   - "set_alarm": МГНОВЕННО поставить и включить будильник (укажи "hour": 0..23, "minute": 0..59, "text": "подпись"). НЕ открывай Часы вручную!
-   - "set_timer": МГНОВЕННО запустить таймер (укажи "seconds": число секунд, "text": "подпись").
-   - "web_search": МГНОВЕННО открыть поиск в Google или URL (укажи "text": "запрос или https://..."). НЕ открывай Chrome вручную для поиска!
-   - "dial": открыть набор номера (укажи "text": "+7...").
-   - "open_app": открыть приложение по названию или пакету (укажи "packageName": "ExteraGram", "ВКонтакте", "Telegram", "Настройки" или com.exteragram.messenger).
-   - "click": нажать по координатам x, y.
-   - "type": ввести текст "text" в поле по координатам x, y. В мессенджерах ТОЛЬКО набирает текст, НЕ отправляя его! После "type" в чате обязательно сделай "click" по кнопке отправки и убедись на следующем экране, что сообщение ушло.
+1. Если передан JSON-список элементов экрана, у каждого элемента есть уникальный "id" ("n1", "n2"...) и центр (x, y). Для "click" и "type" ВСЕГДА указывай "nodeId" нужного элемента (например "n12") И его координаты "x", "y" для страховки!
+2. Если дерево элементов пустое и приложен скриншот экрана (Vision-режим), определяй координаты нужной кнопки по картинке в масштабе ${screenWidth}x${screenHeight} и передавай "x" и "y" (оставив "nodeId": "").
+3. Возвращай ТОЛЬКО валидный JSON без Markdown-обёрток.
+4. ВСЕГДА используй быстрые системные интенты (set_alarm, set_timer, web_search, dial) вместо ручных кликов по меню:
+   - "set_alarm": МГНОВЕННО поставить и включить будильник ("hour": 0..23, "minute": 0..59, "text": "подпись"). НЕ открывай Часы вручную!
+   - "set_timer": МГНОВЕННО запустить таймер ("seconds": число секунд, "text": "подпись").
+   - "web_search": МГНОВЕННО открыть поиск в Google или URL ("text": "запрос или https://...").
+   - "dial": открыть набор номера ("text": "+7...").
+   - "open_app": открыть приложение по названию или пакету ("packageName": "ExteraGram", "ВКонтакте", "Telegram" и т.д.).
+   - "click": нажать по элементу ("nodeId": "n...", "x": 0, "y": 0).
+   - "type": ввести текст "text" в поле ("nodeId": "n...", "x": 0, "y": 0, "text": "..."). В мессенджерах ТОЛЬКО набирает текст, НЕ отправляя его! После "type" в чате сделай "click" по кнопке отправки и убедись на следующем экране, что сообщение ушло.
    - "swipe": свайп от (x, y) к (x2, y2).
    - "back" / "home": системные кнопки.
-   - "wait_reply": ждать ответа в фоне (укажи "contactName" и "targetApp").
-   - "done": задача выполнена (напиши итог в "report").
+   - "wait_reply": ждать ответа в фоне ("contactName" и "targetApp").
+   - "done": задача выполнена (итог в "report").
 
 Формат ответа (строго JSON):
 {
   "thought": "3-5 слов о шаге",
   "action": "set_alarm|set_timer|web_search|dial|open_app|click|type|swipe|back|home|wait_reply|done",
+  "nodeId": "",
   "packageName": "",
   "hour": -1,
   "minute": -1,
@@ -75,7 +80,11 @@ class GeminiApiClient(private val prefs: PrefsManager) {
                 appendLine("ТОЛЬКО ЧТО ПРИШЁЛ ОТВЕТ ОТ СОБЕСЕДНИКА: $incomingReply")
             }
             appendLine("ИСТОРИЯ ПРОШЛЫХ ШАГОВ:\n$historySummary")
-            appendLine("ТЕКУЩИЕ ЭЛЕМЕНТЫ НА ЭКРАНЕ:\n$uiDumpJson")
+            if (screenshotBase64 != null) {
+                appendLine("РЕЖИМ VISION: Дерево UI недоступно, анализируй прикреплённый скриншот экрана (${screenWidth}x${screenHeight}).")
+            } else {
+                appendLine("ТЕКУЩИЕ ЭЛЕМЕНТЫ НА ЭКРАНЕ:\n$uiDumpJson")
+            }
         }
 
         var lastError: Exception = Exception("Неизвестная ошибка API")
@@ -86,17 +95,27 @@ class GeminiApiClient(private val prefs: PrefsManager) {
                 val apiKey = prefs.getNextApiKey() ?: break
                 val url = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey"
 
+                val userParts = JSONArray().apply {
+                    put(JSONObject().put("text", userMessage))
+                    if (screenshotBase64 != null) {
+                        put(JSONObject().put("inlineData", JSONObject().apply {
+                            put("mimeType", "image/jpeg")
+                            put("data", screenshotBase64)
+                        }))
+                    }
+                }
+
                 val requestJson = JSONObject().apply {
                     put("systemInstruction", JSONObject().apply {
                         put("parts", JSONArray().put(JSONObject().put("text", systemPrompt)))
                     })
                     put("contents", JSONArray().put(JSONObject().apply {
                         put("role", "user")
-                        put("parts", JSONArray().put(JSONObject().put("text", userMessage)))
+                        put("parts", userParts)
                     }))
                     put("generationConfig", JSONObject().apply {
                         put("temperature", 0.1)
-                        put("maxOutputTokens", 240)
+                        put("maxOutputTokens", 260)
                         if (!model.contains("lite")) {
                             put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
                         }
@@ -141,6 +160,7 @@ class GeminiApiClient(private val prefs: PrefsManager) {
                         val parsed = JSONObject(textResponse)
                         val action = AgentAction(
                             action = parsed.optString("action", "done"),
+                            nodeId = parsed.optString("nodeId", ""),
                             packageName = parsed.optString("packageName", ""),
                             hour = parsed.optInt("hour", -1),
                             minute = parsed.optInt("minute", -1),

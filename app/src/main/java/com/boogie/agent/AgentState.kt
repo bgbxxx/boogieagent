@@ -14,6 +14,7 @@ enum class Status {
 
 data class AgentAction(
     val action: String,
+    val nodeId: String = "",
     val packageName: String = "",
     val hour: Int = -1,
     val minute: Int = -1,
