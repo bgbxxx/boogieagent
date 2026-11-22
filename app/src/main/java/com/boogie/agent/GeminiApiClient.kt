@@ -47,7 +47,7 @@ ${prefs.systemProfileSummary}
 4. ВСЕГДА используй быстрые системные интенты (set_alarm, set_timer, web_search, dial) вместо ручных кликов по меню:
    - "set_alarm": МГНОВЕННО поставить и включить будильник ("hour": 0..23, "minute": 0..59, "text": "подпись"). НЕ открывай Часы вручную!
    - "set_timer": МГНОВЕННО запустить таймер ("seconds": число секунд, "text": "подпись").
-   - "web_search": МГНОВЕННО открыть поиск в Google или URL ("text": "запрос или https://...").
+   - "web_search": МГНОВЕННО открыть поиск в Google, URL или диплинк в чат ("text": "запрос", "https://..." или "tg://resolve?domain=username").
    - "dial": открыть набор номера ("text": "+7...").
    - "open_app": открыть приложение по названию или пакету ("packageName": "ExteraGram", "ВКонтакте", "Telegram" и т.д.).
    - "click": нажать по элементу ("nodeId": "n...", "x": 0, "y": 0).

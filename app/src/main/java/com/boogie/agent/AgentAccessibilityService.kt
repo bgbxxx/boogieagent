@@ -378,7 +378,7 @@ class AgentAccessibilityService : AccessibilityService() {
 
     private fun executeWebSearch(queryOrUrl: String): Boolean = try {
         val q = queryOrUrl.trim()
-        val uri = if (q.startsWith("http://") || q.startsWith("https://")) {
+        val uri = if (q.contains("://")) {
             Uri.parse(q)
         } else {
             Uri.parse("[https://www.google.com/search?q=](https://www.google.com/search?q=)" + Uri.encode(q))
@@ -484,20 +484,22 @@ class AgentAccessibilityService : AccessibilityService() {
             }
         }
 
-        // 2. Поиск точного узла по nodeId ("n1", "n2"...)
+        // 2. Поиск точного узла по nodeId ("n1", "n2"...) и физический тап по его центру
         val mapped = if (nodeId.isNotEmpty()) nodeMap[nodeId] else null
         if (mapped != null) {
+            val rect = Rect()
+            mapped.getBoundsInScreen(rect)
+            if (rect.width() > 0 && rect.height() > 0) {
+                // Смещаем X правее 320px для широких строк списка, чтобы не задевать плавающий пульт в левом верхнем углу
+                val safeX = if (rect.width() > 600 && rect.centerX() < 320) 450 else rect.centerX()
+                dispatchGestureTap(safeX, rect.centerY())
+                return
+            }
             var clickable: AccessibilityNodeInfo? = mapped
             while (clickable != null && !clickable.isClickable) {
                 clickable = clickable.parent
             }
             if (clickable != null && clickable.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
-                return
-            }
-            val rect = Rect()
-            mapped.getBoundsInScreen(rect)
-            if (rect.width() > 0 && rect.height() > 0) {
-                dispatchGestureTap(rect.centerX(), rect.centerY())
                 return
             }
         }
