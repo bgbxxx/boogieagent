@@ -222,7 +222,29 @@ class MainActivity : AppCompatActivity() {
         }
         applySpringTouch(runBtn)
 
+        val micBtn = TextView(this).apply {
+            text = "🎤"
+            textSize = 15f
+            gravity = Gravity.CENTER
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = GradientDrawable().apply {
+                setColor(secondaryContainer)
+                cornerRadius = dp(20).toFloat()
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                marginEnd = dp(6)
+            }
+            setOnClickListener {
+                startActivity(Intent(this@MainActivity, VoiceTriggerActivity::class.java))
+            }
+        }
+        applySpringTouch(micBtn)
+
         inputDock.addView(goalInput)
+        inputDock.addView(micBtn)
         inputDock.addView(runBtn)
 
         root.addView(topBar)
