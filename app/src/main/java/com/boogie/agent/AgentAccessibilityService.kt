@@ -59,6 +59,35 @@ class AgentAccessibilityService : AccessibilityService() {
             AgentState.reset()
             AgentState.currentGoal = goal
             AgentState.addLog("Принял задачу: $goal")
+
+            // Zero-latency локальный перехватчик без обращения к Gemini API
+            val fastCmd = LocalFastPath.parse(goal)
+            if (fastCmd != null) {
+                when (fastCmd) {
+                    is FastCommand.SetAlarm -> {
+                        val ok = executeSetAlarm(fastCmd.hour, fastCmd.minute, fastCmd.label)
+                        val fmt = String.format("%02d:%02d", fastCmd.hour, fastCmd.minute)
+                        val msg = if (ok) "Мгновенно поставил и включил будильник на $fmt" else "Не удалось поставить будильник"
+                        AgentState.addLog(msg)
+                        AgentState.finishTask("$msg (локально, 0 мс)", aborted = !ok)
+                        return
+                    }
+                    is FastCommand.SetTimer -> {
+                        val ok = executeSetTimer(fastCmd.seconds, fastCmd.label)
+                        val msg = if (ok) "Мгновенно запустил таймер на ${fastCmd.seconds} сек." else "Не удалось запустить таймер"
+                        AgentState.addLog(msg)
+                        AgentState.finishTask("$msg (локально, 0 мс)", aborted = !ok)
+                        return
+                    }
+                    is FastCommand.OpenApp -> {
+                        val ok = launchAppSmart(fastCmd.appQuery)
+                        val msg = if (ok) "Мгновенно открыл: ${fastCmd.appQuery}" else "Не удалось найти приложение: ${fastCmd.appQuery}"
+                        AgentState.addLog(msg)
+                        AgentState.finishTask("$msg (локально, 0 мс)", aborted = !ok)
+                        return
+                    }
+                }
+            }
         } else {
             AgentState.addLog("Получен ответ собеседника: $incomingReply")
         }
