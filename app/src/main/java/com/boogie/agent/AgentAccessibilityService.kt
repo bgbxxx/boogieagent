@@ -31,6 +31,8 @@ class AgentAccessibilityService : AccessibilityService() {
     private lateinit var prefs: PrefsManager
     private lateinit var gemini: GeminiApiClient
     private var lastTypedText: String = ""
+    private var lastActionSig: String = ""
+    private var repeatCount: Int = 0
     private val nodeMap = mutableMapOf<String, AccessibilityNodeInfo>()
 
     override fun onServiceConnected() {
@@ -124,6 +126,8 @@ class AgentAccessibilityService : AccessibilityService() {
 
     private suspend fun runLoop(initialReply: String?) {
         var replyContext = initialReply
+        lastActionSig = ""
+        repeatCount = 0
         val dm = resources.displayMetrics
         while (currentCoroutineContext().isActive && AgentState.stepCount < 35) {
             AgentState.stepCount++
@@ -164,6 +168,22 @@ class AgentAccessibilityService : AccessibilityService() {
                 AgentState.setPendingAction(action.copy(text = lastTypedText))
                 AgentState.setStatus(Status.AWAITING_APPROVAL, "Жду подтверждения отправки")
                 return
+            }
+
+            val sig = "${action.action}:${action.nodeId}:${action.x}:${action.y}:${action.text}"
+            if (sig == lastActionSig) {
+                repeatCount++
+            } else {
+                lastActionSig = sig
+                repeatCount = 0
+            }
+
+            if (repeatCount >= 2) {
+                AgentState.addLog("СИСТЕМА: Действие '${action.action}' уже выполнено дважды! Запрещено повторять его снова. Переходи к следующему шагу задачи или вызови done.")
+                lastActionSig = ""
+                repeatCount = 0
+                delay(500)
+                continue
             }
 
             val shouldContinue = executeAction(action, bypassedApproval = false)
@@ -215,11 +235,13 @@ class AgentAccessibilityService : AccessibilityService() {
                 return true
             }
             "click" -> {
+                val wasSend = lastTypedText.isNotEmpty()
                 performSmartClick(action.nodeId, action.x, action.y)
                 if (bypassedApproval) {
                     AgentState.addLog("Отправил сообщение: «$lastTypedText»")
                     lastTypedText = ""
                 }
+                if (wasSend) delay(900)
                 return true
             }
             "type" -> {
