@@ -2,6 +2,9 @@ package com.boogie.agent
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Path
@@ -271,7 +274,11 @@ class AgentAccessibilityService : AccessibilityService() {
                 return true
             }
             "type" -> {
-                performSmartType(action.nodeId, action.x, action.y, action.text)
+                val ok = performSmartType(action.nodeId, action.x, action.y, action.text)
+                if (!ok) {
+                    AgentState.addLog("Не удалось вставить текст в поле, пробую заново")
+                    return true
+                }
                 lastTypedText = action.text
                 AgentState.addLog("Набрал текст: «${action.text}»")
                 if (prefs.autoSendMessages) {
@@ -279,7 +286,6 @@ class AgentAccessibilityService : AccessibilityService() {
                     val root = rootInActiveWindow
                     val pkg = (root?.packageName?.toString() ?: "").lowercase()
                     val isChatApp = pkg.contains("telegram") || pkg.contains("exteragram") || pkg.contains("vkontakte") || pkg.contains("whatsapp")
-                    // Нажимаем отправку автоматически только если это поле сообщения (внизу экрана, y > 900), а не верхняя строка поиска!
                     if (isChatApp && root != null && action.y > 900) {
                         val sendNode = findSendButtonNode(root)
                         if (sendNode != null) {
@@ -490,7 +496,7 @@ class AgentAccessibilityService : AccessibilityService() {
         return false
     }
 
-    private suspend fun performSmartType(nodeId: String, x: Int, y: Int, text: String) {
+    private suspend fun performSmartType(nodeId: String, x: Int, y: Int, text: String): Boolean {
         val mapped = if (nodeId.isNotEmpty()) nodeMap[nodeId] else null
         var target: AccessibilityNodeInfo? = mapped
         if (target != null && !target.isEditable) {
@@ -501,28 +507,58 @@ class AgentAccessibilityService : AccessibilityService() {
             target = findEditableNode(root, x, y) ?: root?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
         }
 
+        var tapX = x
+        var tapY = y
         if (target != null) {
             val rect = Rect()
             target.getBoundsInScreen(rect)
             if (rect.width() > 0 && rect.height() > 0) {
-                dispatchGestureTap(rect.centerX(), rect.centerY())
-                delay(180)
+                tapX = rect.centerX()
+                tapY = rect.centerY()
             }
-            val args = Bundle().apply {
-                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+        }
+
+        val args = Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+        }
+
+        // Попытка 1: прямой ACTION_SET_TEXT до перерисовки экрана
+        var inserted = target?.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args) == true
+
+        // Попытка 2: тап по полю, получение свежего фокуса и повторный SET_TEXT / PASTE
+        if (!inserted) {
+            if (tapX > 0 && tapY > 0) {
+                dispatchGestureTap(tapX, tapY)
+                delay(280)
             }
-            target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
-            delay(260)
+            val freshRoot = rootInActiveWindow
+            val freshTarget = freshRoot?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+                ?: findEditableNode(freshRoot, tapX, tapY)
+                ?: target
+
+            if (freshTarget != null) {
+                inserted = freshTarget.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+                if (!inserted) {
+                    try {
+                        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        cm.setPrimaryClip(ClipData.newPlainText("agent_input", text))
+                        delay(80)
+                        inserted = freshTarget.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+                    } catch (_: Exception) {}
+                }
+                target = freshTarget
+            }
+        }
+
+        if (inserted) {
+            delay(240)
             val pkg = (rootInActiveWindow?.packageName?.toString() ?: "").lowercase()
             val isMessenger = pkg.contains("telegram") || pkg.contains("exteragram") || pkg.contains("vkontakte") || pkg.contains("whatsapp")
             if (!isMessenger && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                target.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+                target?.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
             }
-        } else {
-            dispatchGestureTap(x, y)
-            delay(200)
-            setTextAtCoordinates(x, y, text)
         }
+        return inserted
     }
 
     private fun findEditableChild(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
@@ -675,6 +711,12 @@ class AgentAccessibilityService : AccessibilityService() {
         val textNodes = mutableListOf<AccessibilityNodeInfo>()
         collectNodes(root, priorityNodes, textNodes, 0)
 
+        val hasBottomChatInput = priorityNodes.any { n ->
+            if (!n.isEditable) return@any false
+            val r = Rect()
+            n.getBoundsInScreen(r)
+            r.top > 1200
+        }
         val elements = JSONArray()
         val ordered = (priorityNodes + textNodes).take(65)
         for (node in ordered) {
@@ -684,7 +726,8 @@ class AgentAccessibilityService : AccessibilityService() {
 
             val text = node.text?.toString()?.trim() ?: ""
             val desc = node.contentDescription?.toString()?.trim() ?: ""
-            val isBlindRow = text.isEmpty() && desc.isEmpty() && node.parent?.isScrollable == true
+            val isBlindRow = !hasBottomChatInput && text.isEmpty() && desc.isEmpty() && node.parent?.isScrollable == true
+            if (isBlindRow) hasBlindListRows = true
             val id = "n${elements.length() + 1}"
             nodeMap[id] = node
 
@@ -722,7 +765,6 @@ class AgentAccessibilityService : AccessibilityService() {
         if (isInteractive || text.isNotEmpty() || desc.isNotEmpty() || isBlindListRow) {
             if (rect.width() > 0 && rect.height() > 0) {
                 if (isBlindListRow) {
-                    hasBlindListRows = true
                     if (priorityOut.size < 45) priorityOut.add(node)
                 } else if (isInteractive || desc.isNotEmpty() || rect.top < 260) {
                     if (priorityOut.size < 45) priorityOut.add(node)
