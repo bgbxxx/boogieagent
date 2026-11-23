@@ -91,10 +91,9 @@ ${prefs.systemProfileSummary}
             }
             appendLine("ИСТОРИЯ ПРОШЛЫХ ШАГОВ:\n$historySummary")
             if (screenshotBase64 != null) {
-                appendLine("РЕЖИМ VISION: Дерево UI недоступно, анализируй прикреплённый скриншот экрана (${screenWidth}x${screenHeight}).")
-            } else {
-                appendLine("ТЕКУЩИЕ ЭЛЕМЕНТЫ НА ЭКРАНЕ:\n$uiDumpJson")
+                appendLine("ГИБРИДНЫЙ РЕЖИМ VISION + UI: На экране есть кастомные Canvas-строки без текста (помечены 'list_row'). Посмотри на прикреплённый скриншот (${screenWidth}x${screenHeight}), найди нужный чат/кнопку визуально и нажми по соответствующему 'list_row' (nodeId + точные x, y)!")
             }
+            appendLine("ТЕКУЩИЕ ЭЛЕМЕНТЫ НА ЭКРАНЕ:\n$uiDumpJson")
         }
 
         var lastError: Exception = Exception("Неизвестная ошибка API")

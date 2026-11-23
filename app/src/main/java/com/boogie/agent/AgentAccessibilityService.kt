@@ -34,6 +34,7 @@ class AgentAccessibilityService : AccessibilityService() {
     private var lastActionSig: String = ""
     private var repeatCount: Int = 0
     @Volatile private var uiUpdateSignal: CompletableDeferred<Unit>? = null
+    private var hasBlindListRows: Boolean = false
     private val nodeMap = mutableMapOf<String, AccessibilityNodeInfo>()
 
     override fun onServiceConnected() {
@@ -152,8 +153,8 @@ class AgentAccessibilityService : AccessibilityService() {
             val (uiJson, nodeCount) = dumpScreenUi()
             var screenshotB64: String? = null
 
-            // Если дерево UI пустое или почти пустое (WebView / игра / канвас) -> подключаем Vision
-            if (nodeCount < 2 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            // Подключаем Vision, если дерево UI пустое или на экране есть Canvas-строки списка без текста (как в поиске ExteraGram/TG)
+            if ((nodeCount < 2 || hasBlindListRows) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 AgentState.setStatus(Status.RUNNING, "Шаг ${AgentState.stepCount}: Vision-анализ...")
                 screenshotB64 = captureScreenshotBase64()
             }
@@ -668,6 +669,7 @@ class AgentAccessibilityService : AccessibilityService() {
 
     private fun dumpScreenUi(): Pair<String, Int> {
         nodeMap.clear()
+        hasBlindListRows = false
         val root = rootInActiveWindow ?: return Pair("[]", 0)
         val priorityNodes = mutableListOf<AccessibilityNodeInfo>()
         val textNodes = mutableListOf<AccessibilityNodeInfo>()
@@ -682,14 +684,15 @@ class AgentAccessibilityService : AccessibilityService() {
 
             val text = node.text?.toString()?.trim() ?: ""
             val desc = node.contentDescription?.toString()?.trim() ?: ""
+            val isBlindRow = text.isEmpty() && desc.isEmpty() && node.parent?.isScrollable == true
             val id = "n${elements.length() + 1}"
             nodeMap[id] = node
 
             val obj = JSONObject().apply {
                 put("i", id)
                 if (text.isNotEmpty()) put("t", text.take(110))
-                if (desc.isNotEmpty()) put("d", desc.take(75))
-                if (node.isClickable || node.parent?.isClickable == true) put("c", 1)
+                if (desc.isNotEmpty()) put("d", desc.take(75)) else if (isBlindRow) put("d", "list_row")
+                if (node.isClickable || node.parent?.isClickable == true || isBlindRow) put("c", 1)
                 if (node.isEditable) put("e", 1)
                 if (node.isCheckable) put("k", node.isChecked)
                 put("x", rect.centerX())
@@ -711,12 +714,17 @@ class AgentAccessibilityService : AccessibilityService() {
         val desc = node.contentDescription?.toString()?.trim() ?: ""
         val isInteractive = node.isClickable || node.isEditable || node.isCheckable || node.parent?.isClickable == true
 
-        if (isInteractive || text.isNotEmpty() || desc.isNotEmpty()) {
-            val rect = Rect()
-            node.getBoundsInScreen(rect)
+        val rect = Rect()
+        node.getBoundsInScreen(rect)
+        val isBlindListRow = !isInteractive && text.isEmpty() && desc.isEmpty() &&
+                node.parent?.isScrollable == true && rect.width() > 450 && rect.height() in 70..450
+
+        if (isInteractive || text.isNotEmpty() || desc.isNotEmpty() || isBlindListRow) {
             if (rect.width() > 0 && rect.height() > 0) {
-                // В приоритет: все кнопки/поля ввода + верхняя шапка экрана (y < 260), чтобы заголовок чата всегда был виден
-                if (isInteractive || desc.isNotEmpty() || rect.top < 260) {
+                if (isBlindListRow) {
+                    hasBlindListRows = true
+                    if (priorityOut.size < 45) priorityOut.add(node)
+                } else if (isInteractive || desc.isNotEmpty() || rect.top < 260) {
                     if (priorityOut.size < 45) priorityOut.add(node)
                 } else {
                     if (textOut.size < 35) textOut.add(node)
