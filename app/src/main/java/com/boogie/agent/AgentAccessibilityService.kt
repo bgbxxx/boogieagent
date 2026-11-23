@@ -247,8 +247,9 @@ class AgentAccessibilityService : AccessibilityService() {
             }
             "web_search" -> {
                 val ok = executeWebSearch(action.text)
-                AgentState.addLog(if (ok) "Открыл в браузере: ${action.text}" else "Не удалось открыть браузер")
-                waitForUiUpdate(1200L, 180L)
+                val isDeepLink = action.text.startsWith("tg://") || action.text.startsWith("vk://")
+                AgentState.addLog(if (ok) (if (isDeepLink) "Открыл диалог по ссылке: ${action.text}" else "Открыл в браузере: ${action.text}") else "Не удалось открыть ссылку")
+                waitForUiUpdate(if (isDeepLink) 1700L else 1200L, if (isDeepLink) 550L else 180L)
                 return true
             }
             "dial" -> {
