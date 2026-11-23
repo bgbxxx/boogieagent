@@ -56,7 +56,7 @@ class AgentAccessibilityService : AccessibilityService() {
         }
     }
 
-    private suspend fun waitForUiUpdate(maxWaitMs: Long, minSettleMs: Long = 130L) {
+    private suspend fun waitForUiUpdate(maxWaitMs: Long, minSettleMs: Long = 360L) {
         val deferred = CompletableDeferred<Unit>()
         uiUpdateSignal = deferred
         withTimeoutOrNull(maxWaitMs) {
@@ -216,7 +216,7 @@ class AgentAccessibilityService : AccessibilityService() {
                 if (idx < actionsBatch.lastIndex) {
                     waitForUiUpdate(350L, 100L)
                 } else {
-                    waitForUiUpdate(750L, 130L)
+                    waitForUiUpdate(850L, 360L)
                 }
             }
         }
@@ -503,65 +503,80 @@ class AgentAccessibilityService : AccessibilityService() {
         return false
     }
 
+    private fun findAllEditables(node: AccessibilityNodeInfo?, out: MutableList<AccessibilityNodeInfo>) {
+        if (node == null || !node.isVisibleToUser) return
+        if (node.isEditable) out.add(node)
+        for (i in 0 until node.childCount) {
+            findAllEditables(node.getChild(i), out)
+        }
+    }
+
     private suspend fun performSmartType(nodeId: String, x: Int, y: Int, text: String): Boolean {
-        val mapped = if (nodeId.isNotEmpty()) nodeMap[nodeId] else null
-        var target: AccessibilityNodeInfo? = mapped
-        if (target != null && !target.isEditable) {
-            target = findEditableChild(target) ?: target
+        val freshRoot0 = rootInActiveWindow
+        val pkg0 = (freshRoot0?.packageName?.toString() ?: "").lowercase()
+        val isMessenger0 = pkg0.contains("telegram") || pkg0.contains("exteragram") || pkg0.contains("vkontakte") || pkg0.contains("whatsapp")
+
+        // Собираем все живые EditText на экране прямо сейчас
+        val allEditables = mutableListOf<AccessibilityNodeInfo>()
+        findAllEditables(freshRoot0, allEditables)
+
+        var target: AccessibilityNodeInfo? = null
+        if (isMessenger0 && y > 800 && allEditables.isNotEmpty()) {
+            // В чате берём самый нижний EditText (поле ввода сообщения)
+            target = allEditables.maxByOrNull { n ->
+                val r = Rect()
+                n.getBoundsInScreen(r)
+                r.bottom
+            }
         }
         if (target == null) {
-            val root = rootInActiveWindow
-            target = findEditableNode(root, x, y) ?: root?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+            val mapped = if (nodeId.isNotEmpty()) nodeMap[nodeId] else null
+            target = if (mapped != null && mapped.isEditable) mapped else findEditableChild(mapped)
         }
-
-        var tapX = x
-        var tapY = y
-        if (target != null) {
-            val rect = Rect()
-            target.getBoundsInScreen(rect)
-            if (rect.width() > 0 && rect.height() > 0) {
-                tapX = rect.centerX()
-                tapY = rect.centerY()
+        if (target == null && allEditables.isNotEmpty()) {
+            target = allEditables.minByOrNull { n ->
+                val r = Rect()
+                n.getBoundsInScreen(r)
+                kotlin.math.abs(r.centerY() - y)
             }
+        }
+        if (target == null) {
+            target = findEditableNode(freshRoot0, x, y) ?: freshRoot0?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
         }
 
         val args = Bundle().apply {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
         }
 
-        // Попытка 1: прямой ACTION_SET_TEXT до перерисовки экрана
+        // Попытка 1: нативный ACTION_FOCUS + ACTION_SET_TEXT без слепого тапа по экрану
+        target?.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
         var inserted = target?.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args) == true
 
-        // Попытка 2: тап по полю, получение свежего фокуса и повторный SET_TEXT / PASTE
-        if (!inserted) {
-            if (tapX > 0 && tapY > 0) {
-                dispatchGestureTap(tapX, tapY)
-                delay(280)
+        // Попытка 2: только если нативный SET_TEXT не сработал — тапаем строго в центр найденного EditText
+        if (!inserted && target != null) {
+            val rect = Rect()
+            target.getBoundsInScreen(rect)
+            if (rect.width() > 0 && rect.height() > 0) {
+                dispatchGestureTap(rect.centerX(), rect.centerY())
+                delay(300)
             }
             val freshRoot = rootInActiveWindow
-            val freshTarget = freshRoot?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-                ?: findEditableNode(freshRoot, tapX, tapY)
-                ?: target
-
-            if (freshTarget != null) {
-                inserted = freshTarget.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
-                if (!inserted) {
-                    try {
-                        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        cm.setPrimaryClip(ClipData.newPlainText("agent_input", text))
-                        delay(80)
-                        inserted = freshTarget.performAction(AccessibilityNodeInfo.ACTION_PASTE)
-                    } catch (_: Exception) {}
-                }
-                target = freshTarget
+            val freshTarget = freshRoot?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: target
+            inserted = freshTarget.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+            if (!inserted) {
+                try {
+                    val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    cm.setPrimaryClip(ClipData.newPlainText("agent_input", text))
+                    delay(80)
+                    inserted = freshTarget.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+                } catch (_: Exception) {}
             }
+            target = freshTarget
         }
 
         if (inserted) {
-            delay(240)
-            val pkg = (rootInActiveWindow?.packageName?.toString() ?: "").lowercase()
-            val isMessenger = pkg.contains("telegram") || pkg.contains("exteragram") || pkg.contains("vkontakte") || pkg.contains("whatsapp")
-            if (!isMessenger && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            delay(260)
+            if (!isMessenger0 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 target?.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
             }
         }
@@ -598,9 +613,14 @@ class AgentAccessibilityService : AccessibilityService() {
             }
         }
 
-        // 2. Поиск точного узла по nodeId ("n1", "n2"...) и физический тап по его центру
+        // 2. Поиск точного узла по nodeId ("n1", "n2"...)
         val mapped = if (nodeId.isNotEmpty()) nodeMap[nodeId] else null
         if (mapped != null) {
+            if (mapped.isEditable) {
+                mapped.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+                mapped.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                return
+            }
             val rect = Rect()
             mapped.getBoundsInScreen(rect)
             if (rect.width() > 0 && rect.height() > 0) {
