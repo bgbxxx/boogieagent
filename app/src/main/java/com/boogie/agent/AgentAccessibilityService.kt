@@ -324,6 +324,23 @@ class AgentAccessibilityService : AccessibilityService() {
                 return true
             }
             "wait_reply" -> {
+                // Если перед wait_reply в поле ввода остался неотправленный текст — сначала отправляем его!
+                val rootNow = rootInActiveWindow
+                if (lastTypedText.isNotEmpty() && rootNow != null) {
+                    val sendNode = findSendButtonNode(rootNow)
+                    if (sendNode != null) {
+                        val r = Rect()
+                        sendNode.getBoundsInScreen(r)
+                        if (r.width() > 0 && r.height() > 0) {
+                            if (!sendNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                                dispatchGestureTap(r.centerX(), r.centerY())
+                            }
+                            AgentState.addLog("Доотправил сообщение перед ожиданием ответа")
+                            lastTypedText = ""
+                            waitForUiUpdate(800L, 250L)
+                        }
+                    }
+                }
                 AgentState.expectedSender = action.contactName
                 AgentState.expectedPackage = action.targetApp
                 AgentState.addLog("Сворачиваюсь и жду ответа от «${action.contactName}»...")
@@ -753,7 +770,7 @@ class AgentAccessibilityService : AccessibilityService() {
 
             val text = node.text?.toString()?.trim() ?: ""
             val desc = node.contentDescription?.toString()?.trim() ?: ""
-            val isBlindRow = !hasBottomChatInput && text.isEmpty() && desc.isEmpty() && node.childCount == 0 && rect.width() > 500 && rect.height() in 55..480 && rect.top in 240..1300
+            val isBlindRow = !hasBottomChatInput && text.isEmpty() && desc.isEmpty() && node.childCount == 0 && rect.width() > 500 && rect.height() in 105..480 && rect.top in 270..1300
             if (isBlindRow) hasBlindListRows = true
             val id = "n${elements.length() + 1}"
             nodeMap[id] = node
@@ -787,7 +804,7 @@ class AgentAccessibilityService : AccessibilityService() {
         val rect = Rect()
         node.getBoundsInScreen(rect)
         val isBlindListRow = !isInteractive && text.isEmpty() && desc.isEmpty() &&
-                node.childCount == 0 && rect.width() > 500 && rect.height() in 55..480 && rect.top in 240..1300
+                node.childCount == 0 && rect.width() > 500 && rect.height() in 105..480 && rect.top in 270..1300
 
         if (isInteractive || text.isNotEmpty() || desc.isNotEmpty() || isBlindListRow) {
             if (rect.width() > 0 && rect.height() > 0) {
