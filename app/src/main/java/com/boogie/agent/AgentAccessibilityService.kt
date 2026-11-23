@@ -274,6 +274,13 @@ class AgentAccessibilityService : AccessibilityService() {
                 return true
             }
             "type" -> {
+                val rootCheck = rootInActiveWindow
+                val pkgCheck = (rootCheck?.packageName?.toString() ?: "").lowercase()
+                val isChatAppCheck = pkgCheck.contains("telegram") || pkgCheck.contains("exteragram") || pkgCheck.contains("vkontakte")
+                if (isChatAppCheck && action.y in 1..400 && lastTypedText.isNotEmpty() && action.text.length > 15) {
+                    AgentState.addLog("СИСТЕМА: Чат ещё не открыт! Поле наверху — это поиск. Нажми на строку результата поиска ниже (y ~ 350), а не вводи туда сообщение.")
+                    return true
+                }
                 val ok = performSmartType(action.nodeId, action.x, action.y, action.text)
                 if (!ok) {
                     AgentState.addLog("Не удалось вставить текст в поле, пробую заново")
@@ -726,7 +733,7 @@ class AgentAccessibilityService : AccessibilityService() {
 
             val text = node.text?.toString()?.trim() ?: ""
             val desc = node.contentDescription?.toString()?.trim() ?: ""
-            val isBlindRow = !hasBottomChatInput && text.isEmpty() && desc.isEmpty() && node.parent?.isScrollable == true
+            val isBlindRow = !hasBottomChatInput && text.isEmpty() && desc.isEmpty() && node.childCount == 0 && rect.width() > 500 && rect.height() in 55..480 && rect.top in 240..1300
             if (isBlindRow) hasBlindListRows = true
             val id = "n${elements.length() + 1}"
             nodeMap[id] = node
@@ -760,7 +767,7 @@ class AgentAccessibilityService : AccessibilityService() {
         val rect = Rect()
         node.getBoundsInScreen(rect)
         val isBlindListRow = !isInteractive && text.isEmpty() && desc.isEmpty() &&
-                node.parent?.isScrollable == true && rect.width() > 450 && rect.height() in 70..450
+                node.childCount == 0 && rect.width() > 500 && rect.height() in 55..480 && rect.top in 240..1300
 
         if (isInteractive || text.isNotEmpty() || desc.isNotEmpty() || isBlindListRow) {
             if (rect.width() > 0 && rect.height() > 0) {
