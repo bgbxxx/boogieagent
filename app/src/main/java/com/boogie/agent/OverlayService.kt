@@ -22,12 +22,19 @@ import kotlinx.coroutines.*
 
 class OverlayService : Service() {
 
+    companion object {
+        @Volatile
+        var instance: OverlayService? = null
+    }
+
     private lateinit var windowManager: WindowManager
     private var overlayView: LinearLayout? = null
+    private var overlayParams: WindowManager.LayoutParams? = null
     private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
 
     override fun onCreate() {
         super.onCreate()
+        instance = this
         startForegroundNotification()
         if (!Settings.canDrawOverlays(this)) {
             stopSelf()
@@ -213,6 +220,7 @@ class OverlayService : Service() {
         }
 
         overlayView = root
+        overlayParams = params
         windowManager.addView(root, params)
 
         scope.launch {
@@ -261,7 +269,22 @@ class OverlayService : Service() {
         }
     }
 
+    fun setPassThrough(passThrough: Boolean) {
+        val view = overlayView ?: return
+        val lp = overlayParams ?: return
+        if (!view.isAttachedToWindow) return
+        try {
+            lp.flags = if (passThrough) {
+                lp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+            } else {
+                lp.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+            }
+            windowManager.updateViewLayout(view, lp)
+        } catch (_: Exception) {}
+    }
+
     override fun onDestroy() {
+        instance = null
         scope.cancel()
         overlayView?.let {
             if (it.isAttachedToWindow) {

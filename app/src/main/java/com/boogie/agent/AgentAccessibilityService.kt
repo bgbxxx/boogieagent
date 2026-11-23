@@ -579,11 +579,22 @@ class AgentAccessibilityService : AccessibilityService() {
     }
 
     private fun dispatchGestureTap(x: Int, y: Int) {
+        OverlayService.instance?.setPassThrough(true)
         val path = Path().apply { moveTo(x.toFloat(), y.toFloat()) }
         val gesture = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(path, 0, 120))
             .build()
-        dispatchGesture(gesture, null, null)
+        val dispatched = dispatchGesture(gesture, object : GestureResultCallback() {
+            override fun onCompleted(gestureDescription: GestureDescription?) {
+                OverlayService.instance?.setPassThrough(false)
+            }
+            override fun onCancelled(gestureDescription: GestureDescription?) {
+                OverlayService.instance?.setPassThrough(false)
+            }
+        }, null)
+        if (!dispatched) {
+            OverlayService.instance?.setPassThrough(false)
+        }
     }
 
     private fun setTextAtCoordinates(x: Int, y: Int, text: String) {
@@ -634,6 +645,7 @@ class AgentAccessibilityService : AccessibilityService() {
     }
 
     private fun performSwipe(x1: Int, y1: Int, x2: Int, y2: Int) {
+        OverlayService.instance?.setPassThrough(true)
         val path = Path().apply {
             moveTo(x1.toFloat(), y1.toFloat())
             lineTo(x2.toFloat(), y2.toFloat())
@@ -641,7 +653,17 @@ class AgentAccessibilityService : AccessibilityService() {
         val gesture = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(path, 0, 300))
             .build()
-        dispatchGesture(gesture, null, null)
+        val dispatched = dispatchGesture(gesture, object : GestureResultCallback() {
+            override fun onCompleted(gestureDescription: GestureDescription?) {
+                OverlayService.instance?.setPassThrough(false)
+            }
+            override fun onCancelled(gestureDescription: GestureDescription?) {
+                OverlayService.instance?.setPassThrough(false)
+            }
+        }, null)
+        if (!dispatched) {
+            OverlayService.instance?.setPassThrough(false)
+        }
     }
 
     private fun dumpScreenUi(): Pair<String, Int> {
@@ -667,7 +689,7 @@ class AgentAccessibilityService : AccessibilityService() {
                 put("i", id)
                 if (text.isNotEmpty()) put("t", text.take(110))
                 if (desc.isNotEmpty()) put("d", desc.take(75))
-                if (node.isClickable) put("c", 1)
+                if (node.isClickable || node.parent?.isClickable == true) put("c", 1)
                 if (node.isEditable) put("e", 1)
                 if (node.isCheckable) put("k", node.isChecked)
                 put("x", rect.centerX())
@@ -687,7 +709,7 @@ class AgentAccessibilityService : AccessibilityService() {
         if (node == null || depth > 26 || !node.isVisibleToUser) return
         val text = node.text?.toString()?.trim() ?: ""
         val desc = node.contentDescription?.toString()?.trim() ?: ""
-        val isInteractive = node.isClickable || node.isEditable || node.isCheckable
+        val isInteractive = node.isClickable || node.isEditable || node.isCheckable || node.parent?.isClickable == true
 
         if (isInteractive || text.isNotEmpty() || desc.isNotEmpty()) {
             val rect = Rect()
