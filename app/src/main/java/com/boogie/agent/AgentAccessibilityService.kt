@@ -273,6 +273,28 @@ class AgentAccessibilityService : AccessibilityService() {
                 performSmartType(action.nodeId, action.x, action.y, action.text)
                 lastTypedText = action.text
                 AgentState.addLog("Набрал текст: «${action.text}»")
+                if (prefs.autoSendMessages) {
+                    delay(280)
+                    val root = rootInActiveWindow
+                    val pkg = (root?.packageName?.toString() ?: "").lowercase()
+                    val isChatApp = pkg.contains("telegram") || pkg.contains("exteragram") || pkg.contains("vkontakte") || pkg.contains("whatsapp")
+                    // Нажимаем отправку автоматически только если это поле сообщения (внизу экрана, y > 900), а не верхняя строка поиска!
+                    if (isChatApp && root != null && action.y > 900) {
+                        val sendNode = findSendButtonNode(root)
+                        if (sendNode != null) {
+                            val r = Rect()
+                            sendNode.getBoundsInScreen(r)
+                            if (r.width() > 0 && r.height() > 0) {
+                                if (!sendNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                                    dispatchGestureTap(r.centerX(), r.centerY())
+                                }
+                                lastTypedText = ""
+                                AgentState.addLog("Автоматически нажал кнопку отправки")
+                                waitForUiUpdate(800L, 180L)
+                            }
+                        }
+                    }
+                }
                 return true
             }
             "swipe" -> {
@@ -625,41 +647,62 @@ class AgentAccessibilityService : AccessibilityService() {
     private fun dumpScreenUi(): Pair<String, Int> {
         nodeMap.clear()
         val root = rootInActiveWindow ?: return Pair("[]", 0)
+        val priorityNodes = mutableListOf<AccessibilityNodeInfo>()
+        val textNodes = mutableListOf<AccessibilityNodeInfo>()
+        collectNodes(root, priorityNodes, textNodes, 0)
+
         val elements = JSONArray()
-        traverseNode(root, elements, 0)
+        val ordered = (priorityNodes + textNodes).take(65)
+        for (node in ordered) {
+            val rect = Rect()
+            node.getBoundsInScreen(rect)
+            if (rect.width() <= 0 || rect.height() <= 0) continue
+
+            val text = node.text?.toString()?.trim() ?: ""
+            val desc = node.contentDescription?.toString()?.trim() ?: ""
+            val id = "n${elements.length() + 1}"
+            nodeMap[id] = node
+
+            val obj = JSONObject().apply {
+                put("i", id)
+                if (text.isNotEmpty()) put("t", text.take(110))
+                if (desc.isNotEmpty()) put("d", desc.take(75))
+                if (node.isClickable) put("c", 1)
+                if (node.isEditable) put("e", 1)
+                if (node.isCheckable) put("k", node.isChecked)
+                put("x", rect.centerX())
+                put("y", rect.centerY())
+            }
+            elements.put(obj)
+        }
         return Pair(elements.toString(), elements.length())
     }
 
-    private fun traverseNode(node: AccessibilityNodeInfo?, out: JSONArray, depth: Int) {
-        if (node == null || out.length() >= 60 || depth > 25 || !node.isVisibleToUser) return
+    private fun collectNodes(
+        node: AccessibilityNodeInfo?,
+        priorityOut: MutableList<AccessibilityNodeInfo>,
+        textOut: MutableList<AccessibilityNodeInfo>,
+        depth: Int
+    ) {
+        if (node == null || depth > 26 || !node.isVisibleToUser) return
         val text = node.text?.toString()?.trim() ?: ""
         val desc = node.contentDescription?.toString()?.trim() ?: ""
-        val isClickable = node.isClickable
-        val isEditable = node.isEditable
-        val isCheckable = node.isCheckable
+        val isInteractive = node.isClickable || node.isEditable || node.isCheckable
 
-        if (text.isNotEmpty() || desc.isNotEmpty() || isClickable || isEditable || isCheckable) {
+        if (isInteractive || text.isNotEmpty() || desc.isNotEmpty()) {
             val rect = Rect()
             node.getBoundsInScreen(rect)
             if (rect.width() > 0 && rect.height() > 0) {
-                val id = "n${out.length() + 1}"
-                nodeMap[id] = node
-                val obj = JSONObject().apply {
-                    put("i", id)
-                    if (text.isNotEmpty()) put("t", text.take(110))
-                    if (desc.isNotEmpty()) put("d", desc.take(75))
-                    if (isClickable) put("c", 1)
-                    if (isEditable) put("e", 1)
-                    if (isCheckable) put("k", node.isChecked)
-                    put("x", rect.centerX())
-                    put("y", rect.centerY())
+                // В приоритет: все кнопки/поля ввода + верхняя шапка экрана (y < 260), чтобы заголовок чата всегда был виден
+                if (isInteractive || desc.isNotEmpty() || rect.top < 260) {
+                    if (priorityOut.size < 45) priorityOut.add(node)
+                } else {
+                    if (textOut.size < 35) textOut.add(node)
                 }
-                out.put(obj)
             }
         }
         for (i in 0 until node.childCount) {
-            if (out.length() >= 60) break
-            traverseNode(node.getChild(i), out, depth + 1)
+            collectNodes(node.getChild(i), priorityOut, textOut, depth + 1)
         }
     }
 
