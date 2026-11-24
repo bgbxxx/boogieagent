@@ -45,16 +45,24 @@ object NotificationWatchdog {
         val dedupKey = "$pkg|$title|$text"
         if (dedupKey == lastHandledKey) return
 
-        val targetSender = AgentState.expectedSender.trim().lowercase()
-        val lowerTitle = title.lowercase()
-        val goalLower = AgentState.currentGoal.lowercase()
+        fun normalizeName(s: String): String = s
+            .replace(Regex("[\\p{Cf}\\p{Cc}]"), "")
+            .replace('ё', 'е')
+            .replace('Ё', 'Е')
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .lowercase()
+
+        val targetSender = normalizeName(AgentState.expectedSender)
+        val lowerTitle = normalizeName(title)
+        val goalLower = normalizeName(AgentState.currentGoal)
 
         val senderMatches = when {
             targetSender.isEmpty() -> true
             targetSender.startsWith("@") -> true
             lowerTitle.contains(targetSender) -> true
+            targetSender.contains(lowerTitle) && lowerTitle.length >= 3 -> true
             targetSender.length >= 3 && lowerTitle.contains(targetSender.take(3)) -> true
-            // Проверяем, упоминается ли имя из пуша в тексте исходной задачи
             lowerTitle.length >= 3 && goalLower.contains(lowerTitle.take(4)) -> true
             else -> false
         }
