@@ -45,25 +45,22 @@ object NotificationWatchdog {
         val dedupKey = "$pkg|$title|$text"
         if (dedupKey == lastHandledKey) return
 
-        fun normalizeName(s: String): String = s
-            .replace(Regex("[\\p{Cf}\\p{Cc}]"), "")
-            .replace('ё', 'е')
-            .replace('Ё', 'Е')
-            .replace(Regex("\\s+"), " ")
-            .trim()
+        fun cleanAlphaNum(s: String): String = s
             .lowercase()
+            .replace('ё', 'е')
+            .filter { it.isLetterOrDigit() }
 
-        val targetSender = normalizeName(AgentState.expectedSender)
-        val lowerTitle = normalizeName(title)
-        val goalLower = normalizeName(AgentState.currentGoal)
+        val targetSender = cleanAlphaNum(AgentState.expectedSender)
+        val lowerTitle = cleanAlphaNum(title)
+        val goalLower = cleanAlphaNum(AgentState.currentGoal)
 
         val senderMatches = when {
             targetSender.isEmpty() -> true
-            targetSender.startsWith("@") -> true
-            lowerTitle.contains(targetSender) -> true
-            targetSender.contains(lowerTitle) && lowerTitle.length >= 3 -> true
-            targetSender.length >= 3 && lowerTitle.contains(targetSender.take(3)) -> true
-            lowerTitle.length >= 3 && goalLower.contains(lowerTitle.take(4)) -> true
+            AgentState.expectedSender.trim().startsWith("@") -> true
+            lowerTitle == targetSender -> true
+            lowerTitle.contains(targetSender) || targetSender.contains(lowerTitle) -> true
+            targetSender.length >= 2 && lowerTitle.startsWith(targetSender.take(2)) -> true
+            lowerTitle.length >= 3 && goalLower.contains(lowerTitle.take(3)) -> true
             else -> false
         }
 
