@@ -2,6 +2,7 @@ package com.boogie.agent
 
 import android.app.Notification
 import android.content.Intent
+import android.os.Parcelable
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 
@@ -29,24 +30,40 @@ class AgentNotificationListener : NotificationListenerService() {
         if (!packageMatches) return
 
         val extras = sbn.notification?.extras ?: return
-        val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim() ?: ""
-        val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim() ?: ""
+        var title = (extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)
+            ?: extras.getCharSequence(Notification.EXTRA_TITLE))?.toString()?.trim() ?: ""
 
-        if (title.isBlank() || text.isBlank()) return
-        // Игнорируем служебные сводки Telegram ("2 новых сообщения")
+        var text = (extras.getCharSequence(Notification.EXTRA_BIG_TEXT)
+            ?: extras.getCharSequence(Notification.EXTRA_TEXT))?.toString()?.trim() ?: ""
+
+        // Разбираем MessagingStyle (используется в ExteraGram и свежем Telegram)
+        if (text.isBlank()) {
+            @Suppress("DEPRECATION")
+            val messages = extras.getParcelableArray(Notification.EXTRA_MESSAGES)
+            if (!messages.isNullOrEmpty()) {
+                val lastBundle = messages.last() as? android.os.Bundle
+                val msgText = lastBundle?.getCharSequence("text")?.toString()?.trim() ?: ""
+                val sender = lastBundle?.getCharSequence("sender")?.toString()?.trim() ?: ""
+                if (msgText.isNotEmpty()) text = msgText
+                if (title.isBlank() && sender.isNotEmpty()) title = sender
+            }
+        }
+
+        if (text.isBlank()) return
         if (title.equals("Telegram", ignoreCase = true) || title.equals("ExteraGram", ignoreCase = true)) return
 
         val targetSender = AgentState.expectedSender.trim().lowercase()
+        val lowerTitle = title.lowercase()
         val senderMatches = when {
             targetSender.isEmpty() -> true
-            // Если в targetSender был @username, в заголовке пуша его не будет — принимаем входящее от чата
             targetSender.startsWith("@") -> true
-            title.lowercase().contains(targetSender) -> true
-            targetSender.length >= 3 && title.lowercase().contains(targetSender.take(3)) -> true
+            lowerTitle.contains(targetSender) -> true
+            targetSender.length >= 3 && lowerTitle.contains(targetSender.take(3)) -> true
             else -> false
         }
 
         if (senderMatches) {
+            AgentState.addLog("Перехватил пуш от «$title»: $text")
             try {
                 val launchIntent = packageManager.getLaunchIntentForPackage(pkg)
                 if (launchIntent != null) {
