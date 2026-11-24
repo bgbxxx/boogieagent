@@ -38,6 +38,8 @@ class AgentAccessibilityService : AccessibilityService() {
     private var repeatCount: Int = 0
     @Volatile private var uiUpdateSignal: CompletableDeferred<Unit>? = null
     private var hasBlindListRows: Boolean = false
+    private var currentIncomingReply: String = ""
+    private var hasCompletedWaitReply: Boolean = false
     private val nodeMap = mutableMapOf<String, AccessibilityNodeInfo>()
 
     override fun onServiceConnected() {
@@ -78,6 +80,8 @@ class AgentAccessibilityService : AccessibilityService() {
     }
 
     fun startGoal(goal: String, incomingReply: String? = null) {
+        currentIncomingReply = incomingReply
+        hasCompletedWaitReply = incomingReply.isNotBlank()
         loopJob?.cancel()
         if (incomingReply == null) {
             AgentState.reset()
@@ -342,7 +346,9 @@ class AgentAccessibilityService : AccessibilityService() {
                         }
                     }
                 }
-                AgentState.expectedSender = action.contactName
+                val headerName = extractChatHeaderTitle(rootInActiveWindow)
+                val resolvedSender = if (headerName.isNotBlank()) headerName else action.contactName
+                AgentState.expectedSender = resolvedSender
                 AgentState.expectedPackage = action.targetApp
                 AgentState.addLog("Сворачиваюсь и жду ответа от «${action.contactName}»...")
                 AgentState.setStatus(Status.WAITING_FOR_REPLY, "Жду ответ от ${action.contactName}")
@@ -350,6 +356,13 @@ class AgentAccessibilityService : AccessibilityService() {
                 return false
             }
             "done" -> {
+                val goalL = AgentState.currentGoal.lowercase()
+                val needsReply = goalL.contains("жди от") || goalL.contains("жди ответ") ||
+                    goalL.contains("дождись") || goalL.contains("как ответит") || goalL.contains("когда ответит")
+                if (needsReply && !hasCompletedWaitReply) {
+                    AgentState.addLog("СИСТЕМА: Нельзя завершать задачу — ты ещё не отправил первое сообщение и не перешёл в режим wait_reply!")
+                    return true
+                }
                 val fullReport = buildString {
                     appendLine(action.report.ifEmpty { "Задача выполнена." })
                     appendLine("\n--- Лог действий ---")
@@ -707,6 +720,31 @@ class AgentAccessibilityService : AccessibilityService() {
         return null
     }
 
+    private fun extractChatHeaderTitle(root: AccessibilityNodeInfo?): String {
+        if (root == null) return ""
+        val candidates = mutableListOf<Pair<Int, String>>()
+        fun scanHeader(n: AccessibilityNodeInfo?) {
+            if (n == null || !n.isVisibleToUser) return
+            val t = n.text?.toString()?.trim() ?: ""
+            if (t.length in 2..45) {
+                val r = Rect()
+                n.getBoundsInScreen(r)
+                if (r.top in 50..240 && r.left in 100..800) {
+                    val low = t.lowercase()
+                    val isStatus = low == "в сети" || low.startsWith("был") || low.contains("печатает") ||
+                        low.contains("записывает") || low.contains("участник") || low.contains("подписчик") ||
+                        low == "telegram" || low == "exteragram"
+                    if (!isStatus) {
+                        candidates.add(Pair(r.top, t))
+                    }
+                }
+            }
+            for (i in 0 until n.childCount) scanHeader(n.getChild(i))
+        }
+        scanHeader(root)
+        return candidates.minByOrNull { it.first }?.second ?: ""
+    }
+
     private fun findSendButtonNode(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
         if (node == null) return null
         val desc = (node.contentDescription?.toString() ?: "").lowercase()
@@ -814,7 +852,14 @@ class AgentAccessibilityService : AccessibilityService() {
                 } else if (isInteractive || desc.isNotEmpty() || rect.top < 260) {
                     if (priorityOut.size < 45) priorityOut.add(node)
                 } else {
-                    if (textOut.size < 35) textOut.add(node)
+                    val goalL = AgentState.currentGoal.lowercase()
+                    val needsReply = goalL.contains("жди от") || goalL.contains("жди ответ") ||
+                        goalL.contains("дождись") || goalL.contains("как ответит") || goalL.contains("когда ответит")
+                    val pkgL = (rootInActiveWindow?.packageName?.toString() ?: "").lowercase()
+                    val inChatApp = pkgL.contains("telegram") || pkgL.contains("exteragram") || pkgL.contains("vkontakte")
+                    if (!(needsReply && !hasCompletedWaitReply && inChatApp)) {
+                        if (textOut.size < 35) textOut.add(node)
+                    }
                 }
             }
         }
