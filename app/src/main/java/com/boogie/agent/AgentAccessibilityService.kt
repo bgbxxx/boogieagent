@@ -80,8 +80,8 @@ class AgentAccessibilityService : AccessibilityService() {
     }
 
     fun startGoal(goal: String, incomingReply: String? = null) {
-        currentIncomingReply = incomingReply
-        hasCompletedWaitReply = incomingReply.isNotBlank()
+        currentIncomingReply = incomingReply ?: ""
+        hasCompletedWaitReply = !incomingReply.isNullOrBlank()
         loopJob?.cancel()
         if (incomingReply == null) {
             AgentState.reset()
