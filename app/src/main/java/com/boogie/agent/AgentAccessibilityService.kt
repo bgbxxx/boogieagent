@@ -127,6 +127,58 @@ class AgentAccessibilityService : AccessibilityService() {
         }
     }
 
+    fun togglePause() {
+        when (AgentState.status.value) {
+            Status.RUNNING -> {
+                AgentState.addLog("Пауза: выполнение приостановлено пользователем")
+                AgentState.setStatus(Status.PAUSED, "На паузе (шаг ${AgentState.stepCount})")
+            }
+            Status.PAUSED -> {
+                AgentState.addLog("Продолжаю выполнение с шага ${AgentState.stepCount}")
+                AgentState.setStatus(Status.RUNNING, "Продолжаю работу...")
+            }
+            else -> {}
+        }
+    }
+
+    fun undoLastAction() {
+        val last = AgentState.lastExecutedAction
+        if (last == null) {
+            AgentState.addLog("Нет действия для отката")
+            return
+        }
+        if (AgentState.status.value == Status.RUNNING) {
+            AgentState.setStatus(Status.PAUSED, "Откат последнего действия...")
+        }
+        serviceScope.launch {
+            var undoDesc = "Откатил действие: ${last.action}"
+            when (last.action) {
+                "type" -> {
+                    val root = rootInActiveWindow
+                    val focused = root?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+                    if (focused != null) {
+                        val args = Bundle().apply {
+                            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "")
+                        }
+                        focused.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+                        lastTypedText = ""
+                        undoDesc = "Очистил введённый текст «${last.text.take(25)}»"
+                    }
+                }
+                "click", "open_app", "web_search" -> {
+                    performGlobalAction(GLOBAL_ACTION_BACK)
+                    undoDesc = "Выполнил возврат Назад после ${last.action}"
+                }
+                "swipe" -> {
+                    dispatchGestureSwipe(last.x2, last.y2, last.x, last.y, 300L)
+                    undoDesc = "Выполнил обратный свайп"
+                }
+            }
+            AgentState.lastExecutedAction = null
+            AgentState.addLog("СИСТЕМА (ОТКАТ): $undoDesc. Учти отмену и выбери другой шаг.")
+        }
+    }
+
     fun approvePendingAction() {
         val action = AgentState.pendingAction.value ?: return
         loopJob?.cancel()
@@ -146,6 +198,10 @@ class AgentAccessibilityService : AccessibilityService() {
             appendLine("Выполнение остановлено: $reason")
             appendLine("\nВыполненные шаги:")
             AgentState.actionLog.forEachIndexed { idx, s -> appendLine("${idx + 1}. $s") }
+            if (AgentState.detailedActionLog.isNotEmpty()) {
+                appendLine("\n--- Подробные логи (телеметрия) ---")
+                AgentState.detailedActionLog.forEach { d -> appendLine(d) }
+            }
         }
         AgentState.finishTask(report, aborted = true)
     }
@@ -155,7 +211,11 @@ class AgentAccessibilityService : AccessibilityService() {
         lastActionSig = ""
         repeatCount = 0
         val dm = resources.displayMetrics
-        while (currentCoroutineContext().isActive && AgentState.stepCount < 35) {
+        while (currentCoroutineContext().isActive && AgentState.stepCount < 500) {
+            while (currentCoroutineContext().isActive && AgentState.status.value == Status.PAUSED) {
+                delay(250L)
+            }
+            if (!currentCoroutineContext().isActive) return
             AgentState.stepCount++
             val (uiJson, nodeCount) = dumpScreenUi()
             var screenshotB64: String? = null
@@ -169,6 +229,7 @@ class AgentAccessibilityService : AccessibilityService() {
             val historyText = AgentState.actionLog.takeLast(12).joinToString("\n")
             AgentState.setStatus(Status.RUNNING, "Шаг ${AgentState.stepCount}: думаю...")
 
+            AgentState.addDetailedOnly("Шаг #${AgentState.stepCount} | UI-узлов: $nodeCount | Vision: ${screenshotB64 != null}")
             val result = gemini.decideNextStep(
                 goal = AgentState.currentGoal,
                 uiDumpJson = uiJson,
@@ -214,7 +275,16 @@ class AgentAccessibilityService : AccessibilityService() {
                     break
                 }
 
-                val shouldContinue = executeAction(action, bypassedApproval = false)
+                while (currentCoroutineContext().isActive && AgentState.status.value == Status.PAUSED) {
+                delay(250L)
+            }
+            val actStartMs = System.currentTimeMillis()
+            val shouldContinue = executeAction(action, bypassedApproval = false)
+            val actDurMs = System.currentTimeMillis() - actStartMs
+            if (action.action != "done" && action.action != "wait_reply") {
+                AgentState.lastExecutedAction = action
+            }
+            AgentState.addDetailedOnly("Выполнено: ${action.action} (id=${action.nodeId}, x=${action.x}, y=${action.y}, text=${action.text.take(20)}) за ${actDurMs} мс")
                 if (!shouldContinue) return
 
                 if (idx < actionsBatch.lastIndex) {
@@ -225,7 +295,7 @@ class AgentAccessibilityService : AccessibilityService() {
             }
         }
 
-        if (AgentState.stepCount >= 35) {
+        if (AgentState.stepCount >= 500) {
             stopAgent("Достигнут лимит шагов (35) для безопасности.")
         }
     }

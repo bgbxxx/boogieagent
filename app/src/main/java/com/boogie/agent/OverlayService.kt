@@ -190,7 +190,53 @@ class OverlayService : Service() {
             }
         }
 
+        val pauseBtn = TextView(this).apply {
+            text = "Пауза"
+            textSize = 12.5f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setTextColor(pal.onSecondaryContainer)
+            setPadding(dp(14), dp(8), dp(14), dp(8))
+            visibility = View.GONE
+            background = GradientDrawable().apply {
+                setColor(pal.secondaryContainer)
+                cornerRadius = dp(20).toFloat()
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                marginEnd = dp(8)
+            }
+            setOnClickListener {
+                AgentAccessibilityService.instance?.togglePause()
+            }
+        }
+
+        val undoBtn = TextView(this).apply {
+            text = "Откат"
+            textSize = 12.5f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setTextColor(pal.onTertiaryContainer)
+            setPadding(dp(14), dp(8), dp(14), dp(8))
+            visibility = View.GONE
+            background = GradientDrawable().apply {
+                setColor(pal.tertiaryContainer)
+                cornerRadius = dp(20).toFloat()
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                marginEnd = dp(8)
+            }
+            setOnClickListener {
+                AgentAccessibilityService.instance?.undoLastAction()
+            }
+        }
+
         btnRow.addView(approveBtn)
+        btnRow.addView(pauseBtn)
+        btnRow.addView(undoBtn)
         btnRow.addView(stopBtn)
         root.addView(headerRow)
         root.addView(previewTv)
@@ -242,6 +288,19 @@ class OverlayService : Service() {
                         previewTv.visibility = View.GONE
                         btnRow.visibility = View.VISIBLE
                         approveBtn.visibility = View.GONE
+                        pauseBtn.text = "Пауза"
+                        pauseBtn.visibility = View.VISIBLE
+                        undoBtn.visibility = if (AgentState.lastExecutedAction != null) View.VISIBLE else View.GONE
+                        stopBtn.visibility = View.VISIBLE
+                    }
+                    Status.PAUSED -> {
+                        dotDrawable?.setColor(Color.parseColor("#FFD580"))
+                        previewTv.visibility = View.GONE
+                        btnRow.visibility = View.VISIBLE
+                        approveBtn.visibility = View.GONE
+                        pauseBtn.text = "Дальше"
+                        pauseBtn.visibility = View.VISIBLE
+                        undoBtn.visibility = if (AgentState.lastExecutedAction != null) View.VISIBLE else View.GONE
                         stopBtn.visibility = View.VISIBLE
                     }
                     Status.COMPLETED -> {
@@ -249,6 +308,8 @@ class OverlayService : Service() {
                         previewTv.visibility = View.GONE
                         btnRow.visibility = View.GONE
                         approveBtn.visibility = View.GONE
+                        pauseBtn.visibility = View.GONE
+                        undoBtn.visibility = View.GONE
                         stopBtn.visibility = View.GONE
                     }
                     else -> {
@@ -256,6 +317,8 @@ class OverlayService : Service() {
                         previewTv.visibility = View.GONE
                         btnRow.visibility = View.GONE
                         approveBtn.visibility = View.GONE
+                        pauseBtn.visibility = View.GONE
+                        undoBtn.visibility = View.GONE
                         stopBtn.visibility = View.GONE
                     }
                 }

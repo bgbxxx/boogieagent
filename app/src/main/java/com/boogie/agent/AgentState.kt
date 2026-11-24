@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.StateFlow
 enum class Status {
     IDLE,
     RUNNING,
+    PAUSED,
     AWAITING_APPROVAL,
     WAITING_FOR_REPLY,
     COMPLETED,
@@ -43,6 +44,9 @@ object AgentState {
     private val _logs = MutableStateFlow<List<String>>(emptyList())
     val logs: StateFlow<List<String>> = _logs
 
+    private val _detailedLogs = MutableStateFlow<List<String>>(emptyList())
+    val detailedLogs: StateFlow<List<String>> = _detailedLogs
+
     private val _finalReport = MutableStateFlow<String?>(null)
     val finalReport: StateFlow<String?> = _finalReport
 
@@ -50,6 +54,8 @@ object AgentState {
     var expectedSender: String = ""
     var expectedPackage: String = ""
     var actionLog = mutableListOf<String>()
+    var detailedActionLog = mutableListOf<String>()
+    var lastExecutedAction: AgentAction? = null
     var stepCount = 0
 
     fun setStatus(newStatus: Status, stepDesc: String = "") {
@@ -63,10 +69,20 @@ object AgentState {
         _pendingAction.value = action
     }
 
-    fun addLog(entry: String) {
+    fun addLog(entry: String, techDetail: String? = null) {
         actionLog.add(entry)
         _logs.value = actionLog.toList()
         _currentStepText.value = entry
+        val ts = java.text.SimpleDateFormat("HH:mm:ss.SSS", java.util.Locale.getDefault()).format(java.util.Date())
+        val detailLine = if (!techDetail.isNullOrBlank()) "[$ts] $entry | $techDetail" else "[$ts] $entry"
+        detailedActionLog.add(detailLine)
+        _detailedLogs.value = detailedActionLog.toList()
+    }
+
+    fun addDetailedOnly(detail: String) {
+        val ts = java.text.SimpleDateFormat("HH:mm:ss.SSS", java.util.Locale.getDefault()).format(java.util.Date())
+        detailedActionLog.add("[$ts] $detail")
+        _detailedLogs.value = detailedActionLog.toList()
     }
 
     fun finishTask(report: String, aborted: Boolean = false) {
@@ -84,8 +100,11 @@ object AgentState {
         expectedSender = ""
         expectedPackage = ""
         actionLog.clear()
+        detailedActionLog.clear()
+        lastExecutedAction = null
         stepCount = 0
         _logs.value = emptyList()
+        _detailedLogs.value = emptyList()
         _pendingAction.value = null
         _finalReport.value = null
         _status.value = Status.IDLE
