@@ -21,6 +21,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var prefs: PrefsManager
     private lateinit var chatContainer: LinearLayout
     private lateinit var scrollView: ScrollView
+    private var activeLiveHeaderTv: TextView? = null
+    private var activeLiveBodyTv: TextView? = null
 
     private var bgSurface = 0
     private var surfaceContainer = 0
@@ -219,6 +221,7 @@ class MainActivity : AppCompatActivity() {
                 startOverlayIfPermitted()
                 goalInput.setText("")
                 appendUserBubble(goal)
+            startLiveReportCard()
                 AgentAccessibilityService.instance?.startGoal(goal)
             }
         }
@@ -258,9 +261,32 @@ class MainActivity : AppCompatActivity() {
         startOverlayIfPermitted()
 
         lifecycleScope.launch {
+            AgentState.logs.collect { stepList ->
+                val bodyTv = activeLiveBodyTv
+                if (bodyTv != null && stepList.isNotEmpty()) {
+                    bodyTv.text = buildString {
+                        appendLine("Выполняю задачу...")
+                        appendLine()
+                        appendLine("--- Лог действий (в реальном времени) ---")
+                        stepList.forEachIndexed { idx, s -> appendLine("${idx + 1}. $s") }
+                    }
+                    scrollToBottom()
+                }
+            }
+        }
+
+        lifecycleScope.launch {
             AgentState.finalReport.collect { report ->
                 if (!report.isNullOrBlank()) {
-                    appendAgentCard("Отчёт о выполнении", report)
+                    if (activeLiveBodyTv != null && activeLiveHeaderTv != null) {
+                        activeLiveHeaderTv?.text = "Отчёт о выполнении"
+                        activeLiveBodyTv?.text = report
+                        activeLiveHeaderTv = null
+                        activeLiveBodyTv = null
+                        scrollToBottom()
+                    } else {
+                        appendAgentCard("Отчёт о выполнении", report, showCopyLogs = true)
+                    }
                     AgentState.consumeReport()
                 }
             }
@@ -308,10 +334,20 @@ class MainActivity : AppCompatActivity() {
         scrollToBottom()
     }
 
-    private fun appendAgentCard(header: String, body: String) {
+    private fun startLiveReportCard() {
+        val (hTv, bTv) = createAgentCardViews("Выполнение задачи...", "Подготовка к запуску...", showCopyLogs = true)
+        activeLiveHeaderTv = hTv
+        activeLiveBodyTv = bTv
+    }
+
+    private fun appendAgentCard(header: String, body: String, showCopyLogs: Boolean = false) {
+        createAgentCardViews(header, body, showCopyLogs)
+    }
+
+    private fun createAgentCardViews(header: String, body: String, showCopyLogs: Boolean): Pair<TextView, TextView> {
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(15), dp(18), dp(15))
+            setPadding(dp(16), dp(14), dp(16), dp(14))
             background = GradientDrawable().apply {
                 setColor(surfaceContainer)
                 cornerRadii = floatArrayOf(
@@ -349,8 +385,43 @@ class MainActivity : AppCompatActivity() {
 
         card.addView(headerTv)
         card.addView(bodyTv)
+
+        if (showCopyLogs) {
+            val copyBtn = TextView(this).apply {
+                text = "Скопировать логи"
+                textSize = 12f
+                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                setTextColor(onSecondaryContainer)
+                setPadding(dp(14), dp(7), dp(14), dp(7))
+                background = GradientDrawable().apply {
+                    setColor(secondaryContainer)
+                    cornerRadius = dp(16).toFloat()
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    topMargin = dp(10)
+                }
+                setOnClickListener {
+                    val raw = if (AgentState.detailedActionLog.isNotEmpty()) {
+                        AgentState.detailedActionLog.joinToString("
+")
+                    } else {
+                        bodyTv.text.toString()
+                    }
+                    val cm = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                    cm.setPrimaryClip(android.content.ClipData.newPlainText("Boogie Agent Logs", raw))
+                    Toast.makeText(this@MainActivity, "Подробные логи скопированы", Toast.LENGTH_SHORT).show()
+                }
+            }
+            applySpringTouch(copyBtn)
+            card.addView(copyBtn)
+        }
+
         chatContainer.addView(card)
         scrollToBottom()
+        return Pair(headerTv, bodyTv)
     }
 
     private fun scrollToBottom() {

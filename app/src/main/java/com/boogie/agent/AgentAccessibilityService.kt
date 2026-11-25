@@ -198,10 +198,7 @@ class AgentAccessibilityService : AccessibilityService() {
             appendLine("Выполнение остановлено: $reason")
             appendLine("\nВыполненные шаги:")
             AgentState.actionLog.forEachIndexed { idx, s -> appendLine("${idx + 1}. $s") }
-            if (AgentState.detailedActionLog.isNotEmpty()) {
-                appendLine("\n--- Подробные логи (телеметрия) ---")
-                AgentState.detailedActionLog.forEach { d -> appendLine(d) }
-            }
+
         }
         AgentState.finishTask(report, aborted = true)
     }
