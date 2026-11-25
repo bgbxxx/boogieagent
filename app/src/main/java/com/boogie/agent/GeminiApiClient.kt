@@ -64,6 +64,7 @@ ${prefs.systemProfileSummary}
 Формат ответа (строго JSON):
 {
   "thought": "3-6 слов о пакете шагов",
+  "memory_update": "необязательно: '+ новый постоянный факт о пользователе/контакте' или '- устаревший факт', иначе пустая строка",
   "steps": [
     {
       "action": "set_alarm|set_timer|web_search|dial|open_app|click|type|swipe|back|home|wait_reply|done",
@@ -169,6 +170,13 @@ ${prefs.systemProfileSummary}
 
                         val parsed = JSONObject(textResponse)
                         val batchThought = parsed.optString("thought", "")
+                        val memOp = parsed.optString("memory_update", "").trim()
+                        if (memOp.isNotEmpty()) {
+                            val applied = prefs.applyMemoryUpdate(memOp)
+                            if (applied.isNotEmpty()) {
+                                AgentState.addLog("Память: $applied")
+                            }
+                        }
                         val stepsArr = parsed.optJSONArray("steps")
                         val actionsList = mutableListOf<AgentAction>()
 

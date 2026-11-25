@@ -123,8 +123,32 @@ class OverlayService : Service() {
             }
         }
 
+        val bgModeBtn = TextView(this).apply {
+            text = if (AgentState.isBackgroundVirtualMode) "Фон: ВКЛ" else "Фон: ВЫКЛ"
+            textSize = 11f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setTextColor(pal.onSecondaryContainer)
+            setPadding(dp(10), dp(4), dp(10), dp(4))
+            background = GradientDrawable().apply {
+                setColor(pal.secondaryContainer)
+                cornerRadius = dp(14).toFloat()
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                marginEnd = dp(6)
+            }
+            setOnClickListener {
+                AgentState.isBackgroundVirtualMode = !AgentState.isBackgroundVirtualMode
+                text = if (AgentState.isBackgroundVirtualMode) "Фон: ВКЛ" else "Фон: ВЫКЛ"
+                AgentAccessibilityService.instance?.onBackgroundModeChanged(AgentState.isBackgroundVirtualMode)
+            }
+        }
+
         headerRow.addView(statusDot)
         headerRow.addView(statusTv)
+        headerRow.addView(bgModeBtn)
         headerRow.addView(closeBtn)
 
         val previewTv = TextView(this).apply {

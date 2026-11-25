@@ -38,6 +38,32 @@ class PrefsManager(context: Context) {
         get() = prefs.getString("model_name", "gemini-3.8-flash") ?: "gemini-3.8-flash"
         set(value) = prefs.edit().putString("model_name", value).apply()
 
+    fun applyMemoryUpdate(rawUpdate: String): String {
+        val clean = rawUpdate.trim()
+        if (clean.isEmpty()) return ""
+        val lines = userMemory.lines().map { it.trim() }.filter { it.isNotEmpty() }.toMutableList()
+        if (clean.startsWith("-")) {
+            val target = clean.removePrefix("-").trim().lowercase()
+            if (target.length >= 3) {
+                lines.removeAll { it.lowercase().contains(target) }
+                userMemory = lines.joinToString("\n")
+                return "Удалено из памяти: ${clean.removePrefix("-").trim()}"
+            }
+            return ""
+        }
+        val fact = clean.removePrefix("+").trim()
+        if (fact.length < 4) return ""
+        if (lines.none { it.equals(fact, ignoreCase = true) }) {
+            lines.add(fact)
+            if (lines.size > 45) {
+                lines.removeAt(1)
+            }
+            userMemory = lines.joinToString("\n")
+            return "Запомнил: $fact"
+        }
+        return ""
+    }
+
     fun getApiKeysList(): List<String> {
         return apiKeysRaw.lines()
             .map { it.trim() }

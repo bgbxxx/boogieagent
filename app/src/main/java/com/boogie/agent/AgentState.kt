@@ -57,6 +57,7 @@ object AgentState {
     var detailedActionLog = mutableListOf<String>()
     var lastExecutedAction: AgentAction? = null
     var stepCount = 0
+    var isBackgroundVirtualMode = true
 
     fun setStatus(newStatus: Status, stepDesc: String = "") {
         _status.value = newStatus
