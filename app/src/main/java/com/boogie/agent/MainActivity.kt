@@ -405,8 +405,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 setOnClickListener {
                     val raw = if (AgentState.detailedActionLog.isNotEmpty()) {
-                        AgentState.detailedActionLog.joinToString("
-")
+                        AgentState.detailedActionLog.joinToString("\n")
                     } else {
                         bodyTv.text.toString()
                     }
