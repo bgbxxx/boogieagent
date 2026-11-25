@@ -3,6 +3,19 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+fun getShortCommitHash(): String {
+    val envSha = System.getenv("GITHUB_SHA")
+    if (!envSha.isNullOrBlank() && envSha.length >= 7) {
+        return envSha.substring(0, 7)
+    }
+    return try {
+        val process = ProcessBuilder("git", "rev-parse", "--short=7", "HEAD").start()
+        process.inputStream.bufferedReader().readText().trim().ifEmpty { "local" }
+    } catch (e: Exception) {
+        "local"
+    }
+}
+
 android {
     namespace = "com.boogie.agent"
     compileSdk = 34
@@ -11,8 +24,8 @@ android {
         applicationId = "com.boogie.agent"
         minSdk = 29
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = (System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1)
+        versionName = "1.2.${getShortCommitHash()}"
     }
 
     signingConfigs {
