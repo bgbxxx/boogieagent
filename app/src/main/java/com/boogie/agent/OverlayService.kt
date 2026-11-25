@@ -216,11 +216,11 @@ class OverlayService : Service() {
             text = "Откат"
             textSize = 12.5f
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            setTextColor(pal.onTertiaryContainer)
+            setTextColor(pal.onSecondaryContainer)
             setPadding(dp(14), dp(8), dp(14), dp(8))
             visibility = View.GONE
             background = GradientDrawable().apply {
-                setColor(pal.tertiaryContainer)
+                setColor(pal.surfaceContainerHigh)
                 cornerRadius = dp(20).toFloat()
             }
             layoutParams = LinearLayout.LayoutParams(

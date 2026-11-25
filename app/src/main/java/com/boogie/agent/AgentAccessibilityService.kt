@@ -170,7 +170,7 @@ class AgentAccessibilityService : AccessibilityService() {
                     undoDesc = "Выполнил возврат Назад после ${last.action}"
                 }
                 "swipe" -> {
-                    dispatchGestureSwipe(last.x2, last.y2, last.x, last.y, 300L)
+                    executeAction(last.copy(x = last.x2, y = last.y2, x2 = last.x, y2 = last.y), bypassedApproval = true)
                     undoDesc = "Выполнил обратный свайп"
                 }
             }
