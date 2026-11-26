@@ -75,10 +75,15 @@ class AgentAccessibilityService : AccessibilityService() {
             lastMiniWindowBounds = bounds
             val opts = ActivityOptions.makeBasic()
             opts.setLaunchBounds(bounds)
+            var wmOk = false
             try {
                 val m = ActivityOptions::class.java.getMethod("setLaunchWindowingMode", Int::class.javaPrimitiveType)
                 m.invoke(opts, 5)
-            } catch (_: Exception) {}
+                wmOk = true
+            } catch (e: Exception) {
+                AgentState.addDetailedOnly("[LAUNCH] setLaunchWindowingMode err: ${e.javaClass.simpleName}: ${e.message}")
+            }
+            AgentState.addDetailedOnly("[LAUNCH] Freeform rect=${bounds.left},${bounds.top}-${bounds.right},${bounds.bottom} | wm5=$wmOk")
             opts.toBundle()
         } catch (_: Exception) {
             null
@@ -106,6 +111,34 @@ class AgentAccessibilityService : AccessibilityService() {
             }
         }
         return rootInActiveWindow
+    }
+
+    private fun logSessionDiagnostics() {
+        val ver = try {
+            packageManager.getPackageInfo(packageName, 0).versionName ?: "?"
+        } catch (_: Exception) { "?" }
+        val dm = resources.displayMetrics
+        AgentState.addDetailedOnly(
+            "[SYS] v=$ver | ${Build.MANUFACTURER} ${Build.MODEL} | Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT}) | ${dm.widthPixels}x${dm.heightPixels}@${dm.densityDpi}dpi"
+        )
+        AgentState.addDetailedOnly(
+            "[CFG] miniWindow=${AgentState.isMiniWindowMode} | autoSend=${prefs.autoSendMessages} | model=${prefs.modelName} | keys=${prefs.getApiKeysList().size} | memLines=${prefs.userMemory.lines().count { it.isNotBlank() }}"
+        )
+    }
+
+    private fun describeOpenWindows(): String {
+        val wins = windows ?: return "windows=null"
+        if (wins.isEmpty()) return "windows=empty"
+        return wins.joinToString("; ") { w ->
+            val pkg = w.root?.packageName?.toString() ?: "null"
+            val r = Rect()
+            w.getBoundsInScreen(r)
+            val flags = buildString {
+                if (w.isActive) append("A")
+                if (w.isFocused) append("F")
+            }
+            "t=${w.type}[$flags] $pkg (${r.left},${r.top}-${r.right},${r.bottom})"
+        }
     }
 
     override fun onServiceConnected() {
@@ -167,6 +200,7 @@ class AgentAccessibilityService : AccessibilityService() {
             AgentState.reset()
             AgentState.currentGoal = goal
             AgentState.addLog("Принял задачу: $goal")
+            logSessionDiagnostics()
 
             // Zero-latency локальный перехватчик без обращения к Gemini API
             val fastCmd = LocalFastPath.parse(goal, prefs)
@@ -297,6 +331,8 @@ class AgentAccessibilityService : AccessibilityService() {
     fun stopAgent(reason: String) {
         loopJob?.cancel()
         nodeMap.clear()
+        val mb = lastMiniWindowBounds
+        AgentState.addDetailedOnly("[STOP] reason=$reason | steps=${AgentState.stepCount} | targetPkg=$agentTargetPackage | miniRect=${mb.left},${mb.top}-${mb.right},${mb.bottom}")
         val report = buildString {
             appendLine("Выполнение остановлено: $reason")
             appendLine("\nВыполненные шаги:")
@@ -317,19 +353,30 @@ class AgentAccessibilityService : AccessibilityService() {
             }
             if (!currentCoroutineContext().isActive) return
             AgentState.stepCount++
+            val activeRoot = getActiveRootWindow()
+            val activePkg = activeRoot?.packageName?.toString() ?: "null"
+            val activeRect = Rect().also { activeRoot?.getBoundsInScreen(it) }
             val (uiJson, nodeCount) = dumpScreenUi()
             var screenshotB64: String? = null
+            var shotMs = 0L
 
             // Подключаем Vision, если дерево UI пустое или на экране есть Canvas-строки списка без текста (как в поиске ExteraGram/TG)
             if ((nodeCount < 2 || hasBlindListRows) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 AgentState.setStatus(Status.RUNNING, "Шаг ${AgentState.stepCount}: Vision-анализ...")
+                val t0 = System.currentTimeMillis()
                 screenshotB64 = captureScreenshotBase64()
+                shotMs = System.currentTimeMillis() - t0
             }
 
             val historyText = AgentState.actionLog.takeLast(12).joinToString("\n")
             AgentState.setStatus(Status.RUNNING, "Шаг ${AgentState.stepCount}: думаю...")
 
-            AgentState.addDetailedOnly("Шаг #${AgentState.stepCount} | UI-узлов: $nodeCount | Vision: ${screenshotB64 != null}")
+            AgentState.addDetailedOnly(
+                "[STEP #${AgentState.stepCount}] pkg=$activePkg | rect=${activeRect.left},${activeRect.top}-${activeRect.right},${activeRect.bottom} | nodes=$nodeCount | blind=$hasBlindListRows | json=${uiJson.length}ch | vision=${screenshotB64 != null}(${screenshotB64?.length ?: 0}ch, ${shotMs}ms)"
+            )
+            if (nodeCount == 0) {
+                AgentState.addDetailedOnly("[WINS] ${describeOpenWindows()}")
+            }
             val result = gemini.decideNextStep(
                 goal = AgentState.currentGoal,
                 uiDumpJson = uiJson,
@@ -485,7 +532,11 @@ class AgentAccessibilityService : AccessibilityService() {
                             val r = Rect()
                             sendNode.getBoundsInScreen(r)
                             if (r.width() > 0 && r.height() > 0) {
-                                if (!sendNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                                val clickedNative = sendNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                                AgentState.addDetailedOnly(
+                                    "[AUTOSEND] cls=${sendNode.className} | id=${sendNode.viewIdResourceName} | desc=${sendNode.contentDescription} | rect=${r.left},${r.top}-${r.right},${r.bottom} | native=$clickedNative"
+                                )
+                                if (!clickedNative) {
                                     dispatchGestureTap(r.centerX(), r.centerY())
                                 }
                                 waitForUiUpdate(850L, 220L)
@@ -565,6 +616,7 @@ class AgentAccessibilityService : AccessibilityService() {
                         appendLine("${i + 1}. $step")
                     }
                 }
+                AgentState.addDetailedOnly("[DONE] steps=${AgentState.stepCount} | report=${action.report.take(140).replace("\n", " ")}")
                 AgentState.finishTask(fullReport, aborted = false)
                 returnToAgentApp()
                 return false
@@ -800,6 +852,10 @@ class AgentAccessibilityService : AccessibilityService() {
             target = freshTarget
         }
 
+        val tRect = Rect().also { target?.getBoundsInScreen(it) }
+        AgentState.addDetailedOnly(
+            "[TYPE] pkg=$pkg0 | editables=${allEditables.size} | target=${target?.viewIdResourceName ?: target?.className ?: "null"} (${tRect.left},${tRect.top}-${tRect.right},${tRect.bottom}) | ok=$inserted"
+        )
         if (inserted) {
             delay(260)
             if (!isMessenger0 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -828,41 +884,46 @@ class AgentAccessibilityService : AccessibilityService() {
                 val rect = Rect()
                 sendNode.getBoundsInScreen(rect)
                 if (kotlin.math.abs(rect.centerX() - x) < 250 && kotlin.math.abs(rect.centerY() - y) < 250) {
-                    if (sendNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
-                        lastTypedText = ""
-                        return
+                    val nativeOk = sendNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                    AgentState.addDetailedOnly("[CLICK] magnet-send id=${sendNode.viewIdResourceName} desc=${sendNode.contentDescription} rect=${rect.left},${rect.top}-${rect.right},${rect.bottom} native=$nativeOk")
+                    if (!nativeOk) {
+                        dispatchGestureTap(rect.centerX(), rect.centerY())
                     }
-                    dispatchGestureTap(rect.centerX(), rect.centerY())
                     lastTypedText = ""
                     return
                 }
             }
         }
 
-        // 2. Поиск точного узла по nodeId ("n1", "n2"...) — сначала нативный ACTION_CLICK (не разворачивает мини-окно)
+        // 2. Поиск точного узла по nodeId — сначала нативный ACTION_CLICK (не разворачивает мини-окно)
         val mapped = if (nodeId.isNotEmpty()) nodeMap[nodeId] else null
         if (mapped != null) {
+            val mRect = Rect().also { mapped.getBoundsInScreen(it) }
             if (mapped.isEditable) {
                 mapped.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
-                if (mapped.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return
+                if (mapped.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                    AgentState.addDetailedOnly("[CLICK] native-edit $nodeId cls=${mapped.className} rect=${mRect.left},${mRect.top}-${mRect.right},${mRect.bottom}")
+                    return
+                }
             }
             var clickable: AccessibilityNodeInfo? = mapped
             while (clickable != null && !clickable.isClickable) {
                 clickable = clickable.parent
             }
             if (clickable != null && clickable.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                AgentState.addDetailedOnly("[CLICK] native-node $nodeId cls=${clickable.className} id=${clickable.viewIdResourceName} desc=${clickable.contentDescription}")
                 return
             }
-            val rect = Rect()
-            mapped.getBoundsInScreen(rect)
-            if (rect.width() > 0 && rect.height() > 0) {
-                val safeX = if (rect.width() > 600 && rect.centerX() < 320) 450 else rect.centerX()
-                dispatchGestureTap(safeX, rect.centerY())
+            if (mRect.width() > 0 && mRect.height() > 0) {
+                val safeX = if (mRect.width() > 600 && mRect.centerX() < 320) 450 else mRect.centerX()
+                AgentState.addDetailedOnly("[CLICK] gesture-node $nodeId ($safeX,${mRect.centerY()}) rect=${mRect.left},${mRect.top}-${mRect.right},${mRect.bottom}")
+                dispatchGestureTap(safeX, mRect.centerY())
                 return
             }
         }
 
         // 3. Фоллбэк по координатам (в том числе для Vision-режима)
+        AgentState.addDetailedOnly("[CLICK] gesture-raw ($x,$y) nodeId=$nodeId")
         dispatchGestureTap(x, y)
     }
 

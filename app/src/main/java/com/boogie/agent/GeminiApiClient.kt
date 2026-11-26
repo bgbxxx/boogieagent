@@ -101,9 +101,19 @@ ${prefs.systemProfileSummary}
         }
 
         var lastError: Exception = Exception("Неизвестная ошибка API")
-        val modelsToTry = listOf(prefs.modelName, "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash").distinct()
+        val modelsToTry = listOf(prefs.modelName, "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash")
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .toMutableList()
 
-        for (model in modelsToTry) {
+        var discovered = false
+        var modelIdx = 0
+
+        while (modelIdx < modelsToTry.size) {
+            val model = modelsToTry[modelIdx++]
+            var modelNotFound = false
+
             for (attempt in keys.indices) {
                 val apiKey = prefs.getNextApiKey() ?: break
                 val url = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey"
@@ -129,7 +139,7 @@ ${prefs.systemProfileSummary}
                     put("generationConfig", JSONObject().apply {
                         put("temperature", 0.1)
                         put("maxOutputTokens", 480)
-                        if (!model.contains("lite")) {
+                        if (model.contains("2.5") && !model.contains("lite")) {
                             put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
                         }
                         put("responseMimeType", "application/json")
@@ -137,7 +147,10 @@ ${prefs.systemProfileSummary}
                 }
 
                 var shouldDelay = false
-                var modelNotFound = false
+                val reqStartMs = System.currentTimeMillis()
+                AgentState.addDetailedOnly(
+                    "[API] -> $model | key=${attempt + 1}/${keys.size} | prompt=${userMessage.length}ch \vert{} img=${screenshotBase64?.length ?: 0}ch"
+                )
                 try {
                     val request = Request.Builder()
                         .url(url)
@@ -145,24 +158,37 @@ ${prefs.systemProfileSummary}
                         .build()
 
                     client.newCall(request).execute().use { response ->
+                        val durMs = System.currentTimeMillis() - reqStartMs
                         val bodyStr = response.body?.string() ?: ""
                         if (response.code == 429 || response.code == 503 || response.code == 500) {
                             lastError = Exception("HTTP ${response.code} ($model, ключ #${attempt + 1})")
+                            AgentState.addDetailedOnly("[API] <- HTTP ${response.code} (${durMs}ms) \vert{}$model key#${attempt + 1} \vert{}${bodyStr.take(160).replace("\n", " ")}")
                             shouldDelay = true
                             return@use
                         }
                         if (!response.isSuccessful) {
+                            val errSnippet = bodyStr.take(220).replace("\n", " ")
+                            lastError = Exception("HTTP ${response.code} ($model):$errSnippet")
+                            AgentState.addDetailedOnly("[API] <- HTTP ${response.code} (${durMs}ms) | $model \vert{}$errSnippet")
                             if (response.code == 404) {
                                 modelNotFound = true
-                            } else {
-                                lastError = Exception("HTTP ${response.code}:$bodyStr")
                             }
                             return@use
                         }
 
+                        if (model != prefs.modelName) {
+                            prefs.modelName = model
+                            AgentState.addDetailedOnly("[API] автосохранение рабочей модели: $model")
+                        }
+
                         val root = JSONObject(bodyStr)
-                        val textResponse = root.getJSONArray("candidates")
-                            .getJSONObject(0)
+                        val usage = root.optJSONObject("usageMetadata")
+                        val inTok = usage?.optInt("promptTokenCount", -1) ?: -1
+                        val outTok = usage?.optInt("candidatesTokenCount", -1) ?: -1
+                        val totTok = usage?.optInt("totalTokenCount", -1) ?: -1
+                        val cand0 = root.getJSONArray("candidates").getJSONObject(0)
+                        val finishReason = cand0.optString("finishReason", "?")
+                        val textResponse = cand0
                             .getJSONObject("content")
                             .getJSONArray("parts")
                             .getJSONObject(0)
@@ -172,6 +198,10 @@ ${prefs.systemProfileSummary}
                             .removePrefix("```")
                             .removeSuffix("```")
                             .trim()
+
+                        AgentState.addDetailedOnly(
+                            "[API] <- HTTP 200 (${durMs}ms) | $model | tok=$inTok/$outTok/$totTok | finish=$finishReason | raw=${textResponse.take(260).replace("\n", " ")}"
+                        )
 
                         val parsed = JSONObject(textResponse)
                         val batchThought = parsed.optString("thought", "")
@@ -232,14 +262,71 @@ ${prefs.systemProfileSummary}
                         return@withContext Result.success(actionsList)
                     }
                 } catch (e: Exception) {
+                    val durMs = System.currentTimeMillis() - reqStartMs
                     lastError = e
+                    AgentState.addDetailedOnly("[API] EXC (${durMs}ms) | $model | ${e.javaClass.simpleName}: ${e.message}")
                 }
                 if (modelNotFound) break
                 if (shouldDelay) {
                     delay(400)
                 }
             }
+
+            if (modelIdx == modelsToTry.size && !discovered) {
+                discovered = true
+                val probeKey = keys.firstOrNull()
+                if (probeKey != null) {
+                    val extra = discoverFlashModels(probeKey)
+                    if (extra.isNotEmpty()) {
+                        AgentState.addDetailedOnly("[API] автоподбор моделей: ${extra.take(6).joinToString(", ")}")
+                        for (m in extra) {
+                            if (m !in modelsToTry) modelsToTry.add(m)
+                        }
+                    }
+                }
+            }
         }
         Result.failure(lastError)
+    }
+
+    private fun discoverFlashModels(apiKey: String): List<String> {
+        return try {
+            val req = Request.Builder()
+                .url("[https://generativelanguage.googleapis.com/v1beta/models?key=$apiKey](https://generativelanguage.googleapis.com/v1beta/models?key=$apiKey)")
+                .get()
+                .build()
+            client.newCall(req).execute().use { resp ->
+                val body = resp.body?.string() ?: return emptyList()
+                if (!resp.isSuccessful) {
+                    AgentState.addDetailedOnly("[API] GET /models -> HTTP ${resp.code}: ${body.take(160).replace("\n", " ")}")
+                    return emptyList()
+                }
+                val arr = JSONObject(body).optJSONArray("models") ?: return emptyList()
+                val found = mutableListOf<String>()
+                for (i in 0 until arr.length()) {
+                    val m = arr.optJSONObject(i) ?: continue
+                    val methods = m.optJSONArray("supportedGenerationMethods") ?: continue
+                    var canGen = false
+                    for (j in 0 until methods.length()) {
+                        if (methods.optString(j) == "generateContent") {
+                            canGen = true
+                            break
+                        }
+                    }
+                    if (!canGen) continue
+                    val name = m.optString("name", "").removePrefix("models/")
+                    val low = name.lowercase()
+                    val bad = low.contains("image") || low.contains("audio") || low.contains("tts") ||
+                        low.contains("live") || low.contains("embed") || low.contains("robotics")
+                    if (low.contains("gemini") && low.contains("flash") && !bad) {
+                        found.add(name)
+                    }
+                }
+                found.sortedDescending()
+            }
+        } catch (e: Exception) {
+            AgentState.addDetailedOnly("[API] EXC /models: ${e.javaClass.simpleName}: ${e.message}")
+            emptyList()
+        }
     }
 }
