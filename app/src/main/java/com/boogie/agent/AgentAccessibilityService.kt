@@ -47,6 +47,7 @@ class AgentAccessibilityService : AccessibilityService() {
     private var lastMiniWindowBounds: Rect = Rect()
     @Volatile private var userMiniWindowPauseUntilMs: Long = 0L
     @Volatile private var isAgentPerformingAction: Boolean = false
+    @Volatile private var agentActionFinishedAtMs: Long = 0L
     private val nodeMap = mutableMapOf<String, AccessibilityNodeInfo>()
 
     private fun getMiniWindowBounds(): Rect {
@@ -75,19 +76,33 @@ class AgentAccessibilityService : AccessibilityService() {
             lastMiniWindowBounds = bounds
             val opts = ActivityOptions.makeBasic()
             opts.setLaunchBounds(bounds)
-            var wmOk = false
-            try {
-                val m = ActivityOptions::class.java.getMethod("setLaunchWindowingMode", Int::class.javaPrimitiveType)
-                m.invoke(opts, 5)
-                wmOk = true
-            } catch (e: Exception) {
-                AgentState.addDetailedOnly("[LAUNCH] setLaunchWindowingMode err: ${e.javaClass.simpleName}: ${e.message}")
-            }
-            AgentState.addDetailedOnly("[LAUNCH] Freeform rect=${bounds.left},${bounds.top}-${bounds.right},${bounds.bottom} | wm5=$wmOk")
-            opts.toBundle()
-        } catch (_: Exception) {
+            val bundle = opts.toBundle() ?: Bundle()
+            bundle.putInt("android.activity.windowingMode", 5)
+            AgentState.addDetailedOnly("[LAUNCH] Bundle Freeform rect=${bounds.left},${bounds.top}-${bounds.right},${bounds.bottom} ; wm=5")
+            bundle
+        } catch (e: Exception) {
+            AgentState.addDetailedOnly("[LAUNCH] Bundle err: ${e.javaClass.simpleName}: ${e.message}")
             null
         }
+    }
+
+    private fun matchesTargetPackage(pkg: String): Boolean {
+        if (agentTargetPackage.isEmpty()) return true
+        val pLow = pkg.lowercase()
+        val tLow = agentTargetPackage.lowercase()
+        if (pLow.contains(tLow)) return true
+        if ((tLow.contains("telegram") || tLow.contains("exteragram") || tLow == "tg") &&
+            (pLow.contains("telegram") || pLow.contains("exteragram") || pLow.contains("challegram"))
+        ) return true
+        return false
+    }
+
+    private fun isWindowFloating(rect: Rect): Boolean {
+        val dm = resources.displayMetrics
+        if (rect.width() <= 0 || rect.height() <= 0) return false
+        val wRatio = rect.width().toFloat() / dm.widthPixels.coerceAtLeast(1)
+        val hRatio = rect.height().toFloat() / dm.heightPixels.coerceAtLeast(1)
+        return wRatio < 0.88f || hRatio < 0.82f
     }
 
     private fun getActiveRootWindow(): AccessibilityNodeInfo? {
@@ -97,11 +112,10 @@ class AgentAccessibilityService : AccessibilityService() {
             }
             val targetWin = appWins.firstOrNull { w ->
                 val pkg = w.root?.packageName?.toString() ?: ""
-                pkg.isNotEmpty() && pkg != packageName && !pkg.contains("launcher") &&
-                    (agentTargetPackage.isEmpty() || pkg.contains(agentTargetPackage, ignoreCase = true))
+                pkg.isNotEmpty() && pkg != packageName && !pkg.contains("launcher") && matchesTargetPackage(pkg)
             } ?: appWins.firstOrNull { w ->
                 val pkg = w.root?.packageName?.toString() ?: ""
-                pkg.isNotEmpty() && pkg != packageName
+                pkg.isNotEmpty() && pkg != packageName && !pkg.contains("launcher")
             }
             if (targetWin != null) {
                 val r = Rect()
@@ -113,6 +127,146 @@ class AgentAccessibilityService : AccessibilityService() {
             }
         }
         return rootInActiveWindow
+    }
+
+    private fun collectRecentsNodes(
+        node: AccessibilityNodeInfo?,
+        out: MutableList<AccessibilityNodeInfo>,
+        depth: Int = 0
+    ) {
+        if (node == null || depth > 22 || !node.isVisibleToUser) return
+        val text = node.text?.toString()?.trim() ?: ""
+        val desc = node.contentDescription?.toString()?.trim() ?: ""
+        val vid = node.viewIdResourceName ?: ""
+        if (node.isClickable || text.isNotEmpty() || desc.isNotEmpty() || vid.isNotEmpty()) {
+            out.add(node)
+        }
+        for (i in 0 until node.childCount) {
+            collectRecentsNodes(node.getChild(i), out, depth + 1)
+        }
+    }
+
+    private fun findNodeByKeywords(nodes: List<AccessibilityNodeInfo>, keywords: List<String>): AccessibilityNodeInfo? {
+        return nodes.firstOrNull { n ->
+            val combined = buildString {
+                append(n.text?.toString() ?: "")
+                append(" ")
+                append(n.contentDescription?.toString() ?: "")
+                append(" ")
+                append(n.viewIdResourceName ?: "")
+            }.lowercase()
+            keywords.any { combined.contains(it) }
+        }
+    }
+
+    private fun clickNodeOrBounds(node: AccessibilityNodeInfo): Boolean {
+        var cur: AccessibilityNodeInfo? = node
+        while (cur != null && !cur.isClickable) {
+            cur = cur.parent
+        }
+        if (cur != null && cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+            return true
+        }
+        val r = Rect()
+        node.getBoundsInScreen(r)
+        if (r.width() > 0 && r.height() > 0) {
+            dispatchGestureTap(r.centerX(), r.centerY())
+            return true
+        }
+        return false
+    }
+
+    private suspend fun ensureMiniWindowIfNeeded() {
+        if (!AgentState.isMiniWindowMode) return
+        val root = getActiveRootWindow() ?: return
+        val pkg = root.packageName?.toString() ?: ""
+        if (pkg.isEmpty() || pkg == packageName || pkg.contains("launcher") || pkg.contains("systemui")) return
+
+        val rect = Rect()
+        root.getBoundsInScreen(rect)
+        if (isWindowFloating(rect)) {
+            lastMiniWindowBounds = rect
+            AgentState.addDetailedOnly("[MINI] Уже в плавающем окне: $pkg (${rect.left},${rect.top}-${rect.right},${rect.bottom})")
+            return
+        }
+
+        AgentState.addDetailedOnly("[MINI] Полноэкранное окно ($pkg ${rect.width()}x${rect.height()}), перевожу через Recents...")
+        performGlobalAction(GLOBAL_ACTION_RECENTS)
+        delay(750L)
+
+        val smallWinKeys = listOf(
+            "маленьк", "мини-окн", "мини окн", "плавающ",
+            "small window", "small_window", "smallwin", "freeform", "mini_window", "miniwindow", "floating"
+        )
+        val menuKeys = listOf(
+            "more", "menu", "arrow", "drop", "option", "expand", "multi",
+            "меню", "ещё", "еще", "больше", "дополн", "параметр", "действ"
+        )
+
+        fun scanAllRecents(): List<AccessibilityNodeInfo> {
+            val all = mutableListOf<AccessibilityNodeInfo>()
+            val wins = windows ?: emptyList()
+            for (w in wins) {
+                val wPkg = w.root?.packageName?.toString() ?: ""
+                if (wPkg == packageName) continue
+                collectRecentsNodes(w.root, all)
+            }
+            if (all.isEmpty()) {
+                collectRecentsNodes(rootInActiveWindow, all)
+            }
+            return all
+        }
+
+        var nodes = scanAllRecents()
+        var smallBtn = findNodeByKeywords(nodes, smallWinKeys)
+        var openedSubMenu = false
+
+        if (smallBtn == null) {
+            val dm = resources.displayMetrics
+            val menuBtn = nodes.firstOrNull { n ->
+                val r = Rect()
+                n.getBoundsInScreen(r)
+                val inHeaderArea = r.top in 80..(dm.heightPixels / 2) && r.width() in 24..380 && r.height() in 24..240
+                val combined = ((n.text?.toString() ?: "") + " " + (n.contentDescription?.toString() ?: "") + " " + (n.viewIdResourceName ?: "")).lowercase()
+                inHeaderArea && menuKeys.any { combined.contains(it) }
+            }
+            if (menuBtn != null) {
+                val mr = Rect().also { menuBtn.getBoundsInScreen(it) }
+                AgentState.addDetailedOnly("[MINI] Жму меню карточки: id=${menuBtn.viewIdResourceName} desc=${menuBtn.contentDescription} txt=${menuBtn.text} (${mr.left},${mr.top}-${mr.right},${mr.bottom})")
+                clickNodeOrBounds(menuBtn)
+                openedSubMenu = true
+                delay(500L)
+                nodes = scanAllRecents()
+                smallBtn = findNodeByKeywords(nodes, smallWinKeys)
+            }
+        }
+
+        if (smallBtn != null) {
+            val sr = Rect().also { smallBtn.getBoundsInScreen(it) }
+            val ok = clickNodeOrBounds(smallBtn)
+            AgentState.addDetailedOnly("[MINI] Нажал Маленькое окно: id=${smallBtn.viewIdResourceName} desc=${smallBtn.contentDescription} txt=${smallBtn.text} (${sr.left},${sr.top}-${sr.right},${sr.bottom}) ok=$ok")
+            delay(850L)
+            val afterRoot = getActiveRootWindow()
+            val afterRect = Rect().also { afterRoot?.getBoundsInScreen(it) }
+            val isNowFloat = isWindowFloating(afterRect)
+            if (isNowFloat) lastMiniWindowBounds = afterRect
+            AgentState.addDetailedOnly("[MINI] Итог перевода: pkg=${afterRoot?.packageName} rect=${afterRect.left},${afterRect.top}-${afterRect.right},${afterRect.bottom} floating=$isNowFloat")
+        } else {
+            val dumpSample = nodes.take(30).joinToString(" ; ") { n ->
+                val r = Rect().also { n.getBoundsInScreen(it) }
+                val idShort = (n.viewIdResourceName ?: "").substringAfterLast("/")
+                val t = (n.text?.toString() ?: "").take(22)
+                val d = (n.contentDescription?.toString() ?: "").take(22)
+                "[$idShort, t=$t, d=$d, c=${if (n.isClickable) 1 else 0}, ${r.left},${r.top}-${r.right},${r.bottom}]"
+            }
+            AgentState.addDetailedOnly("[MINI] Кнопка не найдена в Recents, возвращаюсь. Узлы: $dumpSample")
+            if (openedSubMenu) {
+                performGlobalAction(GLOBAL_ACTION_BACK)
+                delay(300L)
+            }
+            performGlobalAction(GLOBAL_ACTION_BACK)
+            delay(450L)
+        }
     }
 
     private fun logSessionDiagnostics() {
@@ -152,17 +306,25 @@ class AgentAccessibilityService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         val type = event?.eventType ?: return
-        if (!isAgentPerformingAction && AgentState.status.value == Status.RUNNING &&
+        val now = System.currentTimeMillis()
+        val evPkg = event.packageName?.toString() ?: ""
+        if (!isAgentPerformingAction &&
+            (now - agentActionFinishedAtMs) > 650L &&
+            AgentState.status.value == Status.RUNNING &&
+            evPkg != packageName &&
+            !evPkg.contains("systemui") &&
             (type == AccessibilityEvent.TYPE_VIEW_CLICKED || type == AccessibilityEvent.TYPE_VIEW_SCROLLED || type == AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED)
         ) {
-            val src = event.source
-            val evRect = Rect()
-            if (src != null) {
-                src.getBoundsInScreen(evRect)
-                val mini = lastMiniWindowBounds
-                if (mini.width() > 0 && mini.height() > 0 && Rect.intersects(mini, evRect)) {
-                    userMiniWindowPauseUntilMs = System.currentTimeMillis() + 1500L
-                    AgentState.addDetailedOnly("Пауза 1.5с: пользователь коснулся мини-окна")
+            val mini = lastMiniWindowBounds
+            if (isWindowFloating(mini)) {
+                val src = event.source
+                val evRect = Rect()
+                if (src != null) {
+                    src.getBoundsInScreen(evRect)
+                    if (evRect.width() > 0 && evRect.height() > 0 && Rect.intersects(mini, evRect)) {
+                        userMiniWindowPauseUntilMs = now + 1500L
+                        AgentState.addDetailedOnly("[PAUSE] 1.5с касание мини-окна (type=$type, pkg=$evPkg)")
+                    }
                 }
             }
         }
@@ -436,6 +598,7 @@ class AgentAccessibilityService : AccessibilityService() {
                 executeAction(action, bypassedApproval = false)
             } finally {
                 isAgentPerformingAction = false
+                agentActionFinishedAtMs = System.currentTimeMillis()
             }
             val actDurMs = System.currentTimeMillis() - actStartMs
             if (action.action != "done" && action.action != "wait_reply") {
@@ -483,6 +646,7 @@ class AgentAccessibilityService : AccessibilityService() {
                 val isDeepLink = action.text.startsWith("tg://") || action.text.startsWith("vk://")
                 AgentState.addLog(if (ok) (if (isDeepLink) "Открыл диалог по ссылке: ${action.text}" else "Открыл в браузере: ${action.text}") else "Не удалось открыть ссылку")
                 waitForUiUpdate(if (isDeepLink) 1700L else 1200L, if (isDeepLink) 550L else 180L)
+                if (ok) ensureMiniWindowIfNeeded()
                 return true
             }
             "dial" -> {
@@ -496,6 +660,7 @@ class AgentAccessibilityService : AccessibilityService() {
                 val ok = launchAppSmart(action.packageName)
                 AgentState.addLog(if (ok) "Открыл приложение: ${action.packageName}" else "Не удалось найти приложение: ${action.packageName}")
                 waitForUiUpdate(1100L, 160L)
+                if (ok) ensureMiniWindowIfNeeded()
                 return true
             }
             "click" -> {
