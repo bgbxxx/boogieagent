@@ -124,7 +124,7 @@ class OverlayService : Service() {
         }
 
         val bgModeBtn = TextView(this).apply {
-            text = if (AgentState.isBackgroundVirtualMode) "Фон: ВКЛ" else "Фон: ВЫКЛ"
+            text = if (AgentState.isBackgroundVirtualMode) "Мини: ВКЛ" else "Мини: ВЫКЛ"
             textSize = 11f
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             setTextColor(pal.onSecondaryContainer)
@@ -141,7 +141,7 @@ class OverlayService : Service() {
             }
             setOnClickListener {
                 AgentState.isBackgroundVirtualMode = !AgentState.isBackgroundVirtualMode
-                text = if (AgentState.isBackgroundVirtualMode) "Фон: ВКЛ" else "Фон: ВЫКЛ"
+                text = if (AgentState.isBackgroundVirtualMode) "Мини: ВКЛ" else "Мини: ВЫКЛ"
                 AgentAccessibilityService.instance?.onBackgroundModeChanged(AgentState.isBackgroundVirtualMode)
             }
         }

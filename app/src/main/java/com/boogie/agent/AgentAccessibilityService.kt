@@ -15,11 +15,9 @@ import android.os.Bundle
 import android.provider.AlarmClock
 import android.util.Base64
 import android.app.ActivityOptions
-import android.graphics.PixelFormat
-import android.hardware.display.DisplayManager
-import android.hardware.display.VirtualDisplay
-import android.media.ImageReader
+import android.graphics.Rect
 import android.view.Display
+import android.view.accessibility.AccessibilityWindowInfo
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import kotlinx.coroutines.*
@@ -45,72 +43,67 @@ class AgentAccessibilityService : AccessibilityService() {
     private var hasBlindListRows: Boolean = false
     private var currentIncomingReply: String = ""
     private var hasCompletedWaitReply: Boolean = false
-    private var virtualDisplay: VirtualDisplay? = null
-    private var virtualImageReader: ImageReader? = null
-    private var virtualDisplayId: Int = Display.DEFAULT_DISPLAY
+    private var agentTargetPackage: String = ""
+    private var lastMiniWindowBounds: Rect = Rect()
+    @Volatile private var userMiniWindowPauseUntilMs: Long = 0L
+    @Volatile private var isAgentPerformingAction: Boolean = false
     private val nodeMap = mutableMapOf<String, AccessibilityNodeInfo>()
 
-    private fun ensureVirtualDisplay(): Int {
-        if (!AgentState.isBackgroundVirtualMode) {
-            releaseVirtualDisplay()
-            return Display.DEFAULT_DISPLAY
-        }
-        if (virtualDisplay != null && virtualDisplayId != Display.DEFAULT_DISPLAY) {
-            return virtualDisplayId
-        }
-        return try {
-            val dm = getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
-            val reader = ImageReader.newInstance(720, 1600, PixelFormat.RGBA_8888, 2)
-            val flags = DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC or DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION
-            val vd = dm.createVirtualDisplay("BoogieVirtualScreen", 720, 1600, 320, reader.surface, flags)
-            virtualImageReader = reader
-            virtualDisplay = vd
-            virtualDisplayId = vd?.display?.displayId ?: Display.DEFAULT_DISPLAY
-            AgentState.addDetailedOnly("Создан виртуальный экран ID=$virtualDisplayId (720x1600)")
-            virtualDisplayId
-        } catch (e: Exception) {
-            AgentState.addDetailedOnly("Ошибка VirtualDisplay: ${e.message}, работаю на основном экране")
-            Display.DEFAULT_DISPLAY
-        }
-    }
-
-    private fun releaseVirtualDisplay() {
-        try {
-            virtualDisplay?.release()
-            virtualImageReader?.close()
-        } catch (_: Exception) {}
-        virtualDisplay = null
-        virtualImageReader = null
-        virtualDisplayId = Display.DEFAULT_DISPLAY
+    private fun getMiniWindowBounds(): Rect {
+        val dm = resources.displayMetrics
+        val w = (dm.widthPixels * 0.46f).toInt().coerceAtLeast(360)
+        val h = (dm.heightPixels * 0.44f).toInt().coerceAtLeast(640)
+        val left = dm.widthPixels - w - 24
+        val top = 140
+        return Rect(left, top, left + w, top + h)
     }
 
     fun onBackgroundModeChanged(enabled: Boolean) {
         if (enabled) {
-            val id = ensureVirtualDisplay()
-            AgentState.addLog(if (id != Display.DEFAULT_DISPLAY) "Фоновый виртуальный экран включён" else "Фоновый экран недоступен, использую основной")
+            lastMiniWindowBounds = getMiniWindowBounds()
+            AgentState.addLog("Режим мини-окна (Freeform) включён")
         } else {
-            releaseVirtualDisplay()
-            AgentState.addLog("Переключено на основной экран")
+            lastMiniWindowBounds = Rect()
+            AgentState.addLog("Переключено на полноэкранный режим")
         }
     }
 
     private fun buildLaunchOptionsBundle(): Bundle? {
-        if (!AgentState.isBackgroundVirtualMode || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return null
-        val targetId = ensureVirtualDisplay()
-        if (targetId == Display.DEFAULT_DISPLAY) return null
+        if (!AgentState.isBackgroundVirtualMode || Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return null
         return try {
-            ActivityOptions.makeBasic().setLaunchDisplayId(targetId).toBundle()
+            val bounds = getMiniWindowBounds()
+            lastMiniWindowBounds = bounds
+            val opts = ActivityOptions.makeBasic()
+            opts.setLaunchBounds(bounds)
+            try {
+                val m = ActivityOptions::class.java.getMethod("setLaunchWindowingMode", Int::class.javaPrimitiveType)
+                m.invoke(opts, 5)
+            } catch (_: Exception) {}
+            opts.toBundle()
         } catch (_: Exception) {
             null
         }
     }
 
     private fun getActiveRootWindow(): AccessibilityNodeInfo? {
-        if (AgentState.isBackgroundVirtualMode && virtualDisplayId != Display.DEFAULT_DISPLAY) {
-            val vWin = windowsOnAllDisplays?.get(virtualDisplayId)
-                ?.firstOrNull { it.isActive || it.isFocused || it.root != null }
-                ?.root
-            if (vWin != null) return vWin
+        if (AgentState.isBackgroundVirtualMode) {
+            val wins = windows ?: emptyList()
+            val targetWin = wins.firstOrNull { w ->
+                val pkg = w.root?.packageName?.toString() ?: ""
+                pkg.isNotEmpty() && pkg != packageName && !pkg.contains("launcher") && !pkg.contains("systemui") &&
+                    (agentTargetPackage.isEmpty() || pkg.contains(agentTargetPackage, ignoreCase = true))
+            } ?: wins.firstOrNull { w ->
+                w.type == AccessibilityWindowInfo.TYPE_APPLICATION &&
+                    w.root?.packageName?.toString() != packageName
+            }
+            if (targetWin != null) {
+                val r = Rect()
+                targetWin.getBoundsInScreen(r)
+                if (r.width() > 0 && r.height() > 0) {
+                    lastMiniWindowBounds = r
+                }
+                targetWin.root?.let { return it }
+            }
         }
         return rootInActiveWindow
     }
@@ -124,6 +117,20 @@ class AgentAccessibilityService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         val type = event?.eventType ?: return
+        if (!isAgentPerformingAction && AgentState.status.value == Status.RUNNING &&
+            (type == AccessibilityEvent.TYPE_VIEW_CLICKED || type == AccessibilityEvent.TYPE_VIEW_SCROLLED || type == AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED)
+        ) {
+            val src = event.source
+            val evRect = Rect()
+            if (src != null) {
+                src.getBoundsInScreen(evRect)
+                val mini = lastMiniWindowBounds
+                if (mini.width() > 0 && mini.height() > 0 && Rect.intersects(mini, evRect)) {
+                    userMiniWindowPauseUntilMs = System.currentTimeMillis() + 1500L
+                    AgentState.addDetailedOnly("Пауза 1.5с: пользователь коснулся мини-окна")
+                }
+            }
+        }
         if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
             type == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
         ) {
@@ -147,7 +154,6 @@ class AgentAccessibilityService : AccessibilityService() {
 
     override fun onDestroy() {
         instance = null
-        releaseVirtualDisplay()
         nodeMap.clear()
         serviceScope.cancel()
         super.onDestroy()
@@ -349,8 +355,16 @@ class AgentAccessibilityService : AccessibilityService() {
                 while (currentCoroutineContext().isActive && AgentState.status.value == Status.PAUSED) {
                 delay(250L)
             }
+            while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMiniWindowPauseUntilMs) {
+                delay(150L)
+            }
             val actStartMs = System.currentTimeMillis()
-            val shouldContinue = executeAction(action, bypassedApproval = false)
+            isAgentPerformingAction = true
+            val shouldContinue = try {
+                executeAction(action, bypassedApproval = false)
+            } finally {
+                isAgentPerformingAction = false
+            }
             val actDurMs = System.currentTimeMillis() - actStartMs
             if (action.action != "done" && action.action != "wait_reply") {
                 AgentState.lastExecutedAction = action
@@ -448,9 +462,17 @@ class AgentAccessibilityService : AccessibilityService() {
                                 if (!sendNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
                                     dispatchGestureTap(r.centerX(), r.centerY())
                                 }
-                                lastTypedText = ""
-                                AgentState.addLog("Автоматически нажал кнопку отправки")
-                                waitForUiUpdate(800L, 180L)
+                                waitForUiUpdate(850L, 220L)
+                                val checkRoot = getActiveRootWindow()
+                                val checkEdits = mutableListOf<AccessibilityNodeInfo>()
+                                findAllEditables(checkRoot, checkEdits)
+                                val stillHasText = checkEdits.any { (it.text?.toString() ?: "").trim() == text.trim() }
+                                if (!stillHasText) {
+                                    lastTypedText = ""
+                                    AgentState.addLog("Автоматически нажал кнопку отправки")
+                                } else {
+                                    AgentState.addLog("СИСТЕМА: Нажал кнопку рядом с полем, но текст «$text» всё ещё не отправлен! Найди и нажми кнопку отправки вручную.")
+                                }
                             }
                         }
                     }
@@ -525,7 +547,7 @@ class AgentAccessibilityService : AccessibilityService() {
             suspendCancellableCoroutine { cont ->
                 try {
                     takeScreenshot(
-                        if (AgentState.isBackgroundVirtualMode && virtualDisplayId != Display.DEFAULT_DISPLAY) virtualDisplayId else Display.DEFAULT_DISPLAY,
+                        Display.DEFAULT_DISPLAY,
                         mainExecutor,
                         object : TakeScreenshotCallback {
                             override fun onSuccess(screenshot: ScreenshotResult) {
@@ -817,11 +839,7 @@ class AgentAccessibilityService : AccessibilityService() {
     private fun dispatchGestureTap(x: Int, y: Int) {
         OverlayService.instance?.setPassThrough(true)
         val path = Path().apply { moveTo(x.toFloat(), y.toFloat()) }
-        val gesture = GestureDescription.Builder().apply {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && AgentState.isBackgroundVirtualMode && virtualDisplayId != Display.DEFAULT_DISPLAY) {
-                    setDisplayId(virtualDisplayId)
-                }
-            }
+        val gesture = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(path, 0, 120))
             .build()
         val dispatched = dispatchGesture(gesture, object : GestureResultCallback() {
@@ -915,11 +933,7 @@ class AgentAccessibilityService : AccessibilityService() {
             moveTo(x1.toFloat(), y1.toFloat())
             lineTo(x2.toFloat(), y2.toFloat())
         }
-        val gesture = GestureDescription.Builder().apply {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && AgentState.isBackgroundVirtualMode && virtualDisplayId != Display.DEFAULT_DISPLAY) {
-                    setDisplayId(virtualDisplayId)
-                }
-            }
+        val gesture = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(path, 0, 300))
             .build()
         val dispatched = dispatchGesture(gesture, object : GestureResultCallback() {
