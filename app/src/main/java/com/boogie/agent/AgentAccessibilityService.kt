@@ -92,14 +92,16 @@ class AgentAccessibilityService : AccessibilityService() {
 
     private fun getActiveRootWindow(): AccessibilityNodeInfo? {
         if (AgentState.isMiniWindowMode) {
-            val wins = windows ?: emptyList()
-            val targetWin = wins.firstOrNull { w ->
+            val appWins = (windows ?: emptyList()).filter { w ->
+                w.type == AccessibilityWindowInfo.TYPE_APPLICATION
+            }
+            val targetWin = appWins.firstOrNull { w ->
                 val pkg = w.root?.packageName?.toString() ?: ""
-                pkg.isNotEmpty() && pkg != packageName && !pkg.contains("launcher") && !pkg.contains("systemui") &&
+                pkg.isNotEmpty() && pkg != packageName && !pkg.contains("launcher") &&
                     (agentTargetPackage.isEmpty() || pkg.contains(agentTargetPackage, ignoreCase = true))
-            } ?: wins.firstOrNull { w ->
-                w.type == AccessibilityWindowInfo.TYPE_APPLICATION &&
-                    w.root?.packageName?.toString() != packageName
+            } ?: appWins.firstOrNull { w ->
+                val pkg = w.root?.packageName?.toString() ?: ""
+                pkg.isNotEmpty() && pkg != packageName
             }
             if (targetWin != null) {
                 val r = Rect()

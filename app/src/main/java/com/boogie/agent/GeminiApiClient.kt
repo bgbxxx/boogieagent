@@ -15,7 +15,7 @@ class GeminiApiClient(private val prefs: PrefsManager) {
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(18, TimeUnit.SECONDS)
+        .readTimeout(22, TimeUnit.SECONDS)
         .writeTimeout(15, TimeUnit.SECONDS)
         .build()
 
@@ -101,22 +101,24 @@ ${prefs.systemProfileSummary}
         }
 
         var lastError: Exception = Exception("Неизвестная ошибка API")
-        val modelsToTry = listOf(prefs.modelName, "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash")
+        val modelsToTry = listOf(prefs.modelName, "gemini-3.8-flash", "gemini-3.5-flash-lite")
             .map { it.trim() }
             .filter { it.isNotEmpty() }
             .distinct()
             .toMutableList()
 
+        val apiBase = "https:" + "//generativelanguage.googleapis.com/v1beta/models"
         var discovered = false
         var modelIdx = 0
 
         while (modelIdx < modelsToTry.size) {
             val model = modelsToTry[modelIdx++]
             var modelNotFound = false
+            var overloadErrors = 0
 
             for (attempt in keys.indices) {
                 val apiKey = prefs.getNextApiKey() ?: break
-                val url = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey"
+                val url = "$apiBase/$model:generateContent?key=$apiKey"
 
                 val userParts = JSONArray().apply {
                     put(JSONObject().put("text", userMessage))
@@ -139,7 +141,7 @@ ${prefs.systemProfileSummary}
                     put("generationConfig", JSONObject().apply {
                         put("temperature", 0.1)
                         put("maxOutputTokens", 480)
-                        if (model.contains("2.5") && !model.contains("lite")) {
+                        if (!model.contains("lite")) {
                             put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
                         }
                         put("responseMimeType", "application/json")
@@ -148,8 +150,9 @@ ${prefs.systemProfileSummary}
 
                 var shouldDelay = false
                 val reqStartMs = System.currentTimeMillis()
+                val imgLen = screenshotBase64?.length ?: 0
                 AgentState.addDetailedOnly(
-                    "[API] -> $model | key=${attempt + 1}/${keys.size} | prompt=${userMessage.length}ch vert{} img=${screenshotBase64?.length ?: 0}ch"
+                    "[API] -> $model ; key=${attempt + 1}/${keys.size} ; prompt=${userMessage.length}ch ; img=${imgLen}ch"
                 )
                 try {
                     val request = Request.Builder()
@@ -160,16 +163,23 @@ ${prefs.systemProfileSummary}
                     client.newCall(request).execute().use { response ->
                         val durMs = System.currentTimeMillis() - reqStartMs
                         val bodyStr = response.body?.string() ?: ""
-                        if (response.code == 429 || response.code == 503 || response.code == 500) {
-                            lastError = Exception("HTTP ${response.code} ($model, ключ #${attempt + 1})")
-                            AgentState.addDetailedOnly("[API] <- HTTP ${response.code} (${durMs}ms) vert{}$model key#${attempt + 1} vert{}${bodyStr.take(160).replace("\n", " ")}")
+                        if (response.code == 429) {
+                            lastError = Exception("HTTP 429 ($model, ключ #${attempt + 1})")
+                            AgentState.addDetailedOnly("[API] <- HTTP 429 (${durMs}ms) ;$model key#${attempt + 1} ;${bodyStr.take(140).replace("\n", " ")}")
+                            shouldDelay = true
+                            return@use
+                        }
+                        if (response.code == 503 || response.code == 500) {
+                            overloadErrors++
+                            lastError = Exception("HTTP ${response.code} ($model, перегружена)")
+                            AgentState.addDetailedOnly("[API] <- HTTP ${response.code} (${durMs}ms) ;$model key#${attempt + 1} ;${bodyStr.take(160).replace("\n", " ")}")
                             shouldDelay = true
                             return@use
                         }
                         if (!response.isSuccessful) {
                             val errSnippet = bodyStr.take(220).replace("\n", " ")
                             lastError = Exception("HTTP ${response.code} ($model):$errSnippet")
-                            AgentState.addDetailedOnly("[API] <- HTTP ${response.code} (${durMs}ms) | $model vert{}$errSnippet")
+                            AgentState.addDetailedOnly("[API] <- HTTP ${response.code} (${durMs}ms) ; $model ; $errSnippet")
                             if (response.code == 404) {
                                 modelNotFound = true
                             }
@@ -200,7 +210,7 @@ ${prefs.systemProfileSummary}
                             .trim()
 
                         AgentState.addDetailedOnly(
-                            "[API] <- HTTP 200 (${durMs}ms) | $model | tok=$inTok/$outTok/$totTok | finish=$finishReason | raw=${textResponse.take(260).replace("\n", " ")}"
+                            "[API] <- HTTP 200 (${durMs}ms) ; $model ; tok=$inTok/$outTok/$totTok ; finish=$finishReason ; raw=${textResponse.take(260).replace("\n", " ")}"
                         )
 
                         val parsed = JSONObject(textResponse)
@@ -264,11 +274,12 @@ ${prefs.systemProfileSummary}
                 } catch (e: Exception) {
                     val durMs = System.currentTimeMillis() - reqStartMs
                     lastError = e
-                    AgentState.addDetailedOnly("[API] EXC (${durMs}ms) | $model | ${e.javaClass.simpleName}: ${e.message}")
+                    overloadErrors++
+                    AgentState.addDetailedOnly("[API] EXC (${durMs}ms) ; $model ; ${e.javaClass.simpleName}: ${e.message}")
                 }
-                if (modelNotFound) break
+                if (modelNotFound || overloadErrors >= 2) break
                 if (shouldDelay) {
-                    delay(400)
+                    delay(350)
                 }
             }
 
@@ -276,7 +287,7 @@ ${prefs.systemProfileSummary}
                 discovered = true
                 val probeKey = keys.firstOrNull()
                 if (probeKey != null) {
-                    val extra = discoverFlashModels(probeKey)
+                    val extra = discoverFlashModels(apiBase, probeKey)
                     if (extra.isNotEmpty()) {
                         AgentState.addDetailedOnly("[API] автоподбор моделей: ${extra.take(6).joinToString(", ")}")
                         for (m in extra) {
@@ -289,10 +300,10 @@ ${prefs.systemProfileSummary}
         Result.failure(lastError)
     }
 
-    private fun discoverFlashModels(apiKey: String): List<String> {
+    private fun discoverFlashModels(apiBase: String, apiKey: String): List<String> {
         return try {
             val req = Request.Builder()
-                .url("[https://generativelanguage.googleapis.com/v1beta/models?key=$apiKey](https://generativelanguage.googleapis.com/v1beta/models?key=$apiKey)")
+                .url("$apiBase?key=$apiKey")
                 .get()
                 .build()
             client.newCall(req).execute().use { resp ->

@@ -310,7 +310,11 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             AgentState.status.collect { st ->
                 val active = st == Status.RUNNING || st == Status.PAUSED || st == Status.AWAITING_APPROVAL || st == Status.WAITING_FOR_REPLY
-                controlBar.alpha = if (active) 1f else 0.45f
+                controlBar.alpha = if (active) 1f else 0.38f
+                ctrlStopBtn.isEnabled = active
+                ctrlPauseBtn.isEnabled = st == Status.RUNNING
+                ctrlBackBtn.isEnabled = active
+                ctrlNextBtn.isEnabled = st == Status.PAUSED || st == Status.AWAITING_APPROVAL || st == Status.RUNNING
             }
         }
 
@@ -588,7 +592,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
         val modelInput = EditText(this).apply {
-            hint = "gemini-2.5-flash"
+            hint = "gemini-3.8-flash"
             setText(prefs.modelName)
         }
         val keysInput = EditText(this).apply {
@@ -617,7 +621,7 @@ class MainActivity : AppCompatActivity() {
             .setTitle("Настройки Gemini и Памяти")
             .setView(scroll)
             .setPositiveButton("Сохранить") { _, _ ->
-                prefs.modelName = modelInput.text.toString().trim().ifEmpty { "gemini-2.5-flash" }
+                prefs.modelName = modelInput.text.toString().trim().ifEmpty { "gemini-3.8-flash" }
                 prefs.apiKeysRaw = keysInput.text.toString()
                 prefs.userMemory = memInput.text.toString()
                 prefs.autoSendMessages = autoSendSwitch.isChecked
