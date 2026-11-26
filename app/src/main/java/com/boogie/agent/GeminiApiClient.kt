@@ -149,7 +149,7 @@ ${prefs.systemProfileSummary}
                 var shouldDelay = false
                 val reqStartMs = System.currentTimeMillis()
                 AgentState.addDetailedOnly(
-                    "[API] -> $model | key=${attempt + 1}/${keys.size} | prompt=${userMessage.length}ch \vert{} img=${screenshotBase64?.length ?: 0}ch"
+                    "[API] -> $model | key=${attempt + 1}/${keys.size} | prompt=${userMessage.length}ch vert{} img=${screenshotBase64?.length ?: 0}ch"
                 )
                 try {
                     val request = Request.Builder()
@@ -162,14 +162,14 @@ ${prefs.systemProfileSummary}
                         val bodyStr = response.body?.string() ?: ""
                         if (response.code == 429 || response.code == 503 || response.code == 500) {
                             lastError = Exception("HTTP ${response.code} ($model, ключ #${attempt + 1})")
-                            AgentState.addDetailedOnly("[API] <- HTTP ${response.code} (${durMs}ms) \vert{}$model key#${attempt + 1} \vert{}${bodyStr.take(160).replace("\n", " ")}")
+                            AgentState.addDetailedOnly("[API] <- HTTP ${response.code} (${durMs}ms) vert{}$model key#${attempt + 1} vert{}${bodyStr.take(160).replace("\n", " ")}")
                             shouldDelay = true
                             return@use
                         }
                         if (!response.isSuccessful) {
                             val errSnippet = bodyStr.take(220).replace("\n", " ")
                             lastError = Exception("HTTP ${response.code} ($model):$errSnippet")
-                            AgentState.addDetailedOnly("[API] <- HTTP ${response.code} (${durMs}ms) | $model \vert{}$errSnippet")
+                            AgentState.addDetailedOnly("[API] <- HTTP ${response.code} (${durMs}ms) | $model vert{}$errSnippet")
                             if (response.code == 404) {
                                 modelNotFound = true
                             }
