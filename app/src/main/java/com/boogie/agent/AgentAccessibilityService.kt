@@ -15,7 +15,6 @@ import android.os.Bundle
 import android.provider.AlarmClock
 import android.util.Base64
 import android.app.ActivityOptions
-import android.graphics.Rect
 import android.view.Display
 import android.view.accessibility.AccessibilityWindowInfo
 import android.view.accessibility.AccessibilityEvent
@@ -466,12 +465,12 @@ class AgentAccessibilityService : AccessibilityService() {
                                 val checkRoot = getActiveRootWindow()
                                 val checkEdits = mutableListOf<AccessibilityNodeInfo>()
                                 findAllEditables(checkRoot, checkEdits)
-                                val stillHasText = checkEdits.any { (it.text?.toString() ?: "").trim() == text.trim() }
+                                val stillHasText = checkEdits.any { (it.text?.toString() ?: "").trim() == lastTypedText.trim() }
                                 if (!stillHasText) {
                                     lastTypedText = ""
                                     AgentState.addLog("Автоматически нажал кнопку отправки")
                                 } else {
-                                    AgentState.addLog("СИСТЕМА: Нажал кнопку рядом с полем, но текст «$text» всё ещё не отправлен! Найди и нажми кнопку отправки вручную.")
+                                    AgentState.addLog("СИСТЕМА: Нажал кнопку рядом с полем, но текст «$lastTypedText» всё ещё не отправлен! Найди и нажми кнопку отправки вручную.")
                                 }
                             }
                         }
