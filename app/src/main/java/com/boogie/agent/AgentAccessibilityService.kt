@@ -313,7 +313,7 @@ class AgentAccessibilityService : AccessibilityService() {
             AgentState.status.value == Status.RUNNING &&
             evPkg != packageName &&
             !evPkg.contains("systemui") &&
-            (type == AccessibilityEvent.TYPE_VIEW_CLICKED || type == AccessibilityEvent.TYPE_VIEW_SCROLLED || type == AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED)
+            (type == AccessibilityEvent.TYPE_VIEW_CLICKED || type == AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED)
         ) {
             val mini = lastMiniWindowBounds
             if (isWindowFloating(mini)) {
@@ -571,7 +571,7 @@ class AgentAccessibilityService : AccessibilityService() {
                     return
                 }
 
-                val sig = "${action.action}:${action.nodeId}:${action.x}:${action.y}:${action.text}"
+                val sig = "${action.action}:${action.nodeId}:${action.x}:${action.y}:${action.text}:${action.seconds}"
                 if (sig == lastActionSig) {
                     repeatCount++
                 } else {
@@ -579,7 +579,8 @@ class AgentAccessibilityService : AccessibilityService() {
                     repeatCount = 0
                 }
 
-                if (repeatCount >= 2) {
+                val maxRepeats = if (action.action == "wait") 8 else 2
+                if (repeatCount >= maxRepeats) {
                     AgentState.addLog("СИСТЕМА: Действие '${action.action}' уже выполнено дважды! Переходи к следующему этапу или вызови done.")
                     lastActionSig = ""
                     repeatCount = 0
@@ -606,6 +607,12 @@ class AgentAccessibilityService : AccessibilityService() {
             }
             AgentState.addDetailedOnly("Выполнено: ${action.action} (id=${action.nodeId}, x=${action.x}, y=${action.y}, text=${action.text.take(20)}) за ${actDurMs} мс")
                 if (!shouldContinue) return
+
+                if (action.action == "type" && idx < actionsBatch.lastIndex) {
+                    AgentState.addDetailedOnly("[BATCH] Обрываю хвост пакета после type, перечитываю свежий UI")
+                    waitForUiUpdate(550L, 200L)
+                    break
+                }
 
                 if (idx < actionsBatch.lastIndex) {
                     waitForUiUpdate(350L, 100L)
@@ -693,7 +700,9 @@ class AgentAccessibilityService : AccessibilityService() {
                     val root = getActiveRootWindow()
                     val pkg = (root?.packageName?.toString() ?: "").lowercase()
                     val isChatApp = pkg.contains("telegram") || pkg.contains("exteragram") || pkg.contains("vkontakte") || pkg.contains("whatsapp")
-                    if (isChatApp && root != null && action.y > 900) {
+                    val winRect = Rect().also { root?.getBoundsInScreen(it) }
+                    val minSendY = if (winRect.height() > 0) winRect.top + (winRect.height() * 0.55f).toInt() else 900
+                    if (isChatApp && root != null && action.y >= minSendY) {
                         val sendNode = findSendButtonNode(root)
                         if (sendNode != null) {
                             val r = Rect()
@@ -966,7 +975,9 @@ class AgentAccessibilityService : AccessibilityService() {
         findAllEditables(freshRoot0, allEditables)
 
         var target: AccessibilityNodeInfo? = null
-        if (isMessenger0 && y > 800 && allEditables.isNotEmpty()) {
+        val winRect0 = Rect().also { freshRoot0?.getBoundsInScreen(it) }
+        val minChatY0 = if (winRect0.height() > 0) winRect0.top + (winRect0.height() * 0.55f).toInt() else 800
+        if (isMessenger0 && y >= minChatY0 && allEditables.isNotEmpty()) {
             // В чате берём самый нижний EditText (поле ввода сообщения)
             target = allEditables.maxByOrNull { n ->
                 val r = Rect()
