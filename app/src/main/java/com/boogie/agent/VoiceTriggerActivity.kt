@@ -11,7 +11,6 @@ import android.speech.RecognizerIntent
 import android.widget.Toast
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
-import java.util.Locale
 
 class VoiceTriggerActivity : Activity() {
 

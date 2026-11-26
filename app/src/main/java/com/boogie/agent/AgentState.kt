@@ -57,7 +57,7 @@ object AgentState {
     var detailedActionLog = mutableListOf<String>()
     var lastExecutedAction: AgentAction? = null
     var stepCount = 0
-    var isBackgroundVirtualMode = true
+    var isMiniWindowMode = true
 
     fun setStatus(newStatus: Status, stepDesc: String = "") {
         _status.value = newStatus
@@ -108,6 +108,7 @@ object AgentState {
         _detailedLogs.value = emptyList()
         _pendingAction.value = null
         _finalReport.value = null
+        NotificationWatchdog.reset()
         _status.value = Status.IDLE
         _currentStepText.value = "Готов к работе"
     }

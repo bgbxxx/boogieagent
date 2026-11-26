@@ -29,6 +29,7 @@ class AgentAccessibilityService : AccessibilityService() {
 
     companion object {
         var instance: AgentAccessibilityService? = null
+        private const val MAX_STEPS = 60
     }
 
     private val serviceScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
@@ -68,7 +69,7 @@ class AgentAccessibilityService : AccessibilityService() {
     }
 
     private fun buildLaunchOptionsBundle(): Bundle? {
-        if (!AgentState.isBackgroundVirtualMode || Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return null
+        if (!AgentState.isMiniWindowMode || Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return null
         return try {
             val bounds = getMiniWindowBounds()
             lastMiniWindowBounds = bounds
@@ -85,7 +86,7 @@ class AgentAccessibilityService : AccessibilityService() {
     }
 
     private fun getActiveRootWindow(): AccessibilityNodeInfo? {
-        if (AgentState.isBackgroundVirtualMode) {
+        if (AgentState.isMiniWindowMode) {
             val wins = windows ?: emptyList()
             val targetWin = wins.firstOrNull { w ->
                 val pkg = w.root?.packageName?.toString() ?: ""
@@ -220,6 +221,29 @@ class AgentAccessibilityService : AccessibilityService() {
         }
     }
 
+    fun pauseAgent() {
+        if (AgentState.status.value == Status.RUNNING) {
+            AgentState.addLog("Пауза: выполнение приостановлено пользователем")
+            AgentState.setStatus(Status.PAUSED, "На паузе (шаг ${AgentState.stepCount})")
+        }
+    }
+
+    fun resumeOrStepForward() {
+        when (AgentState.status.value) {
+            Status.AWAITING_APPROVAL -> approvePendingAction()
+            Status.PAUSED -> {
+                AgentState.addLog("Продолжаю выполнение с шага ${AgentState.stepCount}")
+                AgentState.setStatus(Status.RUNNING, "Продолжаю работу...")
+            }
+            Status.RUNNING -> {
+                userMiniWindowPauseUntilMs = 0L
+                uiUpdateSignal?.complete(Unit)
+                AgentState.addDetailedOnly("Принудительный переход к следующему шагу")
+            }
+            else -> {}
+        }
+    }
+
     fun undoLastAction() {
         val last = AgentState.lastExecutedAction
         if (last == null) {
@@ -287,7 +311,7 @@ class AgentAccessibilityService : AccessibilityService() {
         lastActionSig = ""
         repeatCount = 0
         val dm = resources.displayMetrics
-        while (currentCoroutineContext().isActive && AgentState.stepCount < 500) {
+        while (currentCoroutineContext().isActive && AgentState.stepCount < MAX_STEPS) {
             while (currentCoroutineContext().isActive && AgentState.status.value == Status.PAUSED) {
                 delay(250L)
             }
@@ -379,8 +403,8 @@ class AgentAccessibilityService : AccessibilityService() {
             }
         }
 
-        if (AgentState.stepCount >= 500) {
-            stopAgent("Достигнут лимит шагов (35) для безопасности.")
+        if (AgentState.stepCount >= MAX_STEPS) {
+            stopAgent("Достигнут лимит шагов ($MAX_STEPS) для безопасности.")
         }
     }
 
@@ -404,6 +428,8 @@ class AgentAccessibilityService : AccessibilityService() {
                 return true
             }
             "web_search" -> {
+                if (action.text.startsWith("tg://")) agentTargetPackage = "telegram"
+                else if (action.text.startsWith("vk://")) agentTargetPackage = "vkontakte"
                 val ok = executeWebSearch(action.text)
                 val isDeepLink = action.text.startsWith("tg://") || action.text.startsWith("vk://")
                 AgentState.addLog(if (ok) (if (isDeepLink) "Открыл диалог по ссылке: ${action.text}" else "Открыл в браузере: ${action.text}") else "Не удалось открыть ссылку")
@@ -417,6 +443,7 @@ class AgentAccessibilityService : AccessibilityService() {
                 return true
             }
             "open_app" -> {
+                agentTargetPackage = action.packageName
                 val ok = launchAppSmart(action.packageName)
                 AgentState.addLog(if (ok) "Открыл приложение: ${action.packageName}" else "Не удалось найти приложение: ${action.packageName}")
                 waitForUiUpdate(1100L, 160L)
@@ -490,9 +517,15 @@ class AgentAccessibilityService : AccessibilityService() {
                 performGlobalAction(GLOBAL_ACTION_HOME)
                 return true
             }
+            "wait" -> {
+                val sec = action.seconds.coerceIn(1, 20)
+                AgentState.addLog("Жду и наблюдаю за экраном ($sec сек.)...")
+                delay(sec * 1000L)
+                return true
+            }
             "wait_reply" -> {
                 // Если перед wait_reply в поле ввода остался неотправленный текст — сначала отправляем его!
-                val rootNow = rootInActiveWindow
+                val rootNow = getActiveRootWindow()
                 if (lastTypedText.isNotEmpty() && rootNow != null) {
                     val sendNode = findSendButtonNode(rootNow)
                     if (sendNode != null) {
@@ -508,7 +541,7 @@ class AgentAccessibilityService : AccessibilityService() {
                         }
                     }
                 }
-                val headerName = extractChatHeaderTitle(rootInActiveWindow)
+                val headerName = extractChatHeaderTitle(getActiveRootWindow())
                 val resolvedSender = if (headerName.isNotBlank()) headerName else action.contactName
                 AgentState.expectedSender = resolvedSender
                 AgentState.expectedPackage = action.targetApp
@@ -598,13 +631,13 @@ class AgentAccessibilityService : AccessibilityService() {
             SystemScanner.findPackageInCache(prefs, q)?.let { cachedPkg ->
                 packageManager.getLaunchIntentForPackage(cachedPkg)?.let {
                     it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    startActivity(it)
+                    val opts = buildLaunchOptionsBundle(); if (opts != null) startActivity(it, opts) else startActivity(it)
                     return true
                 }
             }
             packageManager.getLaunchIntentForPackage(q)?.let {
                 it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                startActivity(it)
+                val opts = buildLaunchOptionsBundle(); if (opts != null) startActivity(it, opts) else startActivity(it)
                 return true
             }
             val mainIntent = Intent(Intent.ACTION_MAIN, null).apply {
@@ -619,7 +652,7 @@ class AgentAccessibilityService : AccessibilityService() {
             if (match != null) {
                 packageManager.getLaunchIntentForPackage(match.activityInfo.packageName)?.let {
                     it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    startActivity(it)
+                    val opts = buildLaunchOptionsBundle(); if (opts != null) startActivity(it, opts) else startActivity(it)
                     return true
                 }
             }
@@ -657,7 +690,7 @@ class AgentAccessibilityService : AccessibilityService() {
         val uri = if (q.contains("://")) {
             Uri.parse(q)
         } else {
-            Uri.parse("[https://www.google.com/search?q=](https://www.google.com/search?q=)" + Uri.encode(q))
+            Uri.parse("https://www.google.com/search?q=" + Uri.encode(q))
         }
         val intent = Intent(Intent.ACTION_VIEW, uri).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -705,7 +738,7 @@ class AgentAccessibilityService : AccessibilityService() {
     }
 
     private suspend fun performSmartType(nodeId: String, x: Int, y: Int, text: String): Boolean {
-        val freshRoot0 = rootInActiveWindow
+        val freshRoot0 = getActiveRootWindow()
         val pkg0 = (freshRoot0?.packageName?.toString() ?: "").lowercase()
         val isMessenger0 = pkg0.contains("telegram") || pkg0.contains("exteragram") || pkg0.contains("vkontakte") || pkg0.contains("whatsapp")
 
@@ -753,7 +786,7 @@ class AgentAccessibilityService : AccessibilityService() {
                 dispatchGestureTap(rect.centerX(), rect.centerY())
                 delay(300)
             }
-            val freshRoot = rootInActiveWindow
+            val freshRoot = getActiveRootWindow()
             val freshTarget = freshRoot?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: target
             inserted = freshTarget.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
             if (!inserted) {
@@ -806,27 +839,25 @@ class AgentAccessibilityService : AccessibilityService() {
             }
         }
 
-        // 2. Поиск точного узла по nodeId ("n1", "n2"...)
+        // 2. Поиск точного узла по nodeId ("n1", "n2"...) — сначала нативный ACTION_CLICK (не разворачивает мини-окно)
         val mapped = if (nodeId.isNotEmpty()) nodeMap[nodeId] else null
         if (mapped != null) {
             if (mapped.isEditable) {
                 mapped.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
-                mapped.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-                return
-            }
-            val rect = Rect()
-            mapped.getBoundsInScreen(rect)
-            if (rect.width() > 0 && rect.height() > 0) {
-                // Смещаем X правее 320px для широких строк списка, чтобы не задевать плавающий пульт в левом верхнем углу
-                val safeX = if (rect.width() > 600 && rect.centerX() < 320) 450 else rect.centerX()
-                dispatchGestureTap(safeX, rect.centerY())
-                return
+                if (mapped.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return
             }
             var clickable: AccessibilityNodeInfo? = mapped
             while (clickable != null && !clickable.isClickable) {
                 clickable = clickable.parent
             }
             if (clickable != null && clickable.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                return
+            }
+            val rect = Rect()
+            mapped.getBoundsInScreen(rect)
+            if (rect.width() > 0 && rect.height() > 0) {
+                val safeX = if (rect.width() > 600 && rect.centerX() < 320) 450 else rect.centerX()
+                dispatchGestureTap(safeX, rect.centerY())
                 return
             }
         }
@@ -851,22 +882,6 @@ class AgentAccessibilityService : AccessibilityService() {
         }, null)
         if (!dispatched) {
             OverlayService.instance?.setPassThrough(false)
-        }
-    }
-
-    private fun setTextAtCoordinates(x: Int, y: Int, text: String) {
-        val root = getActiveRootWindow() ?: return
-        val target = findEditableNode(root, x, y) ?: root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-        if (target != null) {
-            val args = Bundle().apply {
-                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
-            }
-            target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
-            val pkg = (root.packageName?.toString() ?: "").lowercase()
-            val isMessenger = pkg.contains("telegram") || pkg.contains("exteragram") || pkg.contains("vkontakte") || pkg.contains("whatsapp")
-            if (!isMessenger && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                target.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
-            }
         }
     }
 
@@ -1017,7 +1032,7 @@ class AgentAccessibilityService : AccessibilityService() {
                     val goalL = AgentState.currentGoal.lowercase()
                     val needsReply = goalL.contains("жди от") || goalL.contains("жди ответ") ||
                         goalL.contains("дождись") || goalL.contains("как ответит") || goalL.contains("когда ответит")
-                    val pkgL = (rootInActiveWindow?.packageName?.toString() ?: "").lowercase()
+                    val pkgL = (getActiveRootWindow()?.packageName?.toString() ?: "").lowercase()
                     val inChatApp = pkgL.contains("telegram") || pkgL.contains("exteragram") || pkgL.contains("vkontakte")
                     if (!(needsReply && !hasCompletedWaitReply && inChatApp)) {
                         if (textOut.size < 35) textOut.add(node)
@@ -1035,7 +1050,7 @@ class AgentAccessibilityService : AccessibilityService() {
             val intent = Intent(this, MainActivity::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             }
-            val opts = buildLaunchOptionsBundle(); if (opts != null) startActivity(intent, opts) else startActivity(intent)
+            startActivity(intent)
         } catch (_: Exception) {}
     }
 }

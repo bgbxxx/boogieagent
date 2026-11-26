@@ -124,7 +124,7 @@ class OverlayService : Service() {
         }
 
         val bgModeBtn = TextView(this).apply {
-            text = if (AgentState.isBackgroundVirtualMode) "Мини: ВКЛ" else "Мини: ВЫКЛ"
+            text = if (AgentState.isMiniWindowMode) "Мини: ВКЛ" else "Мини: ВЫКЛ"
             textSize = 11f
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             setTextColor(pal.onSecondaryContainer)
@@ -140,9 +140,9 @@ class OverlayService : Service() {
                 marginEnd = dp(6)
             }
             setOnClickListener {
-                AgentState.isBackgroundVirtualMode = !AgentState.isBackgroundVirtualMode
-                text = if (AgentState.isBackgroundVirtualMode) "Мини: ВКЛ" else "Мини: ВЫКЛ"
-                AgentAccessibilityService.instance?.onBackgroundModeChanged(AgentState.isBackgroundVirtualMode)
+                AgentState.isMiniWindowMode = !AgentState.isMiniWindowMode
+                text = if (AgentState.isMiniWindowMode) "Мини: ВКЛ" else "Мини: ВЫКЛ"
+                AgentAccessibilityService.instance?.onBackgroundModeChanged(AgentState.isMiniWindowMode)
             }
         }
 
@@ -237,7 +237,7 @@ class OverlayService : Service() {
         }
 
         val undoBtn = TextView(this).apply {
-            text = "Откат"
+            text = "Назад"
             textSize = 12.5f
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             setTextColor(pal.onSecondaryContainer)
@@ -325,6 +325,15 @@ class OverlayService : Service() {
                         pauseBtn.text = "Дальше"
                         pauseBtn.visibility = View.VISIBLE
                         undoBtn.visibility = if (AgentState.lastExecutedAction != null) View.VISIBLE else View.GONE
+                        stopBtn.visibility = View.VISIBLE
+                    }
+                    Status.WAITING_FOR_REPLY -> {
+                        dotDrawable?.setColor(Color.parseColor("#C8E6C9"))
+                        previewTv.visibility = View.GONE
+                        btnRow.visibility = View.VISIBLE
+                        approveBtn.visibility = View.GONE
+                        pauseBtn.visibility = View.GONE
+                        undoBtn.visibility = View.GONE
                         stopBtn.visibility = View.VISIBLE
                     }
                     Status.COMPLETED -> {

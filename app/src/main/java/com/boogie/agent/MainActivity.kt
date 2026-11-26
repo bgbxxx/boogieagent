@@ -252,11 +252,67 @@ class MainActivity : AppCompatActivity() {
         inputDock.addView(micBtn)
         inputDock.addView(runBtn)
 
+        // Панель управления выполнением (Стоп, Пауза, Назад, Дальше)
+        val controlBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(0, dp(4), 0, dp(4))
+            alpha = 0.45f
+        }
+
+        fun makeCtrlBtn(label: String, bg: Int, fg: Int, onClick: () -> Unit): TextView {
+            return TextView(this).apply {
+                text = label
+                textSize = 12.5f
+                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                setTextColor(fg)
+                gravity = Gravity.CENTER
+                setPadding(dp(12), dp(8), dp(12), dp(8))
+                background = GradientDrawable().apply {
+                    setColor(bg)
+                    cornerRadius = dp(18).toFloat()
+                }
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginEnd = dp(6)
+                }
+                applySpringTouch(this)
+                setOnClickListener { onClick() }
+            }
+        }
+
+        val ctrlStopBtn = makeCtrlBtn("Стоп", android.graphics.Color.parseColor("#F2B8B5"), android.graphics.Color.parseColor("#601410")) {
+            AgentAccessibilityService.instance?.stopAgent("Нажата кнопка СТОП в приложении")
+        }
+        val ctrlPauseBtn = makeCtrlBtn("Пауза", secondaryContainer, onSecondaryContainer) {
+            AgentAccessibilityService.instance?.pauseAgent()
+        }
+        val ctrlBackBtn = makeCtrlBtn("Назад", surfaceContainerHigh, onSurface) {
+            AgentAccessibilityService.instance?.undoLastAction()
+        }
+        val ctrlNextBtn = makeCtrlBtn("Дальше", primaryColor, onPrimaryColor) {
+            AgentAccessibilityService.instance?.resumeOrStepForward()
+        }.apply {
+            (layoutParams as LinearLayout.LayoutParams).marginEnd = 0
+        }
+
+        controlBar.addView(ctrlStopBtn)
+        controlBar.addView(ctrlPauseBtn)
+        controlBar.addView(ctrlBackBtn)
+        controlBar.addView(ctrlNextBtn)
+
         root.addView(topBar)
         root.addView(scrollView)
+        root.addView(controlBar)
         root.addView(chipsScroll)
         root.addView(inputDock)
         setContentView(root)
+
+        lifecycleScope.launch {
+            AgentState.status.collect { st ->
+                val active = st == Status.RUNNING || st == Status.PAUSED || st == Status.AWAITING_APPROVAL || st == Status.WAITING_FOR_REPLY
+                controlBar.alpha = if (active) 1f else 0.45f
+            }
+        }
 
         startOverlayIfPermitted()
 
@@ -309,13 +365,36 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun appendUserBubble(text: String) {
+        val promptText = text
         val wrapper = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.END
-            setPadding(dp(44), dp(6), 0, dp(6))
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            setPadding(dp(20), dp(6), 0, dp(6))
+        }
+        val copyPromptBtn = TextView(this).apply {
+            this.text = "📋"
+            textSize = 13f
+            gravity = Gravity.CENTER
+            setPadding(dp(9), dp(7), dp(9), dp(7))
+            background = GradientDrawable().apply {
+                setColor(surfaceContainerHigh)
+                cornerRadius = dp(16).toFloat()
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                marginEnd = dp(6)
+            }
+            applySpringTouch(this)
+            setOnClickListener {
+                val cm = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                cm.setPrimaryClip(android.content.ClipData.newPlainText("Boogie Prompt", promptText))
+                Toast.makeText(this@MainActivity, "Запрос скопирован", Toast.LENGTH_SHORT).show()
+            }
         }
         val bubble = TextView(this).apply {
-            this.text = text
+            this.text = promptText
             textSize = 15f
             setTextColor(onPrimaryColor)
             setPadding(dp(18), dp(13), dp(18), dp(13))
@@ -328,7 +407,15 @@ class MainActivity : AppCompatActivity() {
                     dp(24).toFloat(), dp(24).toFloat()
                 )
             }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                weight = 0f
+            }
+            maxWidth = (resources.displayMetrics.widthPixels * 0.72f).toInt()
         }
+        wrapper.addView(copyPromptBtn)
         wrapper.addView(bubble)
         chatContainer.addView(wrapper)
         scrollToBottom()
@@ -501,7 +588,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
         val modelInput = EditText(this).apply {
-            hint = "gemini-3.8-flash"
+            hint = "gemini-2.5-flash"
             setText(prefs.modelName)
         }
         val keysInput = EditText(this).apply {
@@ -530,7 +617,7 @@ class MainActivity : AppCompatActivity() {
             .setTitle("Настройки Gemini и Памяти")
             .setView(scroll)
             .setPositiveButton("Сохранить") { _, _ ->
-                prefs.modelName = modelInput.text.toString().trim().ifEmpty { "gemini-3.8-flash" }
+                prefs.modelName = modelInput.text.toString().trim().ifEmpty { "gemini-2.5-flash" }
                 prefs.apiKeysRaw = keysInput.text.toString()
                 prefs.userMemory = memInput.text.toString()
                 prefs.autoSendMessages = autoSendSwitch.isChecked

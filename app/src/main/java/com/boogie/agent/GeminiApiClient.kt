@@ -14,9 +14,9 @@ import java.util.concurrent.TimeUnit
 class GeminiApiClient(private val prefs: PrefsManager) {
 
     private val client = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(25, TimeUnit.SECONDS)
-        .writeTimeout(20, TimeUnit.SECONDS)
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(18, TimeUnit.SECONDS)
+        .writeTimeout(15, TimeUnit.SECONDS)
         .build()
 
     suspend fun decideNextStep(
@@ -44,11 +44,12 @@ ${prefs.systemProfileSummary}
 1. Элементы экрана передаются в сжатом JSON: "i"=nodeId ("n1","n2"...), "t"=текст, "d"=описание, "c":1=кликабельно, "e":1=поле ввода, "k"=статус переключателя, "x","y"=центр. Для "click" и "type" ВСЕГДА указывай "nodeId" из поля "i" (например "n12") И координаты "x", "y"!
 2. Если дерево элементов пустое и приложен скриншот экрана (Vision-режим), определяй координаты нужной кнопки по картинке в масштабе ${screenWidth}x${screenHeight} и передавай "x" и "y" (оставив "nodeId": "").
 3. ПРОВЕРКА ЧАТА И ДИПЛИНКОВ: Если известен @username — открывай его напрямую через web_search с "text": "tg://resolve?domain=username" (без символа @). АБСОЛЮТНЫЙ ЗАПРЕТ: если в истории уже есть "Открыл диалог по ссылке: tg://resolve?domain=...", ты УЖЕ внутри нужного чата (даже если в шапке написано совсем другое имя/никнейм, например "лён броуу")! КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНО нажимать "back" или выходить в поиск — сразу вводи сообщение через "type"! Если же ты открыл мессенджер без диплинка и в шапке открыт чужой чат или "Избранное", сначала нажми "back". После ввода имени в поиск кликай по строке найденного чата ниже в списке (без "e": 1).
-4. ПРАВИЛО ОЖИДАНИЯ ОТВЕТА (wait_reply): Если пользователь просит написать сообщение и дождаться ответа собеседника ("жди ответа", "как ответит", "когда ответит"), НИКОГДА не считай старые сообщения, уже видимые на экране чата, новым ответом! Сначала отправь первое сообщение ("type"), затем ОБЯЗАТЕЛЬНО вызови действие {"action": "wait_reply", "contactName": "...", "targetApp": "..."}. Переходи ко второй части задачи ТОЛЬКО после того, как в промпте появится реальный перехваченный пуш (incomingReply)!
-5. Возвращай ТОЛЬКО валидный JSON строго по схеме без Markdown-обёрток.
-4. ПАКЕТНОЕ ВЫПОЛНЕНИЕ (steps): Ты можешь вернуть от 1 до 4 последовательных действий в массиве "steps", если все нужные элементы УЖЕ есть на экране (например, несколько кнопок подряд). ВАЖНО: действие "type" ВСЕГДА ставь ПОСЛЕДНИМ в массиве "steps" (не объединяй "type" и клик по кнопке отправки в один пакет!), потому что во многих приложениях (Gemini, Telegram, ВК) кнопка отправки появляется или меняет координаты только ПОСЛЕ ввода текста!
-5. НИКОГДА не нажимай одну и ту же кнопку (например "=" в калькуляторе или кнопку отправки) повторно, если уже нажал её!
-6. ВСЕГДА используй быстрые системные интенты (set_alarm, set_timer, web_search, dial) вместо ручных кликов по меню:
+4. РАЗЛИЧИЕ МЕЖДУ wait И wait_reply:
+   - Если нужно просто подождать N секунд и посмотреть, что изменилось на ТЕКУЩЕМ экране (например, "следи 5 секунд", статус сообщения, ответ юзербота в Избранном), используй {"action": "wait", "seconds": 5} — оставайся на экране!
+   - Если нужно написать человеку и ждать от него входящее уведомление в фоне ("жди ответа", "как ответит", "когда ответит"), НИКОГДА не считай старые сообщения новым ответом: сначала отправь сообщение, затем вызови {"action": "wait_reply", "contactName": "...", "targetApp": "..."} и переходи дальше ТОЛЬКО после появления incomingReply.
+5. ПАКЕТНОЕ ВЫПОЛНЕНИЕ (steps): Можно вернуть 1–4 действия в массиве "steps", ТОЛЬКО если все целевые элементы УЖЕ видны в текущем JSON экрана. КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНО объединять open_app или web_search со следующими click/type в один пакет (не угадывай координаты до открытия экрана!). Действие "type" ВСЕГДА ставь ПОСЛЕДНИМ в массиве "steps".
+6. НИКОГДА не нажимай одну и ту же кнопку (например "=" или кнопку отправки) повторно, если уже нажал её. Возвращай ТОЛЬКО валидный JSON без Markdown-обёрток.
+7. ВСЕГДА используй быстрые системные интенты (set_alarm, set_timer, web_search, dial) вместо ручных кликов по меню:
    - "set_alarm": МГНОВЕННО поставить и включить будильник ("hour": 0..23, "minute": 0..59, "text": "подпись"). НЕ открывай Часы вручную!
    - "set_timer": МГНОВЕННО запустить таймер ("seconds": число секунд, "text": "подпись").
    - "web_search": МГНОВЕННО открыть поиск в Google, URL или диплинк в чат ("text": "запрос", "https://..." или "tg://resolve?domain=username").
@@ -58,7 +59,8 @@ ${prefs.systemProfileSummary}
    - "type": ввести текст "text" в поле ("nodeId": "n...", "x": 0, "y": 0, "text": "..."). В мессенджерах ТОЛЬКО набирает текст, НЕ отправляя его! После "type" в чате сделай "click" по кнопке отправки и убедись на следующем экране, что сообщение ушло.
    - "swipe": свайп от (x, y) к (x2, y2).
    - "back" / "home": системные кнопки.
-   - "wait_reply": ждать ответа в фоне ("contactName" и "targetApp").
+   - "wait": подождать на текущем экране ("seconds": 1..20) и заново прочитать UI.
+   - "wait_reply": свернуться и ждать входящий пуш от собеседника ("contactName" и "targetApp").
    - "done": задача выполнена (итог в "report").
 
 Формат ответа (строго JSON):
@@ -67,7 +69,7 @@ ${prefs.systemProfileSummary}
   "memory_update": "необязательно: '+ новый постоянный факт о пользователе/контакте' или '- устаревший факт', иначе пустая строка",
   "steps": [
     {
-      "action": "set_alarm|set_timer|web_search|dial|open_app|click|type|swipe|back|home|wait_reply|done",
+      "action": "set_alarm|set_timer|web_search|dial|open_app|click|type|swipe|back|home|wait|wait_reply|done",
       "nodeId": "",
       "packageName": "",
       "hour": -1,
@@ -99,7 +101,7 @@ ${prefs.systemProfileSummary}
         }
 
         var lastError: Exception = Exception("Неизвестная ошибка API")
-        val modelsToTry = listOf(prefs.modelName, "gemini-2.5-flash", "gemini-3.5-flash-lite").distinct()
+        val modelsToTry = listOf(prefs.modelName, "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash").distinct()
 
         for (model in modelsToTry) {
             for (attempt in keys.indices) {
@@ -135,6 +137,7 @@ ${prefs.systemProfileSummary}
                 }
 
                 var shouldDelay = false
+                var modelNotFound = false
                 try {
                     val request = Request.Builder()
                         .url(url)
@@ -149,7 +152,9 @@ ${prefs.systemProfileSummary}
                             return@use
                         }
                         if (!response.isSuccessful) {
-                            if (response.code != 404) {
+                            if (response.code == 404) {
+                                modelNotFound = true
+                            } else {
                                 lastError = Exception("HTTP ${response.code}:$bodyStr")
                             }
                             return@use
@@ -229,6 +234,7 @@ ${prefs.systemProfileSummary}
                 } catch (e: Exception) {
                     lastError = e
                 }
+                if (modelNotFound) break
                 if (shouldDelay) {
                     delay(400)
                 }
