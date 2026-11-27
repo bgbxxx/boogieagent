@@ -55,6 +55,10 @@ class AgentAccessibilityService : AccessibilityService() {
     private var lastDiffSampleMs: Long = 0L
     private var lastObservedTexts: List<Pair<String, Int>> = emptyList()
     private val uiDiffTimeline = mutableListOf<String>()
+    private var lastDiffPkg: String = ""
+    @Volatile private var incomingMessageSignal: CompletableDeferred<Unit>? = null
+    @Volatile private var lastIncomingMessageMs: Long = 0L
+    private var lastPauseLogMs: Long = 0L
 
     private fun getMiniWindowBounds(): Rect {
         val dm = resources.displayMetrics
@@ -295,18 +299,32 @@ class AgentAccessibilityService : AccessibilityService() {
             return
         }
 
-        AgentState.addDetailedOnly("[MINI] Полноэкранное окно ($pkg ${rect.width()}x${rect.height()}), перевожу через Recents...")
-        performGlobalAction(GLOBAL_ACTION_RECENTS)
-        delay(750L)
+        val appLabel = try {
+            val ai = packageManager.getApplicationInfo(pkg, 0)
+            packageManager.getApplicationLabel(ai)?.toString()?.trim()?.lowercase() ?: ""
+        } catch (_: Exception) { "" }
 
-        val smallWinKeys = listOf(
-            "маленьк", "мини-окн", "мини окн", "плавающ",
-            "small window", "small_window", "smallwin", "freeform", "mini_window", "miniwindow", "floating"
+        AgentState.addDetailedOnly("[MINI] Полноэкранное окно ($pkg ${rect.width()}x${rect.height()}, label=$appLabel), перевожу через Recents...")
+        performGlobalAction(GLOBAL_ACTION_RECENTS)
+        delay(800L)
+
+        val dm = resources.displayMetrics
+        fun isSmallCandidate(n: AccessibilityNodeInfo): Boolean {
+            val r = Rect().also { n.getBoundsInScreen(it) }
+            if (r.width() <= 0 || r.height() <= 0) return false
+            if (r.width() > dm.widthPixels * 0.88f && r.height() > dm.heightPixels * 0.50f) return false
+            return true
+        }
+
+        val smallWinTextKeys = listOf(
+            "маленькое окно", "маленьк", "мини-окн", "мини окн", "плавающее окно",
+            "small window", "mini window", "freeform"
         )
         val menuKeys = listOf(
-            "more", "menu", "arrow", "drop", "option", "expand", "multi",
+            "more", "menu", "arrow", "drop", "option", "expand", "multi", "task_menu", "header",
             "меню", "ещё", "еще", "больше", "дополн", "параметр", "действ"
         )
+        val ignoreIds = listOf("floating_icon", "clear", "clean", "trash", "workspace", "scrim")
 
         fun scanAllRecents(): List<AccessibilityNodeInfo> {
             val all = mutableListOf<AccessibilityNodeInfo>()
@@ -322,27 +340,48 @@ class AgentAccessibilityService : AccessibilityService() {
             return all
         }
 
+        fun findSmallWindowBtn(nodes: List<AccessibilityNodeInfo>): AccessibilityNodeInfo? {
+            return nodes.firstOrNull { n ->
+                if (!isSmallCandidate(n)) return@firstOrNull false
+                val td = ((n.text?.toString() ?: "") + " " + (n.contentDescription?.toString() ?: "")).lowercase().trim()
+                td.isNotEmpty() && smallWinTextKeys.any { td.contains(it) }
+            }
+        }
+
         var nodes = scanAllRecents()
-        var smallBtn = findNodeByKeywords(nodes, smallWinKeys)
+        var smallBtn = findSmallWindowBtn(nodes)
         var openedSubMenu = false
 
         if (smallBtn == null) {
-            val dm = resources.displayMetrics
+            val headerLimitY = (dm.heightPixels * 0.52f).toInt()
             val menuBtn = nodes.firstOrNull { n ->
-                val r = Rect()
-                n.getBoundsInScreen(r)
-                val inHeaderArea = r.top in 80..(dm.heightPixels / 2) && r.width() in 24..380 && r.height() in 24..240
-                val combined = ((n.text?.toString() ?: "") + " " + (n.contentDescription?.toString() ?: "") + " " + (n.viewIdResourceName ?: "")).lowercase()
-                inHeaderArea && menuKeys.any { combined.contains(it) }
+                if (!isSmallCandidate(n)) return@firstOrNull false
+                val r = Rect().also { n.getBoundsInScreen(it) }
+                if (r.top !in 50..headerLimitY) return@firstOrNull false
+                val idLow = (n.viewIdResourceName ?: "").lowercase()
+                if (ignoreIds.any { idLow.contains(it) }) return@firstOrNull false
+                val txtLow = (n.text?.toString() ?: "").lowercase().trim()
+                val descLow = (n.contentDescription?.toString() ?: "").lowercase().trim()
+                if (txtLow.contains("очист") || descLow.contains("очист")) return@firstOrNull false
+                val combined = "$txtLow $descLow $idLow"
+                menuKeys.any { combined.contains(it) }
+            } ?: nodes.firstOrNull { n ->
+                if (!isSmallCandidate(n) || appLabel.isEmpty()) return@firstOrNull false
+                val r = Rect().also { n.getBoundsInScreen(it) }
+                if (r.top !in 50..headerLimitY) return@firstOrNull false
+                val txtLow = (n.text?.toString() ?: "").lowercase().trim()
+                val descLow = (n.contentDescription?.toString() ?: "").lowercase().trim()
+                txtLow == appLabel || descLow == appLabel || (appLabel.length >= 4 && (txtLow.contains(appLabel) || descLow.contains(appLabel)))
             }
+
             if (menuBtn != null) {
                 val mr = Rect().also { menuBtn.getBoundsInScreen(it) }
-                AgentState.addDetailedOnly("[MINI] Жму меню карточки: id=${menuBtn.viewIdResourceName} desc=${menuBtn.contentDescription} txt=${menuBtn.text} (${mr.left},${mr.top}-${mr.right},${mr.bottom})")
+                AgentState.addDetailedOnly("[MINI] Жму заголовок/меню карточки: id=${menuBtn.viewIdResourceName} desc=${menuBtn.contentDescription} txt=${menuBtn.text} (${mr.left},${mr.top}-${mr.right},${mr.bottom})")
                 clickNodeOrBounds(menuBtn)
                 openedSubMenu = true
-                delay(500L)
+                delay(550L)
                 nodes = scanAllRecents()
-                smallBtn = findNodeByKeywords(nodes, smallWinKeys)
+                smallBtn = findSmallWindowBtn(nodes)
             }
         }
 
@@ -350,21 +389,21 @@ class AgentAccessibilityService : AccessibilityService() {
             val sr = Rect().also { smallBtn.getBoundsInScreen(it) }
             val ok = clickNodeOrBounds(smallBtn)
             AgentState.addDetailedOnly("[MINI] Нажал Маленькое окно: id=${smallBtn.viewIdResourceName} desc=${smallBtn.contentDescription} txt=${smallBtn.text} (${sr.left},${sr.top}-${sr.right},${sr.bottom}) ok=$ok")
-            delay(850L)
+            delay(900L)
             val afterRoot = getActiveRootWindow()
             val afterRect = Rect().also { afterRoot?.getBoundsInScreen(it) }
             val isNowFloat = isWindowFloating(afterRect)
             if (isNowFloat) lastMiniWindowBounds = afterRect
             AgentState.addDetailedOnly("[MINI] Итог перевода: pkg=${afterRoot?.packageName} rect=${afterRect.left},${afterRect.top}-${afterRect.right},${afterRect.bottom} floating=$isNowFloat")
         } else {
-            val dumpSample = nodes.take(30).joinToString(" ; ") { n ->
+            val dumpSample = nodes.take(35).joinToString(" ; ") { n ->
                 val r = Rect().also { n.getBoundsInScreen(it) }
                 val idShort = (n.viewIdResourceName ?: "").substringAfterLast("/")
-                val t = (n.text?.toString() ?: "").take(22)
-                val d = (n.contentDescription?.toString() ?: "").take(22)
+                val t = (n.text?.toString() ?: "").take(24)
+                val d = (n.contentDescription?.toString() ?: "").take(24)
                 "[$idShort, t=$t, d=$d, c=${if (n.isClickable) 1 else 0}, ${r.left},${r.top}-${r.right},${r.bottom}]"
             }
-            AgentState.addDetailedOnly("[MINI] Кнопка не найдена в Recents, возвращаюсь. Узлы: $dumpSample")
+            AgentState.addDetailedOnly("[MINI] Кнопка Маленькое окно не найдена в Recents. Узлы: $dumpSample")
             if (openedSubMenu) {
                 performGlobalAction(GLOBAL_ACTION_BACK)
                 delay(300L)
@@ -408,9 +447,12 @@ class AgentAccessibilityService : AccessibilityService() {
         val seen = HashSet<String>()
         val ignoredChrome = setOf(
             "отправить", "прикрепить медиа", "прикрепить", "голосовое сообщение",
-            "видеосообщение", "эмодзи", "стикеры", "назад", "поиск", "ещё",
-            "другие параметры", "перейти вниз", "send", "attach media", "attach",
-            "voice message", "video message", "emoji", "back", "search", "more options"
+            "видеосообщение", "записать видеосообщение", "эмодзи", "стикеры",
+            "эмодзи, стикеры и gif", "веб-вкладки", "ии-редактор", "расширенный редактор",
+            "ответ для", "отмена ответа", "нажмите для вызова меню", "фотография профиля",
+            "назад", "поиск", "ещё", "другие параметры", "дополнительные параметры",
+            "перейти вниз", "send", "attach media", "attach", "voice message",
+            "video message", "emoji", "back", "search", "more options"
         )
         fun walk(n: AccessibilityNodeInfo?, depth: Int) {
             if (n == null || depth > 26 || !n.isVisibleToUser) return
@@ -423,7 +465,8 @@ class AgentAccessibilityService : AccessibilityService() {
                 rawDesc.length >= 2 && rawDesc.lowercase() !in ignoredChrome -> rawDesc
                 else -> ""
             }
-            if (candidate.isNotEmpty() && candidate.lowercase() !in ignoredChrome) {
+            val lowCand = candidate.lowercase()
+            if (candidate.isNotEmpty() && lowCand !in ignoredChrome && lowCand != "null") {
                 val norm = candidate.replace("\n", " ").replace(Regex("\\s+"), " ").trim().take(180)
                 if (norm.isNotEmpty() && seen.add(norm)) {
                     val r = Rect()
@@ -439,6 +482,30 @@ class AgentAccessibilityService : AccessibilityService() {
         return items
     }
 
+    private fun isIncomingChatMessage(text: String): Boolean {
+        val low = text.lowercase()
+        if (low.contains("отправлено в") || low.contains("sent at") || low.endsWith("отправка")) return false
+        return low.contains("получено в") || low.contains("received at")
+    }
+
+    private fun isPeerTypingOnScreen(): Boolean {
+        val items = extractScreenTextItems(getActiveRootWindow())
+        return items.any { (txt, _) ->
+            val low = txt.lowercase()
+            low == "печатает" || low.endsWith(" печатает") || low.contains("печатает...") ||
+                low == "typing" || low.endsWith(" typing") || low.contains("записывает")
+        }
+    }
+
+    private fun refreshDiffBaselineAfterPause() {
+        val root = getActiveRootWindow()
+        val pkg = root?.packageName?.toString() ?: ""
+        if (pkg.isNotEmpty() && pkg != packageName && !pkg.contains("launcher") && !pkg.contains("systemui")) {
+            lastDiffPkg = pkg
+            lastObservedTexts = extractScreenTextItems(root)
+        }
+    }
+
     private fun startUiDiffWatch(reset: Boolean) {
         if (reset) {
             uiDiffTimeline.clear()
@@ -446,7 +513,14 @@ class AgentAccessibilityService : AccessibilityService() {
         } else if (diffWatchStartMs == 0L) {
             diffWatchStartMs = System.currentTimeMillis()
         }
-        lastObservedTexts = extractScreenTextItems(getActiveRootWindow())
+        val root = getActiveRootWindow()
+        val pkg = root?.packageName?.toString() ?: ""
+        if (pkg.isNotEmpty() && pkg != packageName && !pkg.contains("launcher") && !pkg.contains("systemui")) {
+            lastDiffPkg = pkg
+            lastObservedTexts = extractScreenTextItems(root)
+        } else {
+            lastObservedTexts = emptyList()
+        }
         lastDiffSampleMs = 0L
         isDiffWatchActive = true
         diffWatchJob?.cancel()
@@ -456,32 +530,44 @@ class AgentAccessibilityService : AccessibilityService() {
                 sampleUiDiffIfNeeded()
             }
         }
-        AgentState.addDetailedOnly("[DIFF] Старт наблюдения (reset=$reset, baseline=${lastObservedTexts.size})")
+        AgentState.addDetailedOnly("[DIFF] Старт наблюдения (reset=$reset, baseline=${lastObservedTexts.size}, pkg=$lastDiffPkg)")
     }
 
     private fun stopUiDiffWatch(clearLog: Boolean = false) {
         isDiffWatchActive = false
         diffWatchJob?.cancel()
         diffWatchJob = null
+        incomingMessageSignal?.complete(Unit)
+        incomingMessageSignal = null
         if (clearLog) {
             uiDiffTimeline.clear()
             diffWatchStartMs = 0L
             lastObservedTexts = emptyList()
+            lastDiffPkg = ""
+            lastIncomingMessageMs = 0L
         }
     }
 
     private fun sampleUiDiffIfNeeded(force: Boolean = false) {
         if (!isDiffWatchActive) return
+        if (AgentState.status.value == Status.PAUSED) return
         val now = System.currentTimeMillis()
         if (!force && (now - lastDiffSampleMs) < 120L) return
         lastDiffSampleMs = now
 
         val root = getActiveRootWindow() ?: return
         val pkg = root.packageName?.toString() ?: ""
-        if (pkg.isEmpty() || pkg == packageName || pkg.contains("systemui")) return
+        if (pkg.isEmpty() || pkg == packageName || pkg.contains("systemui") || pkg.contains("launcher")) return
 
         val curItems = extractScreenTextItems(root)
         if (curItems.isEmpty()) return
+
+        if (lastDiffPkg.isNotEmpty() && pkg != lastDiffPkg) {
+            lastDiffPkg = pkg
+            lastObservedTexts = curItems
+            return
+        }
+        lastDiffPkg = pkg
 
         val prevSet = lastObservedTexts.map { it.first }.toHashSet()
         val curSet = curItems.map { it.first }.toHashSet()
@@ -493,8 +579,12 @@ class AgentAccessibilityService : AccessibilityService() {
             val topScrollEdge = winRect.top + (winRect.height() * 0.25f).toInt()
             val dt = String.format(java.util.Locale.US, "%.1f", (now - diffWatchStartMs) / 1000.0)
             val usedRemoved = HashSet<Int>()
+            var gotIncomingMsg = false
 
             for ((newTxt, newBottom) in added) {
+                if (isIncomingChatMessage(newTxt)) {
+                    gotIncomingMsg = true
+                }
                 var matchedIdx = -1
                 var bestDist = 260
                 for (i in removed.indices) {
@@ -520,6 +610,10 @@ class AgentAccessibilityService : AccessibilityService() {
                     AgentState.addDetailedOnly("[DIFF] $entry")
                 }
             }
+            if (gotIncomingMsg) {
+                lastIncomingMessageMs = now
+                incomingMessageSignal?.complete(Unit)
+            }
         }
         lastObservedTexts = curItems
     }
@@ -529,7 +623,65 @@ class AgentAccessibilityService : AccessibilityService() {
         return uiDiffTimeline.takeLast(25).joinToString("\n")
     }
 
-    override fun onServiceConnected() {
+    private suspend fun performSmartWait(maxSec: Int, wakeOnIncoming: Boolean) {
+        if (!isDiffWatchActive) startUiDiffWatch(reset = false)
+        if (wakeOnIncoming) {
+            AgentState.addLog("Жду ответа в чате (до $maxSec сек., проснусь сразу при сообщении)...")
+        } else {
+            AgentState.addLog("Жду и наблюдаю за экраном ($maxSec сек.)...")
+        }
+        val baselineIncomingMs = lastIncomingMessageMs
+        var remainingMs = maxSec * 1000L
+        var wokeByMessage = false
+
+        while (currentCoroutineContext().isActive && remainingMs > 0L) {
+            while (currentCoroutineContext().isActive && AgentState.status.value == Status.PAUSED) {
+                delay(250L)
+            }
+            if (!currentCoroutineContext().isActive) return
+
+            if (wakeOnIncoming && lastIncomingMessageMs > baselineIncomingMs) {
+                wokeByMessage = true
+                break
+            }
+
+            val sig = CompletableDeferred<Unit>()
+            incomingMessageSignal = sig
+            val slice = minOf(remainingMs, 400L)
+            val stepStart = System.currentTimeMillis()
+            withTimeoutOrNull(slice) {
+                sig.await()
+            }
+            if (incomingMessageSignal === sig) {
+                incomingMessageSignal = null
+            }
+
+            if (sig.isCompleted) {
+                if (wakeOnIncoming && lastIncomingMessageMs > baselineIncomingMs) {
+                    wokeByMessage = true
+                    break
+                } else if (!wakeOnIncoming || lastIncomingMessageMs == baselineIncomingMs) {
+                    AgentState.addDetailedOnly("[WAIT] Прервано пользователем")
+                    break
+                }
+            }
+            val elapsed = (System.currentTimeMillis() - stepStart).coerceAtLeast(1L)
+            remainingMs -= elapsed
+        }
+
+        if (wokeByMessage) {
+            AgentState.addDetailedOnly("[WAIT] Обнаружено новое входящее сообщение, дожидаюсь окончания набора...")
+            delay(1500L)
+            var extraChecks = 0
+            while (currentCoroutineContext().isActive && extraChecks < 3 && isPeerTypingOnScreen()) {
+                delay(1200L)
+                extraChecks++
+            }
+        }
+        sampleUiDiffIfNeeded(force = true)
+    }
+
+    override fun onServiceConnected() {    override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
         prefs = PrefsManager(this)
@@ -556,7 +708,10 @@ class AgentAccessibilityService : AccessibilityService() {
                     src.getBoundsInScreen(evRect)
                     if (evRect.width() > 0 && evRect.height() > 0 && Rect.intersects(mini, evRect)) {
                         userMiniWindowPauseUntilMs = now + 1500L
-                        AgentState.addDetailedOnly("[PAUSE] 1.5с касание мини-окна (type=$type, pkg=$evPkg)")
+                        if (now - lastPauseLogMs > 1200L) {
+                            lastPauseLogMs = now
+                            AgentState.addDetailedOnly("[PAUSE] 1.5с касание мини-окна (type=$type, pkg=$evPkg)")
+                        }
                     }
                 }
             }
@@ -650,6 +805,7 @@ class AgentAccessibilityService : AccessibilityService() {
                 AgentState.setStatus(Status.PAUSED, "На паузе (шаг ${AgentState.stepCount})")
             }
             Status.PAUSED -> {
+                refreshDiffBaselineAfterPause()
                 AgentState.addLog("Продолжаю выполнение с шага ${AgentState.stepCount}")
                 AgentState.setStatus(Status.RUNNING, "Продолжаю работу...")
             }
@@ -668,12 +824,14 @@ class AgentAccessibilityService : AccessibilityService() {
         when (AgentState.status.value) {
             Status.AWAITING_APPROVAL -> approvePendingAction()
             Status.PAUSED -> {
+                refreshDiffBaselineAfterPause()
                 AgentState.addLog("Продолжаю выполнение с шага ${AgentState.stepCount}")
                 AgentState.setStatus(Status.RUNNING, "Продолжаю работу...")
             }
             Status.RUNNING -> {
                 userMiniWindowPauseUntilMs = 0L
                 uiUpdateSignal?.complete(Unit)
+                incomingMessageSignal?.complete(Unit)
                 AgentState.addDetailedOnly("Принудительный переход к следующему шагу")
             }
             else -> {}
@@ -819,7 +977,7 @@ class AgentAccessibilityService : AccessibilityService() {
                     repeatCount = 0
                 }
 
-                val maxRepeats = if (action.action == "wait") 8 else 2
+                val maxRepeats = if (action.action == "wait") 9999 else 2
                 if (repeatCount >= maxRepeats) {
                     AgentState.addLog("СИСТЕМА: Действие '${action.action}' уже выполнено дважды! Переходи к следующему этапу или вызови done.")
                     lastActionSig = ""
@@ -847,6 +1005,9 @@ class AgentAccessibilityService : AccessibilityService() {
             }
             AgentState.addDetailedOnly("Выполнено: ${action.action} (id=${action.nodeId}, x=${action.x}, y=${action.y}, text=${action.text.take(20)}) за ${actDurMs} мс")
                 if (!shouldContinue) return
+                if (action.action == "wait" || action.action == "wait_reply") {
+                    AgentState.stepCount = (AgentState.stepCount - 1).coerceAtLeast(0)
+                }
 
                 if (action.action == "type" && idx < actionsBatch.lastIndex) {
                     AgentState.addDetailedOnly("[BATCH] Обрываю хвост пакета после type, перечитываю свежий UI")
@@ -987,11 +1148,14 @@ class AgentAccessibilityService : AccessibilityService() {
                 return true
             }
             "wait" -> {
-                val sec = action.seconds.coerceIn(1, 20)
-                if (!isDiffWatchActive) startUiDiffWatch(reset = false)
-                AgentState.addLog("Жду и наблюдаю за экраном ($sec сек.)...")
-                delay(sec * 1000L)
-                sampleUiDiffIfNeeded(force = true)
+                val goalL = AgentState.currentGoal.lowercase()
+                val isFixedWatch = goalL.contains("следи") || goalL.contains("на протяжении")
+                val pkgNow = (getActiveRootWindow()?.packageName?.toString() ?: "").lowercase()
+                val inMessenger = pkgNow.contains("telegram") || pkgNow.contains("exteragram") || pkgNow.contains("vkontakte") || pkgNow.contains("whatsapp")
+                val wakeOnIncoming = !isFixedWatch && (inMessenger || goalL.contains("ответ") || goalL.contains("пообщ"))
+                val rawSec = if (action.seconds > 0) action.seconds else 60
+                val effectiveSec = if (wakeOnIncoming && rawSec < 25) 60 else rawSec.coerceIn(1, 180)
+                performSmartWait(effectiveSec, wakeOnIncoming = wakeOnIncoming)
                 return true
             }
             "wait_reply" -> {
@@ -1011,6 +1175,15 @@ class AgentAccessibilityService : AccessibilityService() {
                             waitForUiUpdate(800L, 250L)
                         }
                     }
+                }
+                val goalL = AgentState.currentGoal.lowercase()
+                val stayInChat = goalL.contains("не выходи") || goalL.contains("останься") ||
+                    goalL.contains("оставайся") || goalL.contains("не сворачивай") ||
+                    goalL.contains("пока не остановлю") || goalL.contains("пока я тебя не остановлю")
+                if (stayInChat) {
+                    AgentState.addDetailedOnly("[WAIT] Перехватил wait_reply — остаюсь в чате и включаю умное ожидание")
+                    performSmartWait(60, wakeOnIncoming = true)
+                    return true
                 }
                 val headerName = extractChatHeaderTitle(getActiveRootWindow())
                 val resolvedSender = if (headerName.isNotBlank()) headerName else action.contactName
