@@ -53,13 +53,13 @@ class OverlayService : Service() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 channelId,
-                "Boogie Agent Пульт",
+                "Niobi Пульт",
                 NotificationManager.IMPORTANCE_LOW
             )
             getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
         }
         val notif = NotificationCompat.Builder(this, channelId)
-            .setContentTitle("Boogie Agent активен")
+            .setContentTitle("Niobi активен")
             .setContentText("Плавающий пульт MD3 Expressive поверх окон")
             .setSmallIcon(android.R.drawable.ic_dialog_info)
             .build()
@@ -109,7 +109,7 @@ class OverlayService : Service() {
             setTextColor(pal.onSurface)
             textSize = 13f
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            text = "Boogie Agent: готов"
+            text = "Niobi: готов"
             maxWidth = dp(220)
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }

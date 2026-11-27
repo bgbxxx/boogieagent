@@ -71,7 +71,7 @@ object LocalFastPath {
 
             if (hour in 0..23 && minute in 0..59) {
                 val labelMatch = Regex("""(?:с подписью|название|подпись|метка)\s+(.+)$""", RegexOption.IGNORE_CASE).find(text)
-                val label = labelMatch?.groupValues?.get(1)?.trim() ?: "Boogie Agent"
+                val label = labelMatch?.groupValues?.get(1)?.trim() ?: "Niobi"
                 return FastCommand.SetAlarm(hour, minute, label)
             }
         }

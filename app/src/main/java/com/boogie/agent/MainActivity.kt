@@ -73,7 +73,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val titleTv = TextView(this).apply {
-            text = "Boogie Agent"
+            text = "Niobi"
             textSize = 24f
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             setTextColor(onSurface)
@@ -502,7 +502,7 @@ class MainActivity : AppCompatActivity() {
                         bodyTv.text.toString()
                     }
                     val cm = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                    cm.setPrimaryClip(android.content.ClipData.newPlainText("Boogie Agent Logs", raw))
+                    cm.setPrimaryClip(android.content.ClipData.newPlainText("Niobi Logs", raw))
                     Toast.makeText(this@MainActivity, "Подробные логи скопированы", Toast.LENGTH_SHORT).show()
                 }
             }

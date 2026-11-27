@@ -1315,7 +1315,7 @@ class AgentAccessibilityService : AccessibilityService() {
         val intent = Intent(AlarmClock.ACTION_SET_ALARM).apply {
             putExtra(AlarmClock.EXTRA_HOUR, hour.coerceIn(0, 23))
             putExtra(AlarmClock.EXTRA_MINUTES, minute.coerceIn(0, 59))
-            putExtra(AlarmClock.EXTRA_MESSAGE, label.ifEmpty { "Boogie Agent" })
+            putExtra(AlarmClock.EXTRA_MESSAGE, label.ifEmpty { "Niobi" })
             putExtra(AlarmClock.EXTRA_SKIP_UI, true)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }

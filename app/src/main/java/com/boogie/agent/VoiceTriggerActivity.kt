@@ -55,7 +55,7 @@ class VoiceTriggerActivity : Activity() {
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ru-RU")
-            putExtra(RecognizerIntent.EXTRA_PROMPT, "Boogie Agent: скажи задачу...")
+            putExtra(RecognizerIntent.EXTRA_PROMPT, "Niobi: скажи задачу...")
         }
         try {
             startActivityForResult(intent, REQ_SPEECH)
@@ -74,7 +74,7 @@ class VoiceTriggerActivity : Activity() {
             if (spokenText.isNotEmpty()) {
                 val service = AgentAccessibilityService.instance
                 if (service == null) {
-                    Toast.makeText(this, "Включи Спец. возможности для Boogie Agent!", Toast.LENGTH_LONG).show()
+                    Toast.makeText(this, "Включи Спец. возможности для Niobi!", Toast.LENGTH_LONG).show()
                     startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
                 } else {
                     if (Settings.canDrawOverlays(this)) {
