@@ -681,7 +681,7 @@ class AgentAccessibilityService : AccessibilityService() {
         sampleUiDiffIfNeeded(force = true)
     }
 
-    override fun onServiceConnected() {    override fun onServiceConnected() {
+    override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
         prefs = PrefsManager(this)
