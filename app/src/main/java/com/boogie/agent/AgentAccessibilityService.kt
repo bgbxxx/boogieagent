@@ -49,6 +49,12 @@ class AgentAccessibilityService : AccessibilityService() {
     @Volatile private var isAgentPerformingAction: Boolean = false
     @Volatile private var agentActionFinishedAtMs: Long = 0L
     private val nodeMap = mutableMapOf<String, AccessibilityNodeInfo>()
+    private var diffWatchJob: Job? = null
+    @Volatile private var isDiffWatchActive: Boolean = false
+    private var diffWatchStartMs: Long = 0L
+    private var lastDiffSampleMs: Long = 0L
+    private var lastObservedTexts: List<Pair<String, Int>> = emptyList()
+    private val uiDiffTimeline = mutableListOf<String>()
 
     private fun getMiniWindowBounds(): Rect {
         val dm = resources.displayMetrics
@@ -297,6 +303,133 @@ class AgentAccessibilityService : AccessibilityService() {
         }
     }
 
+    private fun extractScreenTextItems(root: AccessibilityNodeInfo?): List<Pair<String, Int>> {
+        if (root == null) return emptyList()
+        val items = mutableListOf<Pair<String, Int>>()
+        val seen = HashSet<String>()
+        val ignoredChrome = setOf(
+            "отправить", "прикрепить медиа", "прикрепить", "голосовое сообщение",
+            "видеосообщение", "эмодзи", "стикеры", "назад", "поиск", "ещё",
+            "другие параметры", "перейти вниз", "send", "attach media", "attach",
+            "voice message", "video message", "emoji", "back", "search", "more options"
+        )
+        fun walk(n: AccessibilityNodeInfo?, depth: Int) {
+            if (n == null || depth > 26 || !n.isVisibleToUser) return
+            val cls = n.className?.toString() ?: ""
+            if (n.isEditable || cls.contains("EditText")) return
+            val rawText = n.text?.toString()?.trim() ?: ""
+            val rawDesc = n.contentDescription?.toString()?.trim() ?: ""
+            val candidate = when {
+                rawText.isNotEmpty() -> rawText
+                rawDesc.length >= 2 && rawDesc.lowercase() !in ignoredChrome -> rawDesc
+                else -> ""
+            }
+            if (candidate.isNotEmpty() && candidate.lowercase() !in ignoredChrome) {
+                val norm = candidate.replace("\n", " ").replace(Regex("\\s+"), " ").trim().take(180)
+                if (norm.isNotEmpty() && seen.add(norm)) {
+                    val r = Rect()
+                    n.getBoundsInScreen(r)
+                    if (r.width() > 0 && r.height() > 0) {
+                        items.add(Pair(norm, r.bottom))
+                    }
+                }
+            }
+            for (i in 0 until n.childCount) walk(n.getChild(i), depth + 1)
+        }
+        walk(root, 0)
+        return items
+    }
+
+    private fun startUiDiffWatch(reset: Boolean) {
+        if (reset) {
+            uiDiffTimeline.clear()
+            diffWatchStartMs = System.currentTimeMillis()
+        } else if (diffWatchStartMs == 0L) {
+            diffWatchStartMs = System.currentTimeMillis()
+        }
+        lastObservedTexts = extractScreenTextItems(getActiveRootWindow())
+        lastDiffSampleMs = 0L
+        isDiffWatchActive = true
+        diffWatchJob?.cancel()
+        diffWatchJob = serviceScope.launch {
+            while (isActive && isDiffWatchActive) {
+                delay(180L)
+                sampleUiDiffIfNeeded()
+            }
+        }
+        AgentState.addDetailedOnly("[DIFF] Старт наблюдения (reset=$reset, baseline=${lastObservedTexts.size})")
+    }
+
+    private fun stopUiDiffWatch(clearLog: Boolean = false) {
+        isDiffWatchActive = false
+        diffWatchJob?.cancel()
+        diffWatchJob = null
+        if (clearLog) {
+            uiDiffTimeline.clear()
+            diffWatchStartMs = 0L
+            lastObservedTexts = emptyList()
+        }
+    }
+
+    private fun sampleUiDiffIfNeeded(force: Boolean = false) {
+        if (!isDiffWatchActive) return
+        val now = System.currentTimeMillis()
+        if (!force && (now - lastDiffSampleMs) < 120L) return
+        lastDiffSampleMs = now
+
+        val root = getActiveRootWindow() ?: return
+        val pkg = root.packageName?.toString() ?: ""
+        if (pkg.isEmpty() || pkg == packageName || pkg.contains("systemui")) return
+
+        val curItems = extractScreenTextItems(root)
+        if (curItems.isEmpty()) return
+
+        val prevSet = lastObservedTexts.map { it.first }.toHashSet()
+        val curSet = curItems.map { it.first }.toHashSet()
+        val added = curItems.filter { it.first !in prevSet }
+        val removed = lastObservedTexts.filter { it.first !in curSet }
+
+        if (added.isNotEmpty()) {
+            val winRect = Rect().also { root.getBoundsInScreen(it) }
+            val topScrollEdge = winRect.top + (winRect.height() * 0.25f).toInt()
+            val dt = String.format(java.util.Locale.US, "%.1f", (now - diffWatchStartMs) / 1000.0)
+            val usedRemoved = HashSet<Int>()
+
+            for ((newTxt, newBottom) in added) {
+                var matchedIdx = -1
+                var bestDist = 260
+                for (i in removed.indices) {
+                    if (i in usedRemoved) continue
+                    val (_, oldBottom) = removed[i]
+                    if (oldBottom < topScrollEdge && newBottom > winRect.top + (winRect.height() * 0.55f).toInt()) continue
+                    val dist = kotlin.math.abs(oldBottom - newBottom)
+                    if (dist < bestDist) {
+                        bestDist = dist
+                        matchedIdx = i
+                    }
+                }
+                val entry = if (matchedIdx != -1) {
+                    usedRemoved.add(matchedIdx)
+                    val oldTxt = removed[matchedIdx].first
+                    "+${dt}с [ИЗМЕНЕНО]: «${oldTxt.take(70)}» -> «${newTxt.take(140)}»"
+                } else {
+                    "+${dt}с [ПОЯВИЛОСЬ]: «${newTxt.take(140)}»"
+                }
+                if (uiDiffTimeline.lastOrNull() != entry) {
+                    uiDiffTimeline.add(entry)
+                    if (uiDiffTimeline.size > 35) uiDiffTimeline.removeAt(0)
+                    AgentState.addDetailedOnly("[DIFF] $entry")
+                }
+            }
+        }
+        lastObservedTexts = curItems
+    }
+
+    private fun formatUiDiffTimeline(): String {
+        if (uiDiffTimeline.isEmpty()) return ""
+        return uiDiffTimeline.takeLast(25).joinToString("\n")
+    }
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
@@ -332,6 +465,9 @@ class AgentAccessibilityService : AccessibilityService() {
             type == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
         ) {
             uiUpdateSignal?.complete(Unit)
+            if (isDiffWatchActive && type == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
+                sampleUiDiffIfNeeded()
+            }
         }
     }
 
@@ -350,6 +486,7 @@ class AgentAccessibilityService : AccessibilityService() {
     }
 
     override fun onDestroy() {
+        stopUiDiffWatch(clearLog = true)
         instance = null
         nodeMap.clear()
         serviceScope.cancel()
@@ -359,6 +496,7 @@ class AgentAccessibilityService : AccessibilityService() {
     fun startGoal(goal: String, incomingReply: String? = null) {
         currentIncomingReply = incomingReply ?: ""
         hasCompletedWaitReply = !incomingReply.isNullOrBlank()
+        stopUiDiffWatch(clearLog = (incomingReply == null))
         loopJob?.cancel()
         if (incomingReply == null) {
             AgentState.reset()
@@ -493,6 +631,7 @@ class AgentAccessibilityService : AccessibilityService() {
     }
 
     fun stopAgent(reason: String) {
+        stopUiDiffWatch(clearLog = false)
         loopJob?.cancel()
         nodeMap.clear()
         val mb = lastMiniWindowBounds
@@ -548,7 +687,8 @@ class AgentAccessibilityService : AccessibilityService() {
                 incomingReply = replyContext,
                 screenshotBase64 = screenshotB64,
                 screenWidth = dm.widthPixels,
-                screenHeight = dm.heightPixels
+                screenHeight = dm.heightPixels,
+                uiDiffTimeline = formatUiDiffTimeline()
             )
             replyContext = null
 
@@ -672,6 +812,7 @@ class AgentAccessibilityService : AccessibilityService() {
             }
             "click" -> {
                 val wasSend = lastTypedText.isNotEmpty()
+                if (wasSend) startUiDiffWatch(reset = true)
                 performSmartClick(action.nodeId, action.x, action.y)
                 if (bypassedApproval) {
                     AgentState.addLog("Отправил сообщение: «$lastTypedText»")
@@ -708,6 +849,7 @@ class AgentAccessibilityService : AccessibilityService() {
                             val r = Rect()
                             sendNode.getBoundsInScreen(r)
                             if (r.width() > 0 && r.height() > 0) {
+                                startUiDiffWatch(reset = true)
                                 val clickedNative = sendNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
                                 AgentState.addDetailedOnly(
                                     "[AUTOSEND] cls=${sendNode.className} | id=${sendNode.viewIdResourceName} | desc=${sendNode.contentDescription} | rect=${r.left},${r.top}-${r.right},${r.bottom} | native=$clickedNative"
@@ -715,7 +857,7 @@ class AgentAccessibilityService : AccessibilityService() {
                                 if (!clickedNative) {
                                     dispatchGestureTap(r.centerX(), r.centerY())
                                 }
-                                waitForUiUpdate(850L, 220L)
+                                waitForUiUpdate(500L, 140L)
                                 val checkRoot = getActiveRootWindow()
                                 val checkEdits = mutableListOf<AccessibilityNodeInfo>()
                                 findAllEditables(checkRoot, checkEdits)
@@ -746,8 +888,10 @@ class AgentAccessibilityService : AccessibilityService() {
             }
             "wait" -> {
                 val sec = action.seconds.coerceIn(1, 20)
+                if (!isDiffWatchActive) startUiDiffWatch(reset = false)
                 AgentState.addLog("Жду и наблюдаю за экраном ($sec сек.)...")
                 delay(sec * 1000L)
+                sampleUiDiffIfNeeded(force = true)
                 return true
             }
             "wait_reply" -> {
@@ -793,6 +937,7 @@ class AgentAccessibilityService : AccessibilityService() {
                     }
                 }
                 AgentState.addDetailedOnly("[DONE] steps=${AgentState.stepCount} | report=${action.report.take(140).replace("\n", " ")}")
+                stopUiDiffWatch(clearLog = false)
                 AgentState.finishTask(fullReport, aborted = false)
                 returnToAgentApp()
                 return false

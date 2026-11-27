@@ -26,7 +26,8 @@ class GeminiApiClient(private val prefs: PrefsManager) {
         incomingReply: String? = null,
         screenshotBase64: String? = null,
         screenWidth: Int = 1080,
-        screenHeight: Int = 2400
+        screenHeight: Int = 2400,
+        uiDiffTimeline: String = ""
     ): Result<List<AgentAction>> = withContext(Dispatchers.IO) {
         val keys = prefs.getApiKeysList()
         if (keys.isEmpty()) {
@@ -67,7 +68,7 @@ ${prefs.systemProfileSummary}
    - "back" / "home": системные кнопки.
    - "wait": подождать на текущем экране ("seconds": 1..20) и заново прочитать UI. Если просят отследить промежуточные изменения (сначала, в процессе, итог), делай несколько коротких "wait" по 2-4 сек вместо одного длинного.
    - "wait_reply": свернуться и ждать входящий пуш от собеседника ("contactName" и "targetApp").
-   - "done": задача выполнена (итог в "report").
+   - "done": задача выполнена (итог в "report"). Если в промпте есть блок "ХРОНОЛОГИЯ ИЗМЕНЕНИЙ ТЕКСТА НА ЭКРАНЕ (UI-DIFF)", обязательно опирайся на него в отчёте, чтобы точно описать начальный вид, промежуточные правки и итог.
 
 Формат ответа (строго JSON):
 {
@@ -100,6 +101,9 @@ ${prefs.systemProfileSummary}
                 appendLine("ТОЛЬКО ЧТО ПРИШЁЛ ОТВЕТ ОТ СОБЕСЕДНИКА: $incomingReply")
             }
             appendLine("ИСТОРИЯ ПРОШЛЫХ ШАГОВ:\n$historySummary")
+            if (uiDiffTimeline.isNotBlank()) {
+                appendLine("ХРОНОЛОГИЯ ИЗМЕНЕНИЙ ТЕКСТА НА ЭКРАНЕ (UI-DIFF В РЕАЛЬНОМ ВРЕМЕНИ):\n$uiDiffTimeline")
+            }
             if (screenshotBase64 != null) {
                 appendLine("ГИБРИДНЫЙ РЕЖИМ VISION + UI: На экране есть кастомные Canvas-строки без текста (помечены 'list_row'). Посмотри на прикреплённый скриншот (${screenWidth}x${screenHeight}), найди нужный чат/кнопку визуально и нажми по соответствующему 'list_row' (nodeId + точные x, y)!")
             }
