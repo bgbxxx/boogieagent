@@ -331,7 +331,7 @@ class AgentAccessibilityService : AccessibilityService() {
             val wins = windows ?: emptyList()
             for (w in wins) {
                 val wPkg = w.root?.packageName?.toString() ?: ""
-                if (wPkg == packageName) continue
+                if (wPkg == packageName || wPkg == pkg) continue
                 collectRecentsNodes(w.root, all)
             }
             if (all.isEmpty()) {
@@ -355,6 +355,9 @@ class AgentAccessibilityService : AccessibilityService() {
         if (smallBtn == null) {
             val headerLimitY = (dm.heightPixels * 0.52f).toInt()
             val menuBtn = nodes.firstOrNull { n ->
+                val idLow = (n.viewIdResourceName ?: "").lowercase()
+                idLow.contains("vivo.recents:id/label") && isSmallCandidate(n)
+            } ?: nodes.firstOrNull { n ->
                 if (!isSmallCandidate(n)) return@firstOrNull false
                 val r = Rect().also { n.getBoundsInScreen(it) }
                 if (r.top !in 50..headerLimitY) return@firstOrNull false
@@ -362,7 +365,7 @@ class AgentAccessibilityService : AccessibilityService() {
                 if (ignoreIds.any { idLow.contains(it) }) return@firstOrNull false
                 val txtLow = (n.text?.toString() ?: "").lowercase().trim()
                 val descLow = (n.contentDescription?.toString() ?: "").lowercase().trim()
-                if (txtLow.contains("очист") || descLow.contains("очист")) return@firstOrNull false
+                if (txtLow.contains("очист") || descLow.contains("очист") || descLow.contains("навигац")) return@firstOrNull false
                 val combined = "$txtLow $descLow $idLow"
                 menuKeys.any { combined.contains(it) }
             } ?: nodes.firstOrNull { n ->
@@ -447,7 +450,7 @@ class AgentAccessibilityService : AccessibilityService() {
         val seen = HashSet<String>()
         val ignoredChrome = setOf(
             "отправить", "прикрепить медиа", "прикрепить", "голосовое сообщение",
-            "видеосообщение", "записать видеосообщение", "эмодзи", "стикеры",
+            "видеосообщение", "записать видеосообщение", "записать голосовое сообщение", "команды бота", "эмодзи", "стикеры",
             "эмодзи, стикеры и gif", "веб-вкладки", "ии-редактор", "расширенный редактор",
             "ответ для", "отмена ответа", "нажмите для вызова меню", "фотография профиля",
             "назад", "поиск", "ещё", "другие параметры", "дополнительные параметры",
@@ -466,7 +469,7 @@ class AgentAccessibilityService : AccessibilityService() {
                 else -> ""
             }
             val lowCand = candidate.lowercase()
-            if (candidate.isNotEmpty() && lowCand !in ignoredChrome && lowCand != "null") {
+            if (candidate.isNotEmpty() && lowCand !in ignoredChrome && lowCand != "null" && !lowCand.startsWith("отправить от имени") && !lowCand.startsWith("send as")) {
                 val norm = candidate.replace("\n", " ").replace(Regex("\\s+"), " ").trim().take(180)
                 if (norm.isNotEmpty() && seen.add(norm)) {
                     val r = Rect()
@@ -1359,7 +1362,8 @@ class AgentAccessibilityService : AccessibilityService() {
             val desc = (mappedNode.contentDescription?.toString() ?: "").lowercase()
             val txt = (mappedNode.text?.toString() ?: "").lowercase()
             val id = (mappedNode.viewIdResourceName ?: "").lowercase()
-            if (desc.contains("отправ") || desc.contains("send") || txt.contains("отправ") || txt.contains("send") || id.contains("send")) {
+            val isSendAs = desc.contains("от имени") || desc.contains("от лица") || desc.contains("send as") || txt.contains("от имени")
+            if (!isSendAs && (desc.contains("отправ") || desc.contains("send") || txt.contains("отправ") || txt.contains("send") || id.contains("send"))) {
                 return true
             }
         }
@@ -1581,21 +1585,45 @@ class AgentAccessibilityService : AccessibilityService() {
 
     private fun findSendButtonNode(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
         if (node == null) return null
-        val desc = (node.contentDescription?.toString() ?: "").lowercase()
-        val txt = (node.text?.toString() ?: "").lowercase()
-        val id = (node.viewIdResourceName ?: "").lowercase()
-        val isSend = (desc.contains("отправ") || desc.contains("send") || desc.contains("submit") || txt == "отправить" || txt == "send" || txt == "submit" || id.contains("send") || id.contains("submit"))
-        val isEmoji = (desc.contains("эмодзи") || desc.contains("emoji") || desc.contains("стикер") || desc.contains("sticker") || desc.contains("клавиатур"))
-        if (isSend && !isEmoji) {
-            val rect = Rect()
-            node.getBoundsInScreen(rect)
-            if (rect.width() > 0 && rect.height() > 0) return node
+        val rootRect = Rect().also { node.getBoundsInScreen(it) }
+        val minRightX = if (rootRect.width() > 0) rootRect.left + (rootRect.width() * 0.45f).toInt() else 0
+        val candidates = mutableListOf<Triple<Int, Int, AccessibilityNodeInfo>>()
+
+        fun scan(n: AccessibilityNodeInfo?) {
+            if (n == null || !n.isVisibleToUser) return
+            val desc = (n.contentDescription?.toString() ?: "").lowercase().trim()
+            val txt = (n.text?.toString() ?: "").lowercase().trim()
+            val id = (n.viewIdResourceName ?: "").lowercase()
+
+            val isSendAs = desc.contains("от имени") || desc.contains("от лица") || desc.contains("send as") ||
+                txt.contains("от имени") || txt.contains("send as") || id.contains("send_as") || id.contains("sendas")
+            val isExcluded = isSendAs ||
+                desc.contains("эмодзи") || desc.contains("emoji") || desc.contains("стикер") ||
+                desc.contains("sticker") || desc.contains("клавиатур") || desc.contains("прикреп") ||
+                desc.contains("attach") || desc.contains("команд") || desc.contains("голосов") ||
+                desc.contains("видеосообщ")
+
+            val isExact = desc == "отправить" || desc == "send" || txt == "отправить" || txt == "send"
+            val isSend = isExact || desc.contains("отправ") || desc.contains("send") || desc.contains("submit") ||
+                txt == "submit" || id.contains("send") || id.contains("submit")
+
+            if (isSend && !isExcluded) {
+                val rect = Rect()
+                n.getBoundsInScreen(rect)
+                if (rect.width() > 0 && rect.height() > 0 && rect.centerX() >= minRightX) {
+                    val priority = if (isExact) 2 else 1
+                    candidates.add(Triple(priority, rect.right, n))
+                }
+            }
+            for (i in 0 until n.childCount) {
+                scan(n.getChild(i))
+            }
         }
-        for (i in 0 until node.childCount) {
-            val found = findSendButtonNode(node.getChild(i))
-            if (found != null) return found
-        }
-        return null
+
+        scan(node)
+        return candidates
+            .sortedWith(compareByDescending<Triple<Int, Int, AccessibilityNodeInfo>> { it.first }.thenByDescending { it.second })
+            .firstOrNull()?.third
     }
 
     private fun performSwipe(x1: Int, y1: Int, x2: Int, y2: Int) {
