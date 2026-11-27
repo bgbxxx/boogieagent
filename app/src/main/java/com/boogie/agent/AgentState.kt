@@ -3,6 +3,18 @@ package com.boogie.agent
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
+enum class WindowMode(val id: String, val label: String, val shortLabel: String) {
+    NATIVE_RECENTS("native_recents", "Нативный (Recents — свободный фон)", "Натив"),
+    GESTURE("gesture", "Жест снизу (свайп OriginOS)", "Жест"),
+    SPLIT("split", "Разделённый экран (Split)", "Сплит"),
+    FREEFORM("freeform", "Freeform (wm=5, быстрый)", "Freeform"),
+    FULLSCREEN("fullscreen", "Полный экран (выкл)", "Выкл");
+
+    companion object {
+        fun fromId(id: String?): WindowMode = values().firstOrNull { it.id == id } ?: NATIVE_RECENTS
+    }
+}
+
 enum class Status {
     IDLE,
     RUNNING,
@@ -57,7 +69,9 @@ object AgentState {
     var detailedActionLog = mutableListOf<String>()
     var lastExecutedAction: AgentAction? = null
     var stepCount = 0
-    var isMiniWindowMode = true
+    var windowMode: WindowMode = WindowMode.NATIVE_RECENTS
+    val isMiniWindowMode: Boolean
+        get() = windowMode != WindowMode.FULLSCREEN
 
     fun setStatus(newStatus: Status, stepDesc: String = "") {
         _status.value = newStatus

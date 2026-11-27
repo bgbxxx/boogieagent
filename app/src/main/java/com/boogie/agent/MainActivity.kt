@@ -51,6 +51,7 @@ class MainActivity : AppCompatActivity() {
         window.statusBarColor = bgSurface
         window.navigationBarColor = bgSurface
         prefs = PrefsManager(this)
+        AgentState.windowMode = WindowMode.fromId(prefs.windowModeId)
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -583,6 +584,24 @@ class MainActivity : AppCompatActivity() {
             isChecked = prefs.autoSendMessages
             setPadding(0, dp(4), 0, dp(8))
         }
+        val currentWinMode = WindowMode.fromId(prefs.windowModeId)
+        val windowModeGroup = RadioGroup(this).apply {
+            orientation = RadioGroup.VERTICAL
+            setPadding(0, dp(2), 0, dp(8))
+        }
+        val allWinModes = WindowMode.values()
+        allWinModes.forEachIndexed { idx, mode ->
+            val rb = RadioButton(this).apply {
+                id = 9100 + idx
+                text = mode.label
+                textSize = 14f
+                setPadding(dp(4), dp(4), dp(4), dp(4))
+            }
+            windowModeGroup.addView(rb)
+            if (mode == currentWinMode) {
+                windowModeGroup.check(rb.id)
+            }
+        }
         val rescanBtn = createPillButton("Пересканировать систему", secondaryContainer, onSecondaryContainer).apply {
             gravity = Gravity.CENTER
             setOnClickListener {
@@ -608,6 +627,12 @@ class MainActivity : AppCompatActivity() {
             maxLines = 6
         }
         layout.addView(autoSendSwitch)
+        layout.addView(TextView(this).apply {
+            text = "Режим открытия приложений:"
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setPadding(0, dp(6), 0, dp(2))
+        })
+        layout.addView(windowModeGroup)
         layout.addView(rescanBtn)
         layout.addView(TextView(this).apply { text = "Модель Gemini:" })
         layout.addView(modelInput)
@@ -625,6 +650,12 @@ class MainActivity : AppCompatActivity() {
                 prefs.apiKeysRaw = keysInput.text.toString()
                 prefs.userMemory = memInput.text.toString()
                 prefs.autoSendMessages = autoSendSwitch.isChecked
+                val checkedIdx = windowModeGroup.checkedRadioButtonId - 9100
+                val chosenMode = allWinModes.getOrElse(checkedIdx) { WindowMode.NATIVE_RECENTS }
+                prefs.windowModeId = chosenMode.id
+                AgentState.windowMode = chosenMode
+                AgentAccessibilityService.instance?.onWindowModeChanged(chosenMode)
+                OverlayService.instance?.refreshWindowModeButton()
                 Toast.makeText(this, "Сохранено", Toast.LENGTH_SHORT).show()
             }
             .setNegativeButton("Отмена", null)

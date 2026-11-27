@@ -30,6 +30,7 @@ class OverlayService : Service() {
     private lateinit var windowManager: WindowManager
     private var overlayView: LinearLayout? = null
     private var overlayParams: WindowManager.LayoutParams? = null
+    private var modeBtnTv: TextView? = null
     private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
 
     override fun onCreate() {
@@ -41,6 +42,7 @@ class OverlayService : Service() {
             return
         }
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
+        AgentState.windowMode = WindowMode.fromId(PrefsManager(this).windowModeId)
         createOverlay()
     }
 
@@ -124,7 +126,7 @@ class OverlayService : Service() {
         }
 
         val bgModeBtn = TextView(this).apply {
-            text = if (AgentState.isMiniWindowMode) "Мини: ВКЛ" else "Мини: ВЫКЛ"
+            text = "Окно: ${AgentState.windowMode.shortLabel}"
             textSize = 11f
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             setTextColor(pal.onSecondaryContainer)
@@ -140,11 +142,15 @@ class OverlayService : Service() {
                 marginEnd = dp(6)
             }
             setOnClickListener {
-                AgentState.isMiniWindowMode = !AgentState.isMiniWindowMode
-                text = if (AgentState.isMiniWindowMode) "Мини: ВКЛ" else "Мини: ВЫКЛ"
-                AgentAccessibilityService.instance?.onBackgroundModeChanged(AgentState.isMiniWindowMode)
+                val modes = WindowMode.values()
+                val next = modes[(AgentState.windowMode.ordinal + 1) % modes.size]
+                AgentState.windowMode = next
+                PrefsManager(this@OverlayService).windowModeId = next.id
+                text = "Окно: ${next.shortLabel}"
+                AgentAccessibilityService.instance?.onWindowModeChanged(next)
             }
         }
+        modeBtnTv = bgModeBtn
 
         headerRow.addView(statusDot)
         headerRow.addView(statusTv)
@@ -362,6 +368,12 @@ class OverlayService : Service() {
             AgentState.currentStepText.collect { txt ->
                 statusTv.text = txt
             }
+        }
+    }
+
+    fun refreshWindowModeButton() {
+        modeBtnTv?.post {
+            modeBtnTv?.text = "Окно: ${AgentState.windowMode.shortLabel}"
         }
     }
 

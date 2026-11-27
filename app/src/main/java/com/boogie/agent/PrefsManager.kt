@@ -34,6 +34,10 @@ class PrefsManager(context: Context) {
         get() = prefs.getBoolean("auto_send_messages", false)
         set(value) = prefs.edit().putBoolean("auto_send_messages", value).apply()
 
+    var windowModeId: String
+        get() = prefs.getString("window_mode", WindowMode.NATIVE_RECENTS.id) ?: WindowMode.NATIVE_RECENTS.id
+        set(value) = prefs.edit().putString("window_mode", value).apply()
+
     var modelName: String
         get() = prefs.getString("model_name", "gemini-3.8-flash") ?: "gemini-3.8-flash"
         set(value) = prefs.edit().putString("model_name", value).apply()

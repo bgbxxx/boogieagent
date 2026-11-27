@@ -65,18 +65,17 @@ class AgentAccessibilityService : AccessibilityService() {
         return Rect(left, top, left + w, top + h)
     }
 
-    fun onBackgroundModeChanged(enabled: Boolean) {
-        if (enabled) {
-            lastMiniWindowBounds = getMiniWindowBounds()
-            AgentState.addLog("Режим мини-окна (Freeform) включён")
-        } else {
+    fun onWindowModeChanged(mode: WindowMode) {
+        if (mode == WindowMode.FULLSCREEN) {
             lastMiniWindowBounds = Rect()
-            AgentState.addLog("Переключено на полноэкранный режим")
+        } else if (mode == WindowMode.FREEFORM) {
+            lastMiniWindowBounds = getMiniWindowBounds()
         }
+        AgentState.addLog("Режим окна: ${mode.label}")
     }
 
     private fun buildLaunchOptionsBundle(): Bundle? {
-        if (!AgentState.isMiniWindowMode || Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return null
+        if (AgentState.windowMode != WindowMode.FREEFORM || Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return null
         return try {
             val bounds = getMiniWindowBounds()
             lastMiniWindowBounds = bounds
@@ -182,17 +181,117 @@ class AgentAccessibilityService : AccessibilityService() {
         return false
     }
 
+    private fun getRealScreenSize(): Pair<Int, Int> {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val wm = getSystemService(Context.WINDOW_SERVICE) as android.view.WindowManager
+                val b = wm.maximumWindowMetrics.bounds
+                Pair(b.width(), b.height())
+            } else {
+                val dm = resources.displayMetrics
+                Pair(dm.widthPixels, dm.heightPixels)
+            }
+        } catch (_: Exception) {
+            val dm = resources.displayMetrics
+            Pair(dm.widthPixels, dm.heightPixels)
+        }
+    }
+
+    private suspend fun dispatchGestureSuspend(gesture: GestureDescription): Boolean {
+        return withTimeoutOrNull(2500L) {
+            suspendCancellableCoroutine { cont ->
+                val dispatched = dispatchGesture(gesture, object : GestureResultCallback() {
+                    override fun onCompleted(gestureDescription: GestureDescription?) {
+                        if (cont.isActive) cont.resume(true)
+                    }
+                    override fun onCancelled(gestureDescription: GestureDescription?) {
+                        if (cont.isActive) cont.resume(false)
+                    }
+                }, null)
+                if (!dispatched && cont.isActive) {
+                    cont.resume(false)
+                }
+            }
+        } ?: false
+    }
+
+    private suspend fun performGestureSwipeWithHold(
+        x1: Int, y1: Int, x2: Int, y2: Int, moveMs: Long, holdMs: Long
+    ): Boolean {
+        OverlayService.instance?.setPassThrough(true)
+        return try {
+            val movePath = Path().apply {
+                moveTo(x1.toFloat(), y1.toFloat())
+                lineTo(x2.toFloat(), y2.toFloat())
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && holdMs > 0L) {
+                val stroke1 = GestureDescription.StrokeDescription(movePath, 0L, moveMs, true)
+                val ok1 = dispatchGestureSuspend(GestureDescription.Builder().addStroke(stroke1).build())
+                if (!ok1) return false
+                val holdPath = Path().apply {
+                    moveTo(x2.toFloat(), y2.toFloat())
+                    lineTo((x2 + 1).toFloat(), y2.toFloat())
+                }
+                val stroke2 = stroke1.continueStroke(holdPath, 0L, holdMs, false)
+                dispatchGestureSuspend(GestureDescription.Builder().addStroke(stroke2).build())
+            } else {
+                val stroke = GestureDescription.StrokeDescription(movePath, 0L, moveMs)
+                dispatchGestureSuspend(GestureDescription.Builder().addStroke(stroke).build())
+            }
+        } catch (e: Exception) {
+            AgentState.addDetailedOnly("[MINI] Gesture err: ${e.javaClass.simpleName}: ${e.message}")
+            false
+        } finally {
+            OverlayService.instance?.setPassThrough(false)
+        }
+    }
+
     private suspend fun ensureMiniWindowIfNeeded() {
-        if (!AgentState.isMiniWindowMode) return
+        val mode = AgentState.windowMode
+        if (mode == WindowMode.FULLSCREEN) return
         val root = getActiveRootWindow() ?: return
         val pkg = root.packageName?.toString() ?: ""
         if (pkg.isEmpty() || pkg == packageName || pkg.contains("launcher") || pkg.contains("systemui")) return
 
         val rect = Rect()
         root.getBoundsInScreen(rect)
+        if (mode == WindowMode.FREEFORM) {
+            if (isWindowFloating(rect)) lastMiniWindowBounds = rect
+            AgentState.addDetailedOnly("[MINI] Режим Freeform: $pkg (${rect.left},${rect.top}-${rect.right},${rect.bottom})")
+            return
+        }
         if (isWindowFloating(rect)) {
             lastMiniWindowBounds = rect
-            AgentState.addDetailedOnly("[MINI] Уже в плавающем окне: $pkg (${rect.left},${rect.top}-${rect.right},${rect.bottom})")
+            AgentState.addDetailedOnly("[MINI] Уже в окне (${mode.shortLabel}): $pkg (${rect.left},${rect.top}-${rect.right},${rect.bottom})")
+            return
+        }
+
+        if (mode == WindowMode.SPLIT) {
+            AgentState.addDetailedOnly("[MINI] Перевожу в разделённый экран ($pkg)...")
+            val ok = performGlobalAction(GLOBAL_ACTION_TOGGLE_SPLIT_SCREEN)
+            delay(850L)
+            val afterRoot = getActiveRootWindow()
+            val afterRect = Rect().also { afterRoot?.getBoundsInScreen(it) }
+            val isNowFloat = isWindowFloating(afterRect)
+            if (isNowFloat) lastMiniWindowBounds = afterRect
+            AgentState.addDetailedOnly("[MINI] Итог Split: ok=$ok pkg=${afterRoot?.packageName} rect=${afterRect.left},${afterRect.top}-${afterRect.right},${afterRect.bottom} floating=$isNowFloat")
+            return
+        }
+
+        if (mode == WindowMode.GESTURE) {
+            val (realW, realH) = getRealScreenSize()
+            val sx = (realW * 0.50f).toInt()
+            val sy = (realH - 14).coerceAtLeast(100)
+            val ex = (realW * 0.78f).toInt()
+            val ey = (realH * 0.24f).toInt()
+            AgentState.addDetailedOnly("[MINI] Жест OriginOS ($pkg): ($sx,$sy)->($ex,$ey) screen=${realW}x${realH}")
+            val ok = performGestureSwipeWithHold(sx, sy, ex, ey, 650L, 420L)
+            delay(900L)
+            val afterRoot = getActiveRootWindow()
+            val afterRect = Rect().also { afterRoot?.getBoundsInScreen(it) }
+            val isNowFloat = isWindowFloating(afterRect)
+            if (isNowFloat) lastMiniWindowBounds = afterRect
+            AgentState.addDetailedOnly("[MINI] Итог жеста: ok=$ok pkg=${afterRoot?.packageName} rect=${afterRect.left},${afterRect.top}-${afterRect.right},${afterRect.bottom} floating=$isNowFloat")
             return
         }
 
@@ -284,7 +383,7 @@ class AgentAccessibilityService : AccessibilityService() {
             "[SYS] v=$ver | ${Build.MANUFACTURER} ${Build.MODEL} | Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT}) | ${dm.widthPixels}x${dm.heightPixels}@${dm.densityDpi}dpi"
         )
         AgentState.addDetailedOnly(
-            "[CFG] miniWindow=${AgentState.isMiniWindowMode} | autoSend=${prefs.autoSendMessages} | model=${prefs.modelName} | keys=${prefs.getApiKeysList().size} | memLines=${prefs.userMemory.lines().count { it.isNotBlank() }}"
+            "[CFG] windowMode=${AgentState.windowMode.id} | autoSend=${prefs.autoSendMessages} | model=${prefs.modelName} | keys=${prefs.getApiKeysList().size} | memLines=${prefs.userMemory.lines().count { it.isNotBlank() }}"
         )
     }
 
@@ -434,6 +533,7 @@ class AgentAccessibilityService : AccessibilityService() {
         super.onServiceConnected()
         instance = this
         prefs = PrefsManager(this)
+        AgentState.windowMode = WindowMode.fromId(prefs.windowModeId)
         gemini = GeminiApiClient(prefs)
     }
 
