@@ -485,6 +485,13 @@ class AgentAccessibilityService : AccessibilityService() {
         return items
     }
 
+    private fun isCurrentWindowMessenger(): Boolean {
+        val pkgNow = (getActiveRootWindow()?.packageName?.toString() ?: "").lowercase()
+        return pkgNow.contains("telegram") || pkgNow.contains("exteragram") ||
+            pkgNow.contains("vkontakte") || pkgNow.contains("whatsapp") ||
+            pkgNow.contains("discord") || pkgNow.contains("viber") || pkgNow.contains("messenger")
+    }
+
     private fun isIncomingChatMessage(text: String): Boolean {
         val low = text.lowercase()
         if (low.contains("отправлено в") || low.contains("sent at") || low.endsWith("отправка")) return false
@@ -673,12 +680,31 @@ class AgentAccessibilityService : AccessibilityService() {
         }
 
         if (wokeByMessage) {
-            AgentState.addDetailedOnly("[WAIT] Обнаружено новое входящее сообщение, дожидаюсь окончания набора...")
-            delay(1500L)
-            var extraChecks = 0
-            while (currentCoroutineContext().isActive && extraChecks < 3 && isPeerTypingOnScreen()) {
-                delay(1200L)
-                extraChecks++
+            AgentState.addDetailedOnly("[WAIT] Новое входящее сообщение, жду дописывания...")
+            var lastSeenMsgMs = lastIncomingMessageMs
+            val settleDeadline = System.currentTimeMillis() + 14000L
+            var quietSinceMs = System.currentTimeMillis()
+            while (currentCoroutineContext().isActive && System.currentTimeMillis() < settleDeadline) {
+                if (AgentState.status.value == Status.PAUSED) {
+                    delay(250L)
+                    quietSinceMs = System.currentTimeMillis()
+                    continue
+                }
+                delay(450L)
+                val nowMs = System.currentTimeMillis()
+                if (lastIncomingMessageMs > lastSeenMsgMs) {
+                    lastSeenMsgMs = lastIncomingMessageMs
+                    quietSinceMs = nowMs
+                    AgentState.addDetailedOnly("[WAIT] Пришла ещё реплика, продлеваю паузу...")
+                    continue
+                }
+                if (isPeerTypingOnScreen()) {
+                    quietSinceMs = nowMs
+                    continue
+                }
+                if (nowMs - quietSinceMs >= 1800L) {
+                    break
+                }
             }
         }
         sampleUiDiffIfNeeded(force = true)
@@ -949,7 +975,8 @@ class AgentAccessibilityService : AccessibilityService() {
                 screenshotBase64 = screenshotB64,
                 screenWidth = dm.widthPixels,
                 screenHeight = dm.heightPixels,
-                uiDiffTimeline = formatUiDiffTimeline()
+                uiDiffTimeline = formatUiDiffTimeline(),
+                isMessenger = isCurrentWindowMessenger()
             )
             replyContext = null
 
@@ -1148,6 +1175,13 @@ class AgentAccessibilityService : AccessibilityService() {
             }
             "home" -> {
                 performGlobalAction(GLOBAL_ACTION_HOME)
+                return true
+            }
+            "recents" -> {
+                AgentState.addLog("Открываю меню недавних приложений...")
+                val ok = performGlobalAction(GLOBAL_ACTION_RECENTS)
+                AgentState.addDetailedOnly("[RECENTS] performGlobalAction ok=$ok")
+                waitForUiUpdate(900L, 250L)
                 return true
             }
             "wait" -> {
