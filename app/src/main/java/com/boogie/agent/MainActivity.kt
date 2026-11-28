@@ -1,7 +1,9 @@
 package com.boogie.agent
 
 import android.content.Intent
+import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
@@ -23,6 +25,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var scrollView: ScrollView
     private var activeLiveHeaderTv: TextView? = null
     private var activeLiveBodyTv: TextView? = null
+    private lateinit var subtitleTv: TextView
 
     private var bgSurface = 0
     private var surfaceContainer = 0
@@ -73,6 +76,16 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
 
+        val brandIcon = ImageView(this).apply {
+            setImageResource(R.drawable.ic_launcher_monochrome)
+            setColorFilter(primaryColor)
+            scaleX = 1.25f
+            scaleY = 1.25f
+            layoutParams = LinearLayout.LayoutParams(dp(34), dp(34)).apply {
+                marginEnd = dp(10)
+            }
+        }
+
         val titleTv = TextView(this).apply {
             text = "Niobi"
             textSize = 24f
@@ -81,9 +94,9 @@ class MainActivity : AppCompatActivity() {
             letterSpacing = -0.02f
         }
 
-        val subtitleTv = TextView(this).apply {
-            text = "Автономный UI-агент • Material You"
-            textSize = 12f
+        subtitleTv = TextView(this).apply {
+            text = "Автономный агент • ${prefs.modelName}"
+            textSize = 11.5f
             setTextColor(primaryColor)
         }
 
@@ -98,10 +111,11 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(dp(8), 1)
         }
 
-        val keysBtn = createPillButton("API и Память", primaryColor, onPrimaryColor).apply {
-            setOnClickListener { showSettingsDialog() }
+        val keysBtn = createPillButton("Настройки", primaryColor, onPrimaryColor).apply {
+            setOnClickListener { startActivity(Intent(this@MainActivity, SettingsActivity::class.java)) }
         }
 
+        topBar.addView(brandIcon)
         topBar.addView(titleCol)
         topBar.addView(permsBtn)
         topBar.addView(spacer)
@@ -355,6 +369,13 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (::subtitleTv.isInitialized) {
+            subtitleTv.text = "Автономный агент • ${prefs.modelName}"
+        }
+    }
+
     private fun createPillButton(label: String, bgColor: Int, fgColor: Int): TextView {
         return TextView(this).apply {
             text = label
@@ -395,7 +416,7 @@ class MainActivity : AppCompatActivity() {
             applySpringTouch(this)
             setOnClickListener {
                 val cm = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                cm.setPrimaryClip(android.content.ClipData.newPlainText("Boogie Prompt", promptText))
+                cm.setPrimaryClip(android.content.ClipData.newPlainText("Niobi Prompt", promptText))
                 Toast.makeText(this@MainActivity, "Запрос скопирован", Toast.LENGTH_SHORT).show()
             }
         }
@@ -544,129 +565,157 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun showPermissionsDialog() {
-        val items = arrayOf(
-            "1. Спец. возможности (Accessibility)",
-            "2. Поверх других окон (Overlay)",
-            "3. Доступ к уведомлениям (ВК/ТГ ответы)",
-            "4. Настройки приложения (Автозапуск и батарея OriginOS)"
-        )
-        AlertDialog.Builder(this)
-            .setTitle("Права на iQOO Z10 (OriginOS 6)")
-            .setItems(items) { _, which ->
-                when (which) {
-                    0 -> startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                    1 -> startActivity(
-                        Intent(
-                            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                            Uri.parse("package:$packageName")
-                        )
-                    )
-                    2 -> startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
-                    3 -> startActivity(
-                        Intent(
-                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                            Uri.parse("package:$packageName")
-                        )
-                    )
-                }
-            }
-            .show()
+    private fun isNotificationListenerEnabled(): Boolean {
+        return try {
+            val flat = Settings.Secure.getString(contentResolver, "enabled_notification_listeners") ?: ""
+            flat.contains(packageName)
+        } catch (_: Exception) {
+            false
+        }
     }
 
-    private fun showSettingsDialog() {
-        val scroll = ScrollView(this)
-        val layout = LinearLayout(this).apply {
+    private fun showPermissionsDialog() {
+        val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(12), dp(20), dp(8))
-        }
-        val autoSendSwitch = com.google.android.material.switchmaterial.SwitchMaterial(this).apply {
-            text = "Отправлять сообщения без подтверждения"
-            isChecked = prefs.autoSendMessages
-            setPadding(0, dp(4), 0, dp(8))
-        }
-        val hideWaitsSwitch = com.google.android.material.switchmaterial.SwitchMaterial(this).apply {
-            text = "Скрывать ожидания в отчёте"
-            isChecked = prefs.hideWaitsInReport
-            setPadding(0, dp(4), 0, dp(8))
-        }
-        val currentWinMode = WindowMode.fromId(prefs.windowModeId)
-        val windowModeGroup = RadioGroup(this).apply {
-            orientation = RadioGroup.VERTICAL
-            setPadding(0, dp(2), 0, dp(8))
-        }
-        val allWinModes = WindowMode.values()
-        allWinModes.forEachIndexed { idx, mode ->
-            val rb = RadioButton(this).apply {
-                id = 9100 + idx
-                text = mode.label
-                textSize = 14f
-                setPadding(dp(4), dp(4), dp(4), dp(4))
-            }
-            windowModeGroup.addView(rb)
-            if (mode == currentWinMode) {
-                windowModeGroup.check(rb.id)
+            setPadding(dp(20), dp(20), dp(20), dp(16))
+            background = GradientDrawable().apply {
+                setColor(bgSurface)
+                cornerRadius = dp(28).toFloat()
+                setStroke(dp(1), outlineVariant)
             }
         }
-        val rescanBtn = createPillButton("Пересканировать систему", secondaryContainer, onSecondaryContainer).apply {
-            gravity = Gravity.CENTER
-            setOnClickListener {
-                val info = SystemScanner.scanAndSave(this@MainActivity, prefs)
-                Toast.makeText(this@MainActivity, "Система обновлена!", Toast.LENGTH_SHORT).show()
-                appendAgentCard("Обновление индекса системы", info)
-            }
-        }
-        val modelInput = EditText(this).apply {
-            hint = "gemini-3.8-flash"
-            setText(prefs.modelName)
-        }
-        val keysInput = EditText(this).apply {
-            hint = "Бесплатные API-ключи Gemini (по одному на строку)"
-            setText(prefs.apiKeysRaw)
-            minLines = 3
-            maxLines = 5
-        }
-        val memInput = EditText(this).apply {
-            hint = "Твой контекст и стиль общения"
-            setText(prefs.userMemory)
-            minLines = 3
-            maxLines = 6
-        }
-        layout.addView(autoSendSwitch)
-        layout.addView(hideWaitsSwitch)
-        layout.addView(TextView(this).apply {
-            text = "Режим открытия приложений:"
-            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            setPadding(0, dp(6), 0, dp(2))
-        })
-        layout.addView(windowModeGroup)
-        layout.addView(rescanBtn)
-        layout.addView(TextView(this).apply { text = "Модель Gemini:" })
-        layout.addView(modelInput)
-        layout.addView(TextView(this).apply { text = "API-ключи (ротация при 429):"; setPadding(0, dp(8), 0, 0) })
-        layout.addView(keysInput)
-        layout.addView(TextView(this).apply { text = "Память агента о тебе:"; setPadding(0, dp(8), 0, 0) })
-        layout.addView(memInput)
-        scroll.addView(layout)
 
-        AlertDialog.Builder(this)
-            .setTitle("Настройки Gemini и Памяти")
-            .setView(scroll)
-            .setPositiveButton("Сохранить") { _, _ ->
-                prefs.modelName = modelInput.text.toString().trim().ifEmpty { "gemini-3.8-flash" }
-                prefs.apiKeysRaw = keysInput.text.toString()
-                prefs.userMemory = memInput.text.toString()
-                prefs.autoSendMessages = autoSendSwitch.isChecked
-                prefs.hideWaitsInReport = hideWaitsSwitch.isChecked
-                val checkedIdx = windowModeGroup.checkedRadioButtonId - 9100
-                val chosenMode = allWinModes.getOrElse(checkedIdx) { WindowMode.NATIVE_RECENTS }
-                prefs.windowModeId = chosenMode.id
-                AgentState.windowMode = chosenMode
-                AgentAccessibilityService.instance?.onWindowModeChanged(chosenMode)
-                OverlayService.instance?.refreshWindowModeButton()
-                Toast.makeText(this, "Сохранено", Toast.LENGTH_SHORT).show()
+        container.addView(TextView(this).apply {
+            text = "Права Niobi"
+            textSize = 20f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setTextColor(onSurface)
+        })
+
+        container.addView(TextView(this).apply {
+            text = "Нажми на пункт, чтобы открыть нужный раздел системы"
+            textSize = 12.5f
+            setTextColor(onSurfaceVariant)
+            setPadding(0, dp(4), 0, dp(14))
+        })
+
+        var dialog: AlertDialog? = null
+
+        fun addPermRow(title: String, desc: String, granted: Boolean?, action: () -> Unit) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(14), dp(12), dp(14), dp(12))
+                background = GradientDrawable().apply {
+                    setColor(surfaceContainer)
+                    cornerRadius = dp(20).toFloat()
+                    setStroke(dp(1), outlineVariant)
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    bottomMargin = dp(8)
+                }
+                applySpringTouch(this)
+                setOnClickListener {
+                    dialog?.dismiss()
+                    action()
+                }
             }
-            .setNegativeButton("Отмена", null)
-            .show()
+            val textCol = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginEnd = dp(10)
+                }
+            }
+            textCol.addView(TextView(this).apply {
+                text = title
+                textSize = 14f
+                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                setTextColor(onSurface)
+            })
+            textCol.addView(TextView(this).apply {
+                text = desc
+                textSize = 12f
+                setTextColor(onSurfaceVariant)
+            })
+            val badgeText = when (granted) {
+                true -> "Вкл"
+                false -> "Нужно"
+                null -> "Открыть"
+            }
+            val badgeBg = when (granted) {
+                true -> Color.parseColor("#B5F1CC")
+                false -> Color.parseColor("#F2B8B5")
+                null -> secondaryContainer
+            }
+            val badgeFg = when (granted) {
+                true -> Color.parseColor("#0F3822")
+                false -> Color.parseColor("#601410")
+                null -> onSecondaryContainer
+            }
+            val badge = TextView(this).apply {
+                text = badgeText
+                textSize = 11.5f
+                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                setTextColor(badgeFg)
+                setPadding(dp(10), dp(5), dp(10), dp(5))
+                background = GradientDrawable().apply {
+                    setColor(badgeBg)
+                    cornerRadius = dp(14).toFloat()
+                }
+            }
+            row.addView(textCol)
+            row.addView(badge)
+            container.addView(row)
+        }
+
+        addPermRow(
+            "Спец. возможности",
+            "Чтение экрана и нажатия в приложениях",
+            AgentAccessibilityService.instance != null
+        ) {
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        }
+        addPermRow(
+            "Поверх других окон",
+            "Плавающий пульт управления Niobi",
+            Settings.canDrawOverlays(this)
+        ) {
+            startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+        }
+        addPermRow(
+            "Доступ к уведомлениям",
+            "Отслеживание входящих ответов в фоне",
+            isNotificationListenerEnabled()
+        ) {
+            startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+        }
+        addPermRow(
+            "Автозапуск и батарея",
+            "Ограничения фона в OriginOS",
+            null
+        ) {
+            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+        }
+
+        val closeBtn = createPillButton("Готово", primaryColor, onPrimaryColor).apply {
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(8)
+            }
+            setOnClickListener { dialog?.dismiss() }
+        }
+        container.addView(closeBtn)
+
+        dialog = AlertDialog.Builder(this)
+            .setView(container)
+            .create()
+        dialog.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+        dialog.show()
     }
 }

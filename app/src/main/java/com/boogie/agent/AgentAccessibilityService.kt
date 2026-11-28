@@ -1233,9 +1233,22 @@ class AgentAccessibilityService : AccessibilityService() {
             }
             "done" -> {
                 val goalL = AgentState.currentGoal.lowercase()
+                val continuousMode = goalL.contains("пока не остановлю") ||
+                    goalL.contains("пока я тебя не остановлю") ||
+                    goalL.contains("пока не стопну") ||
+                    goalL.contains("до остановки") ||
+                    goalL.contains("не останавливайся")
+                if (continuousMode) {
+                    AgentState.addDetailedOnly("[GUARD] Заблокировал done — задача активна до ручной остановки пользователем")
+                    AgentState.stepCount = (AgentState.stepCount - 1).coerceAtLeast(0)
+                    performSmartWait(60, wakeOnIncoming = true)
+                    return true
+                }
+                val stayInChat = goalL.contains("не выходи") || goalL.contains("останься") ||
+                    goalL.contains("оставайся") || goalL.contains("не сворачивай")
                 val needsReply = goalL.contains("жди от") || goalL.contains("жди ответ") ||
                     goalL.contains("дождись") || goalL.contains("как ответит") || goalL.contains("когда ответит")
-                if (needsReply && !hasCompletedWaitReply) {
+                if (needsReply && !stayInChat && !hasCompletedWaitReply) {
                     AgentState.addLog("СИСТЕМА: Нельзя завершать задачу — ты ещё не отправил первое сообщение и не перешёл в режим wait_reply!")
                     return true
                 }

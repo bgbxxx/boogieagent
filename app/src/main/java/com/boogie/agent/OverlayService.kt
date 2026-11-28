@@ -11,10 +11,13 @@ import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.IBinder
 import android.provider.Settings
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
+import android.view.animation.OvershootInterpolator
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.app.NotificationCompat
@@ -48,6 +51,22 @@ class OverlayService : Service() {
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
+    private fun applySpringTouch(view: View) {
+        view.setOnTouchListener { v, event ->
+            when (event.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    v.animate().scaleX(0.93f).scaleY(0.93f).setDuration(80).start()
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    v.animate().scaleX(1f).scaleY(1f)
+                        .setInterpolator(OvershootInterpolator(2.0f))
+                        .setDuration(200).start()
+                }
+            }
+            false
+        }
+    }
+
     private fun startForegroundNotification() {
         val channelId = "boogie_agent_overlay"
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -60,8 +79,8 @@ class OverlayService : Service() {
         }
         val notif = NotificationCompat.Builder(this, channelId)
             .setContentTitle("Niobi активен")
-            .setContentText("Плавающий пульт MD3 Expressive поверх окон")
-            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setContentText("Плавающий пульт поверх окон")
+            .setSmallIcon(R.drawable.ic_launcher_monochrome)
             .build()
         startForeground(101, notif)
     }
@@ -76,18 +95,21 @@ class OverlayService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = dp(16)
+            x = dp(14)
             y = dp(72)
+        }
+
+        val rootBg = GradientDrawable().apply {
+            setColor((pal.surfaceContainer and 0x00FFFFFF) or (0xF5 shl 24))
+            cornerRadius = dp(28).toFloat()
+            setStroke(dp(1), pal.outlineVariant)
         }
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(12), dp(14), dp(12))
-            background = GradientDrawable().apply {
-                setColor((pal.surfaceContainer and 0x00FFFFFF) or (0xF2 shl 24))
-                cornerRadius = dp(26).toFloat()
-                setStroke(dp(1), pal.primary)
-            }
+            setPadding(dp(14), dp(10), dp(12), dp(10))
+            background = rootBg
+            elevation = dp(10).toFloat()
         }
 
         val headerRow = LinearLayout(this).apply {
@@ -95,9 +117,19 @@ class OverlayService : Service() {
             gravity = Gravity.CENTER_VERTICAL
         }
 
+        val brandIcon = ImageView(this).apply {
+            setImageResource(R.drawable.ic_launcher_monochrome)
+            setColorFilter(pal.primary)
+            scaleX = 1.25f
+            scaleY = 1.25f
+            layoutParams = LinearLayout.LayoutParams(dp(24), dp(24)).apply {
+                marginEnd = dp(6)
+            }
+        }
+
         val statusDot = View(this).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(9), dp(9)).apply {
-                marginEnd = dp(10)
+            layoutParams = LinearLayout.LayoutParams(dp(7), dp(7)).apply {
+                marginEnd = dp(8)
             }
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
@@ -110,18 +142,11 @@ class OverlayService : Service() {
             textSize = 13f
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             text = "Niobi: готов"
-            maxWidth = dp(220)
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        }
-
-        val closeBtn = TextView(this).apply {
-            text = "✕"
-            textSize = 14f
-            setTextColor(pal.onSurfaceVariant)
-            gravity = Gravity.CENTER
-            setPadding(dp(10), dp(4), dp(6), dp(4))
-            setOnClickListener {
-                stopSelf()
+            maxWidth = dp(190)
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(8)
             }
         }
 
@@ -130,7 +155,7 @@ class OverlayService : Service() {
             textSize = 11f
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             setTextColor(pal.onSecondaryContainer)
-            setPadding(dp(10), dp(4), dp(10), dp(4))
+            setPadding(dp(10), dp(5), dp(10), dp(5))
             background = GradientDrawable().apply {
                 setColor(pal.secondaryContainer)
                 cornerRadius = dp(14).toFloat()
@@ -141,6 +166,7 @@ class OverlayService : Service() {
             ).apply {
                 marginEnd = dp(6)
             }
+            applySpringTouch(this)
             setOnClickListener {
                 val modes = WindowMode.values()
                 val next = modes[(AgentState.windowMode.ordinal + 1) % modes.size]
@@ -152,6 +178,24 @@ class OverlayService : Service() {
         }
         modeBtnTv = bgModeBtn
 
+        val closeBtn = TextView(this).apply {
+            text = "✕"
+            textSize = 12f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setTextColor(pal.onSurfaceVariant)
+            gravity = Gravity.CENTER
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(pal.surfaceContainerHigh)
+            }
+            layoutParams = LinearLayout.LayoutParams(dp(28), dp(28))
+            applySpringTouch(this)
+            setOnClickListener {
+                stopSelf()
+            }
+        }
+
+        headerRow.addView(brandIcon)
         headerRow.addView(statusDot)
         headerRow.addView(statusTv)
         headerRow.addView(bgModeBtn)
@@ -162,10 +206,10 @@ class OverlayService : Service() {
             textSize = 13f
             setPadding(dp(12), dp(10), dp(12), dp(10))
             visibility = View.GONE
-            maxWidth = dp(250)
+            maxWidth = dp(260)
             background = GradientDrawable().apply {
                 setColor(pal.surfaceContainerHigh)
-                cornerRadius = dp(16).toFloat()
+                cornerRadius = dp(18).toFloat()
             }
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -182,86 +226,43 @@ class OverlayService : Service() {
             visibility = View.GONE
         }
 
-        val approveBtn = TextView(this).apply {
-            text = "Отправить"
-            textSize = 12.5f
-            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            setTextColor(pal.onPrimary)
-            setPadding(dp(16), dp(8), dp(16), dp(8))
-            visibility = View.GONE
-            background = GradientDrawable().apply {
-                setColor(pal.primary)
-                cornerRadius = dp(20).toFloat()
-            }
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                marginEnd = dp(8)
-            }
-            setOnClickListener {
-                AgentAccessibilityService.instance?.approvePendingAction()
-            }
-        }
-
-        val stopBtn = TextView(this).apply {
-            text = "Стоп"
-            textSize = 12.5f
-            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            setTextColor(Color.parseColor("#601410"))
-            setPadding(dp(16), dp(8), dp(16), dp(8))
-            visibility = View.GONE
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#F2B8B5"))
-                cornerRadius = dp(20).toFloat()
-            }
-            setOnClickListener {
-                AgentAccessibilityService.instance?.stopAgent("Нажата кнопка СТОП на пульте")
+        fun makeActionPill(label: String, bg: Int, fg: Int, endMargin: Int = 8, onClick: () -> Unit): TextView {
+            return TextView(this).apply {
+                text = label
+                textSize = 12.5f
+                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                setTextColor(fg)
+                setPadding(dp(15), dp(8), dp(15), dp(8))
+                visibility = View.GONE
+                background = GradientDrawable().apply {
+                    setColor(bg)
+                    cornerRadius = dp(20).toFloat()
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    marginEnd = dp(endMargin)
+                }
+                applySpringTouch(this)
+                setOnClickListener { onClick() }
             }
         }
 
-        val pauseBtn = TextView(this).apply {
-            text = "Пауза"
-            textSize = 12.5f
-            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            setTextColor(pal.onSecondaryContainer)
-            setPadding(dp(14), dp(8), dp(14), dp(8))
-            visibility = View.GONE
-            background = GradientDrawable().apply {
-                setColor(pal.secondaryContainer)
-                cornerRadius = dp(20).toFloat()
-            }
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                marginEnd = dp(8)
-            }
-            setOnClickListener {
-                AgentAccessibilityService.instance?.togglePause()
-            }
+        val approveBtn = makeActionPill("Отправить", pal.primary, pal.onPrimary) {
+            AgentAccessibilityService.instance?.approvePendingAction()
         }
 
-        val undoBtn = TextView(this).apply {
-            text = "Назад"
-            textSize = 12.5f
-            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            setTextColor(pal.onSecondaryContainer)
-            setPadding(dp(14), dp(8), dp(14), dp(8))
-            visibility = View.GONE
-            background = GradientDrawable().apply {
-                setColor(pal.surfaceContainerHigh)
-                cornerRadius = dp(20).toFloat()
-            }
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                marginEnd = dp(8)
-            }
-            setOnClickListener {
-                AgentAccessibilityService.instance?.undoLastAction()
-            }
+        val pauseBtn = makeActionPill("Пауза", pal.secondaryContainer, pal.onSecondaryContainer) {
+            AgentAccessibilityService.instance?.togglePause()
+        }
+
+        val undoBtn = makeActionPill("Назад", pal.surfaceContainerHigh, pal.onSurface) {
+            AgentAccessibilityService.instance?.undoLastAction()
+        }
+
+        val stopBtn = makeActionPill("Стоп", Color.parseColor("#F2B8B5"), Color.parseColor("#601410"), endMargin = 0) {
+            AgentAccessibilityService.instance?.stopAgent("Нажата кнопка СТОП на пульте")
         }
 
         btnRow.addView(approveBtn)
@@ -303,6 +304,9 @@ class OverlayService : Service() {
             AgentState.status.collect { st ->
                 statusTv.text = AgentState.currentStepText.value
                 val dotDrawable = statusDot.background as? GradientDrawable
+                val pauseBg = pauseBtn.background as? GradientDrawable
+                val isActive = st == Status.RUNNING || st == Status.PAUSED || st == Status.AWAITING_APPROVAL || st == Status.WAITING_FOR_REPLY
+                rootBg.setStroke(dp(1), if (isActive) pal.primary else pal.outlineVariant)
                 when (st) {
                     Status.AWAITING_APPROVAL -> {
                         dotDrawable?.setColor(Color.parseColor("#F2B8B5"))
@@ -311,6 +315,8 @@ class OverlayService : Service() {
                         previewTv.visibility = View.VISIBLE
                         btnRow.visibility = View.VISIBLE
                         approveBtn.visibility = View.VISIBLE
+                        pauseBtn.visibility = View.GONE
+                        undoBtn.visibility = View.GONE
                         stopBtn.visibility = View.VISIBLE
                     }
                     Status.RUNNING -> {
@@ -319,6 +325,8 @@ class OverlayService : Service() {
                         btnRow.visibility = View.VISIBLE
                         approveBtn.visibility = View.GONE
                         pauseBtn.text = "Пауза"
+                        pauseBtn.setTextColor(pal.onSecondaryContainer)
+                        pauseBg?.setColor(pal.secondaryContainer)
                         pauseBtn.visibility = View.VISIBLE
                         undoBtn.visibility = if (AgentState.lastExecutedAction != null) View.VISIBLE else View.GONE
                         stopBtn.visibility = View.VISIBLE
@@ -329,6 +337,8 @@ class OverlayService : Service() {
                         btnRow.visibility = View.VISIBLE
                         approveBtn.visibility = View.GONE
                         pauseBtn.text = "Дальше"
+                        pauseBtn.setTextColor(pal.onPrimary)
+                        pauseBg?.setColor(pal.primary)
                         pauseBtn.visibility = View.VISIBLE
                         undoBtn.visibility = if (AgentState.lastExecutedAction != null) View.VISIBLE else View.GONE
                         stopBtn.visibility = View.VISIBLE
