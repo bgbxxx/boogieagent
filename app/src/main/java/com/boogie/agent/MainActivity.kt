@@ -52,6 +52,7 @@ class MainActivity : AppCompatActivity() {
         window.navigationBarColor = bgSurface
         prefs = PrefsManager(this)
         AgentState.windowMode = WindowMode.fromId(prefs.windowModeId)
+        AgentState.hideWaitsInReport = prefs.hideWaitsInReport
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -584,6 +585,11 @@ class MainActivity : AppCompatActivity() {
             isChecked = prefs.autoSendMessages
             setPadding(0, dp(4), 0, dp(8))
         }
+        val hideWaitsSwitch = com.google.android.material.switchmaterial.SwitchMaterial(this).apply {
+            text = "Скрывать ожидания в отчёте"
+            isChecked = prefs.hideWaitsInReport
+            setPadding(0, dp(4), 0, dp(8))
+        }
         val currentWinMode = WindowMode.fromId(prefs.windowModeId)
         val windowModeGroup = RadioGroup(this).apply {
             orientation = RadioGroup.VERTICAL
@@ -627,6 +633,7 @@ class MainActivity : AppCompatActivity() {
             maxLines = 6
         }
         layout.addView(autoSendSwitch)
+        layout.addView(hideWaitsSwitch)
         layout.addView(TextView(this).apply {
             text = "Режим открытия приложений:"
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
@@ -650,6 +657,7 @@ class MainActivity : AppCompatActivity() {
                 prefs.apiKeysRaw = keysInput.text.toString()
                 prefs.userMemory = memInput.text.toString()
                 prefs.autoSendMessages = autoSendSwitch.isChecked
+                prefs.hideWaitsInReport = hideWaitsSwitch.isChecked
                 val checkedIdx = windowModeGroup.checkedRadioButtonId - 9100
                 val chosenMode = allWinModes.getOrElse(checkedIdx) { WindowMode.NATIVE_RECENTS }
                 prefs.windowModeId = chosenMode.id

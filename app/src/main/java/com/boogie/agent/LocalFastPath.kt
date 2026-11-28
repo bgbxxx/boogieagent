@@ -39,7 +39,11 @@ object LocalFastPath {
         val lower = text.lowercase(Locale.getDefault())
 
         // Если команда составная (есть продолжение после "и", "потом", "затем") — отдаём в Gemini
-        val compoundMarkers = listOf(" и ", " потом ", " затем ", " после ", " напиши", " скажи", " скинь", " найди", " отправ")
+        val compoundMarkers = listOf(
+            " и ", " потом ", " затем ", " после ", " напиши", " скажи", " скинь",
+            " найди", " отправ", " чат", " диалог", " пообщ", " жди", " зайди",
+            " посмотр", " провер", " постав", " включи ", " выключи", "@", ",", "\n"
+        )
         if (compoundMarkers.any { lower.contains(it) }) {
             return null
         }
@@ -98,8 +102,11 @@ object LocalFastPath {
         if (openMatch != null) {
             val rawTarget = openMatch.groupValues[1].trim().trimEnd('.', '!', '?')
             val key = rawTarget.lowercase(Locale.getDefault())
-            val resolved = appAliases[key] ?: prefs?.let { SystemScanner.findPackageInCache(it, key) } ?: rawTarget
-            if (resolved.isNotEmpty()) {
+            val wordsCount = key.split(Regex("\\s+")).count { it.isNotEmpty() }
+            val resolved = appAliases[key] ?: if (wordsCount <= 3) {
+                prefs?.let { SystemScanner.findPackageInCache(it, key) }
+            } else null
+            if (!resolved.isNullOrBlank()) {
                 return FastCommand.OpenApp(resolved)
             }
         }

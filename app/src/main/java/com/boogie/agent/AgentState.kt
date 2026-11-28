@@ -70,6 +70,7 @@ object AgentState {
     var lastExecutedAction: AgentAction? = null
     var stepCount = 0
     var windowMode: WindowMode = WindowMode.NATIVE_RECENTS
+    var hideWaitsInReport: Boolean = false
     val isMiniWindowMode: Boolean
         get() = windowMode != WindowMode.FULLSCREEN
 
@@ -84,14 +85,46 @@ object AgentState {
         _pendingAction.value = action
     }
 
+    private fun isWaitLogEntry(entry: String): Boolean {
+        val low = entry.trim().lowercase()
+        return low.startsWith("жду") ||
+            low.startsWith("ждем") ||
+            low.startsWith("ждём") ||
+            low.startsWith("ожидаю") ||
+            low.startsWith("остаюсь ждать") ||
+            low.startsWith("продолжаю ждать") ||
+            low.startsWith("сворачиваюсь и жду") ||
+            low.startsWith("выполнено: wait") ||
+            low.contains("жду ответа") ||
+            low.contains("жду и наблюдаю") ||
+            low.contains("жду новое сообщение") ||
+            low.contains("жду следующее сообщение") ||
+            low.contains("собеседник еще не ответил") ||
+            low.contains("собеседник ещё не ответил") ||
+            low.contains("собеседник печатает")
+    }
+
     fun addLog(entry: String, techDetail: String? = null) {
-        actionLog.add(entry)
-        _logs.value = actionLog.toList()
         _currentStepText.value = entry
         val ts = java.text.SimpleDateFormat("HH:mm:ss.SSS", java.util.Locale.getDefault()).format(java.util.Date())
         val detailLine = if (!techDetail.isNullOrBlank()) "[$ts] $entry | $techDetail" else "[$ts] $entry"
         detailedActionLog.add(detailLine)
         _detailedLogs.value = detailedActionLog.toList()
+
+        val isWait = isWaitLogEntry(entry)
+        if (isWait && hideWaitsInReport) {
+            return
+        }
+        if (isWait && actionLog.lastOrNull()?.let { isWaitLogEntry(it) } == true) {
+            val low = entry.trim().lowercase()
+            if (low.startsWith("жду ответа в чате") || low.startsWith("жду и наблюдаю")) {
+                actionLog[actionLog.lastIndex] = entry
+                _logs.value = actionLog.toList()
+            }
+            return
+        }
+        actionLog.add(entry)
+        _logs.value = actionLog.toList()
     }
 
     fun addDetailedOnly(detail: String) {

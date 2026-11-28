@@ -93,8 +93,9 @@ $chatStyleRule
   "memory_update": "необязательно: '+ новый постоянный факт о пользователе/контакте' или '- устаревший факт', иначе пустая строка",
   "steps": [
     {
-      "action": "set_alarm|set_timer|web_search|dial|open_app|click|type|swipe|back|home|wait|wait_reply|done",
+      "action": "set_alarm|set_timer|web_search|dial|open_app|click|type|swipe|back|home|recents|wait|wait_reply|done",
       "nodeId": "",
+      "text": "",
       "packageName": "",
       "hour": -1,
       "minute": -1,
@@ -103,7 +104,6 @@ $chatStyleRule
       "y": 0,
       "x2": 0,
       "y2": 0,
-      "text": "",
       "contactName": "",
       "targetApp": "",
       "report": ""
@@ -128,7 +128,7 @@ $chatStyleRule
         }
 
         var lastError: Exception = Exception("Неизвестная ошибка API")
-        val modelsToTry = listOf(prefs.modelName, "gemini-3.8-flash", "gemini-3.5-flash-lite")
+        val modelsToTry = listOf(prefs.modelName, "gemini-3.5-flash-lite", "gemini-3.8-flash")
             .map { it.trim() }
             .filter { it.isNotEmpty() }
             .distinct()
@@ -142,6 +142,7 @@ $chatStyleRule
             val model = modelsToTry[modelIdx++]
             var modelNotFound = false
             var overloadErrors = 0
+            var rateLimitErrors = 0
 
             for (attempt in keys.indices) {
                 val apiKey = prefs.getNextApiKey() ?: break
@@ -191,6 +192,7 @@ $chatStyleRule
                         val durMs = System.currentTimeMillis() - reqStartMs
                         val bodyStr = response.body?.string() ?: ""
                         if (response.code == 429) {
+                            rateLimitErrors++
                             lastError = Exception("HTTP 429 ($model, ключ #${attempt + 1})")
                             AgentState.addDetailedOnly("[API] <- HTTP 429 (${durMs}ms) ;$model key#${attempt + 1} ;${bodyStr.take(140).replace("\n", " ")}")
                             shouldDelay = true
@@ -214,8 +216,7 @@ $chatStyleRule
                         }
 
                         if (model != prefs.modelName) {
-                            prefs.modelName = model
-                            AgentState.addDetailedOnly("[API] автосохранение рабочей модели: $model")
+                            AgentState.addDetailedOnly("[API] временный фоллбэк: $model (основная ${prefs.modelName} сохранена)")
                         }
 
                         val root = JSONObject(bodyStr)
@@ -240,7 +241,7 @@ $chatStyleRule
                             "[API] <- HTTP 200 (${durMs}ms) ; $model ; tok=$inTok/$outTok/$totTok ; finish=$finishReason ; raw=${textResponse.take(260).replace("\n", " ")}"
                         )
 
-                        val parsed = JSONObject(textResponse)
+                        val parsed = parseJsonSafely(textResponse)
                         val batchThought = parsed.optString("thought", "")
                         val memOp = parsed.optString("memory_update", "").trim()
                         if (memOp.isNotEmpty()) {
@@ -304,7 +305,7 @@ $chatStyleRule
                     overloadErrors++
                     AgentState.addDetailedOnly("[API] EXC (${durMs}ms) ; $model ; ${e.javaClass.simpleName}: ${e.message}")
                 }
-                if (modelNotFound || overloadErrors >= 2) break
+                if (modelNotFound || overloadErrors >= 2 || (model != prefs.modelName && rateLimitErrors >= 3)) break
                 if (shouldDelay) {
                     delay(350)
                 }
@@ -325,6 +326,27 @@ $chatStyleRule
             }
         }
         Result.failure(lastError)
+    }
+
+    private fun parseJsonSafely(raw: String): JSONObject {
+        val cleaned = raw.trim()
+        try {
+            return JSONObject(cleaned)
+        } catch (_: Exception) {
+        }
+        val start = cleaned.indexOf("{")
+        val end = cleaned.lastIndexOf("}")
+        val slice = if (start >= 0 && end > start) cleaned.substring(start, end + 1) else cleaned
+        try {
+            return JSONObject(slice)
+        } catch (_: Exception) {
+        }
+        val repaired = slice
+            .replace(Regex("([,{])\\s*[^\"{}\\[\\]\\s][^\"{}\\[\\]]*?(\\s*\"[A-Za-z0-9_]+\"\\s*:)"), "\$1\n\$2")
+            .replace(Regex(",\\s*([}\\]])"), "\$1")
+        val obj = JSONObject(repaired)
+        AgentState.addDetailedOnly("[API] JSON восстановлен санитайзером")
+        return obj
     }
 
     private fun discoverFlashModels(apiBase: String, apiKey: String): List<String> {
@@ -355,7 +377,8 @@ $chatStyleRule
                     val name = m.optString("name", "").removePrefix("models/")
                     val low = name.lowercase()
                     val bad = low.contains("image") || low.contains("audio") || low.contains("tts") ||
-                        low.contains("live") || low.contains("embed") || low.contains("robotics")
+                        low.contains("live") || low.contains("embed") || low.contains("robotics") ||
+                        low.contains("omni") || low.contains("exp") || low.contains("computer-use")
                     if (low.contains("gemini") && low.contains("flash") && !bad) {
                         found.add(name)
                     }
