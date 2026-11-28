@@ -28,7 +28,8 @@ class GeminiApiClient(private val prefs: PrefsManager) {
         screenWidth: Int = 1080,
         screenHeight: Int = 2400,
         uiDiffTimeline: String = "",
-        isMessenger: Boolean = false
+        isMessenger: Boolean = false,
+        isGroupChat: Boolean = false
     ): Result<List<AgentAction>> = withContext(Dispatchers.IO) {
         val keys = prefs.getApiKeysList()
         if (keys.isEmpty()) {
@@ -41,6 +42,12 @@ class GeminiApiClient(private val prefs: PrefsManager) {
             "В мессенджерах ТОЛЬКО набирает текст, НЕ отправляя его! Заверши пакет на \"type\", а кнопку отправки нажимай на следующем шаге."
         }
 
+        val interruptRule = if (isGroupChat) {
+            "- ГРУППОВОЙ ЧАТ: игнорируй статусы «печатает / записывает голосовое» в шапке — в группах кто-то пишет постоянно, не зависай в wait, смело отвечай на реплаи и живые сообщения."
+        } else {
+            "- АНТИ-ПЕРЕБИВАНИЕ (ЛИЧКА): если в статусе чата видно «печатает» / «typing» / «записывает» — НЕ перебивай, вызови wait(15), чтобы дождаться полного ответа."
+        }
+
         val chatStyleRule = if (isMessenger) {
             """
 СТИЛЬ ОБЩЕНИЯ В ЧАТАХ (ТОЛЬКО ДЛЯ МЕССЕНДЖЕРОВ):
@@ -49,7 +56,7 @@ class GeminiApiClient(private val prefs: PrefsManager) {
 - Естественные слова и сокращения: крч, щас, хз, мб, угу, ага, ток, скок, чо, норм, нормас, сорян, прямо (не прям), ну, кстати.
 - О мыслях, ощущениях и людях формулируй спокойно и точно, без кривляний.
 - ЗАПРЕЩЕНО: броу, база, качает, рил, обилие смайлов, канцелярит и шаблонные клише.
-- АНТИ-ПЕРЕБИВАНИЕ: если в статусе чата или в конце UI-DIFF видно «печатает» / «typing» / «записывает» — НЕ пиши и не перебивай, вызови wait(15), чтобы дождаться полного ответа.
+$interruptRule
             """.trimIndent()
         } else ""
 
@@ -75,7 +82,7 @@ $chatStyleRule
 7. ВСЕГДА используй быстрые системные интенты (set_alarm, set_timer, web_search, dial) вместо ручных кликов по меню:
    - "set_alarm": МГНОВЕННО поставить и включить будильник ("hour": 0..23, "minute": 0..59, "text": "подпись"). НЕ открывай Часы вручную!
    - "set_timer": МГНОВЕННО запустить таймер ("seconds": число секунд, "text": "подпись").
-   - "web_search": МГНОВЕННО открыть поиск в Google, URL или диплинк в чат ("text": "запрос", "https://..." или "tg://resolve?domain=username").
+   - "web_search": МГНОВЕННО открыть поиск в Google, URL или диплинк в чат ("text": "запрос", "https://..." или "tg://resolve?domain=username"). Если просят найти факты/погоду/новости в браузере — сначала открой поиск через web_search, прочитай реальный ответ с экрана и НЕ выдумывай данные из головы!
    - "dial": открыть набор номера ("text": "+7...").
    - "open_app": открыть приложение по названию или пакету ("packageName": "ExteraGram", "ВКонтакте", "Telegram" и т.д.).
    - "click": нажать по элементу ("nodeId": "n...", "x": 0, "y": 0).
@@ -170,7 +177,7 @@ $chatStyleRule
                     }))
                     put("generationConfig", JSONObject().apply {
                         put("temperature", 0.1)
-                        put("maxOutputTokens", 480)
+                        put("maxOutputTokens", 640)
                         if (!model.contains("lite")) {
                             put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
                         }

@@ -25,6 +25,11 @@ enum class Status {
     ABORTED
 }
 
+data class TaskReport(
+    val report: String,
+    val detailedLogs: String
+)
+
 data class AgentAction(
     val action: String,
     val nodeId: String = "",
@@ -44,6 +49,8 @@ data class AgentAction(
 )
 
 object AgentState {
+    private val logLock = Any()
+
     private val _status = MutableStateFlow(Status.IDLE)
     val status: StateFlow<Status> = _status
 
@@ -59,18 +66,18 @@ object AgentState {
     private val _detailedLogs = MutableStateFlow<List<String>>(emptyList())
     val detailedLogs: StateFlow<List<String>> = _detailedLogs
 
-    private val _finalReport = MutableStateFlow<String?>(null)
-    val finalReport: StateFlow<String?> = _finalReport
+    private val _finalReport = MutableStateFlow<TaskReport?>(null)
+    val finalReport: StateFlow<TaskReport?> = _finalReport
 
-    var currentGoal: String = ""
-    var expectedSender: String = ""
-    var expectedPackage: String = ""
-    var actionLog = mutableListOf<String>()
-    var detailedActionLog = mutableListOf<String>()
-    var lastExecutedAction: AgentAction? = null
-    var stepCount = 0
-    var windowMode: WindowMode = WindowMode.NATIVE_RECENTS
-    var hideWaitsInReport: Boolean = false
+    @Volatile var currentGoal: String = ""
+    @Volatile var expectedSender: String = ""
+    @Volatile var expectedPackage: String = ""
+    val actionLog = mutableListOf<String>()
+    val detailedActionLog = mutableListOf<String>()
+    @Volatile var lastExecutedAction: AgentAction? = null
+    @Volatile var stepCount = 0
+    @Volatile var windowMode: WindowMode = WindowMode.NATIVE_RECENTS
+    @Volatile var hideWaitsInReport: Boolean = false
     val isMiniWindowMode: Boolean
         get() = windowMode != WindowMode.FULLSCREEN
 
@@ -95,46 +102,63 @@ object AgentState {
             low.startsWith("продолжаю ждать") ||
             low.startsWith("сворачиваюсь и жду") ||
             low.startsWith("выполнено: wait") ||
-            low.contains("жду ответа") ||
+            low.contains("жду ответ") ||
             low.contains("жду и наблюдаю") ||
+            low.contains("жду и остаюсь") ||
+            low.contains("остаюсь в чате") ||
             low.contains("жду новое сообщение") ||
+            low.contains("жду новые сообщ") ||
+            low.contains("жду новых сообщ") ||
             low.contains("жду следующее сообщение") ||
             low.contains("собеседник еще не ответил") ||
             low.contains("собеседник ещё не ответил") ||
             low.contains("собеседник печатает")
     }
 
+    fun getActionLogSnapshot(): List<String> = synchronized(logLock) {
+        actionLog.toList()
+    }
+
+    fun getDetailedLogSnapshot(): String = synchronized(logLock) {
+        detailedActionLog.joinToString("\n")
+    }
+
     fun addLog(entry: String, techDetail: String? = null) {
         _currentStepText.value = entry
         val ts = java.text.SimpleDateFormat("HH:mm:ss.SSS", java.util.Locale.getDefault()).format(java.util.Date())
         val detailLine = if (!techDetail.isNullOrBlank()) "[$ts] $entry | $techDetail" else "[$ts] $entry"
-        detailedActionLog.add(detailLine)
-        _detailedLogs.value = detailedActionLog.toList()
+        synchronized(logLock) {
+            detailedActionLog.add(detailLine)
+            _detailedLogs.value = detailedActionLog.toList()
 
-        val isWait = isWaitLogEntry(entry)
-        if (isWait && hideWaitsInReport) {
-            return
-        }
-        if (isWait && actionLog.lastOrNull()?.let { isWaitLogEntry(it) } == true) {
-            val low = entry.trim().lowercase()
-            if (low.startsWith("жду ответа в чате") || low.startsWith("жду и наблюдаю")) {
-                actionLog[actionLog.lastIndex] = entry
-                _logs.value = actionLog.toList()
+            val isWait = isWaitLogEntry(entry)
+            if (isWait && hideWaitsInReport) {
+                return
             }
-            return
+            if (isWait && actionLog.lastOrNull()?.let { isWaitLogEntry(it) } == true) {
+                val low = entry.trim().lowercase()
+                if (low.startsWith("жду ответа в чате") || low.startsWith("жду и наблюдаю")) {
+                    actionLog[actionLog.lastIndex] = entry
+                    _logs.value = actionLog.toList()
+                }
+                return
+            }
+            actionLog.add(entry)
+            _logs.value = actionLog.toList()
         }
-        actionLog.add(entry)
-        _logs.value = actionLog.toList()
     }
 
     fun addDetailedOnly(detail: String) {
         val ts = java.text.SimpleDateFormat("HH:mm:ss.SSS", java.util.Locale.getDefault()).format(java.util.Date())
-        detailedActionLog.add("[$ts] $detail")
-        _detailedLogs.value = detailedActionLog.toList()
+        synchronized(logLock) {
+            detailedActionLog.add("[$ts] $detail")
+            _detailedLogs.value = detailedActionLog.toList()
+        }
     }
 
     fun finishTask(report: String, aborted: Boolean = false) {
-        _finalReport.value = report
+        val snapshot = getDetailedLogSnapshot()
+        _finalReport.value = TaskReport(report, snapshot)
         _pendingAction.value = null
         _status.value = if (aborted) Status.ABORTED else Status.COMPLETED
     }
@@ -147,12 +171,14 @@ object AgentState {
         currentGoal = ""
         expectedSender = ""
         expectedPackage = ""
-        actionLog.clear()
-        detailedActionLog.clear()
+        synchronized(logLock) {
+            actionLog.clear()
+            detailedActionLog.clear()
+            _logs.value = emptyList()
+            _detailedLogs.value = emptyList()
+        }
         lastExecutedAction = null
         stepCount = 0
-        _logs.value = emptyList()
-        _detailedLogs.value = emptyList()
         _pendingAction.value = null
         _finalReport.value = null
         NotificationWatchdog.reset()

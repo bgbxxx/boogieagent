@@ -37,6 +37,7 @@ class AgentAccessibilityService : AccessibilityService() {
     private lateinit var prefs: PrefsManager
     private lateinit var gemini: GeminiApiClient
     private var lastTypedText: String = ""
+    private var lastTypedTargetY: Int = 0
     private var lastActionSig: String = ""
     private var repeatCount: Int = 0
     @Volatile private var uiUpdateSignal: CompletableDeferred<Unit>? = null
@@ -58,6 +59,7 @@ class AgentAccessibilityService : AccessibilityService() {
     private var lastDiffPkg: String = ""
     @Volatile private var incomingMessageSignal: CompletableDeferred<Unit>? = null
     @Volatile private var lastIncomingMessageMs: Long = 0L
+    private val seenIncomingKeys = HashSet<String>()
     private var lastPauseLogMs: Long = 0L
 
     private fun getMiniWindowBounds(): Rect {
@@ -492,9 +494,46 @@ class AgentAccessibilityService : AccessibilityService() {
             pkgNow.contains("discord") || pkgNow.contains("viber") || pkgNow.contains("messenger")
     }
 
+    private fun isCurrentChatGroup(root: AccessibilityNodeInfo? = getActiveRootWindow()): Boolean {
+        val items = extractScreenTextItems(root)
+        return items.any { (txt, _) ->
+            val low = txt.lowercase()
+            low.contains("участник") || low.contains("подписчик") ||
+                low.contains("members") || low.contains("subscribers") ||
+                low.contains("печатают") || low.contains("и ещё ") ||
+                low.contains("записывают") || low.contains("отправляют")
+        }
+    }
+
+    private fun normalizeMessageCore(text: String): String {
+        return text.lowercase()
+            .replace(Regex("загружено\\s+[\\d.,]+\\s*(?:kb|mb|gb|кб|мб|гб)?\\s*из\\s+[\\d.,]+\\s*(?:kb|mb|gb|кб|мб|гб)?,?", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("downloaded\\s+[\\d.,]+\\s*(?:kb|mb|gb)?\\s*of\\s+[\\d.,]+\\s*(?:kb|mb|gb)?,?", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("\\b[\\d.,]+\\s*(?:kb|mb|gb|кб|мб|гб)\\b", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("((?:получено в|received at)[\\u200d\\s]*\\d{1,2}:\\d{2}(?::\\d{2})?(?:\\s*[ap]m)?).*$", RegexOption.IGNORE_CASE), "$1")
+            .replace(Regex("реакции:.*$", RegexOption.IGNORE_CASE), "")
+            .replace(",", " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+    }
+
+    private fun isNoisyDiffText(text: String): Boolean {
+        val low = text.lowercase().trim()
+        if (low.isEmpty()) return true
+        if (low == "в сети" || low == "online" || low == "печатает" || low == "typing") return true
+        if (low.endsWith(" печатает") || low.endsWith(" печатают") || low.endsWith(" в сети")) return true
+        if (low.contains("записывает голосовое") || low.contains("записывает видео") ||
+            low.contains("отправляет видео") || low.contains("отправляет фото") ||
+            low.contains("выбирает стикер")) return true
+        if (low.contains("участник") && low.contains("в сети")) return true
+        if (low.contains("загружено ") && low.contains(" из ")) return true
+        return false
+    }
+
     private fun isIncomingChatMessage(text: String): Boolean {
         val low = text.lowercase()
         if (low.contains("отправлено в") || low.contains("sent at") || low.endsWith("отправка")) return false
+        if (low.contains("загружено ") && low.contains(" из ")) return false
         return low.contains("получено в") || low.contains("received at")
     }
 
@@ -507,18 +546,29 @@ class AgentAccessibilityService : AccessibilityService() {
         }
     }
 
+    private fun seedSeenIncoming(items: List<Pair<String, Int>>) {
+        for ((txt, _) in items) {
+            if (isIncomingChatMessage(txt)) {
+                val core = normalizeMessageCore(txt)
+                if (core.isNotEmpty()) seenIncomingKeys.add(core)
+            }
+        }
+    }
+
     private fun refreshDiffBaselineAfterPause() {
         val root = getActiveRootWindow()
         val pkg = root?.packageName?.toString() ?: ""
         if (pkg.isNotEmpty() && pkg != packageName && !pkg.contains("launcher") && !pkg.contains("systemui")) {
             lastDiffPkg = pkg
             lastObservedTexts = extractScreenTextItems(root)
+            seedSeenIncoming(lastObservedTexts)
         }
     }
 
     private fun startUiDiffWatch(reset: Boolean) {
         if (reset) {
             uiDiffTimeline.clear()
+            seenIncomingKeys.clear()
             diffWatchStartMs = System.currentTimeMillis()
         } else if (diffWatchStartMs == 0L) {
             diffWatchStartMs = System.currentTimeMillis()
@@ -528,6 +578,7 @@ class AgentAccessibilityService : AccessibilityService() {
         if (pkg.isNotEmpty() && pkg != packageName && !pkg.contains("launcher") && !pkg.contains("systemui")) {
             lastDiffPkg = pkg
             lastObservedTexts = extractScreenTextItems(root)
+            seedSeenIncoming(lastObservedTexts)
         } else {
             lastObservedTexts = emptyList()
         }
@@ -551,6 +602,7 @@ class AgentAccessibilityService : AccessibilityService() {
         incomingMessageSignal = null
         if (clearLog) {
             uiDiffTimeline.clear()
+            seenIncomingKeys.clear()
             diffWatchStartMs = 0L
             lastObservedTexts = emptyList()
             lastDiffPkg = ""
@@ -575,6 +627,7 @@ class AgentAccessibilityService : AccessibilityService() {
         if (lastDiffPkg.isNotEmpty() && pkg != lastDiffPkg) {
             lastDiffPkg = pkg
             lastObservedTexts = curItems
+            seedSeenIncoming(curItems)
             return
         }
         lastDiffPkg = pkg
@@ -584,6 +637,12 @@ class AgentAccessibilityService : AccessibilityService() {
         val added = curItems.filter { it.first !in prevSet }
         val removed = lastObservedTexts.filter { it.first !in curSet }
 
+        if (added.size >= 8) {
+            lastObservedTexts = curItems
+            seedSeenIncoming(curItems)
+            return
+        }
+
         if (added.isNotEmpty()) {
             val winRect = Rect().also { root.getBoundsInScreen(it) }
             val topScrollEdge = winRect.top + (winRect.height() * 0.25f).toInt()
@@ -592,9 +651,8 @@ class AgentAccessibilityService : AccessibilityService() {
             var gotIncomingMsg = false
 
             for ((newTxt, newBottom) in added) {
-                if (isIncomingChatMessage(newTxt)) {
-                    gotIncomingMsg = true
-                }
+                if (isNoisyDiffText(newTxt)) continue
+
                 var matchedIdx = -1
                 var bestDist = 260
                 for (i in removed.indices) {
@@ -607,16 +665,30 @@ class AgentAccessibilityService : AccessibilityService() {
                         matchedIdx = i
                     }
                 }
-                val entry = if (matchedIdx != -1) {
+
+                val oldTxt = if (matchedIdx != -1) removed[matchedIdx].first else null
+                if (oldTxt != null) {
                     usedRemoved.add(matchedIdx)
-                    val oldTxt = removed[matchedIdx].first
+                    if (normalizeMessageCore(oldTxt) == normalizeMessageCore(newTxt)) {
+                        continue
+                    }
+                }
+
+                if (isIncomingChatMessage(newTxt)) {
+                    val core = normalizeMessageCore(newTxt)
+                    if (core.isNotEmpty() && seenIncomingKeys.add(core)) {
+                        gotIncomingMsg = true
+                    }
+                }
+
+                val entry = if (oldTxt != null) {
                     "+${dt}с [ИЗМЕНЕНО]: «${oldTxt.take(70)}» -> «${newTxt.take(140)}»"
                 } else {
                     "+${dt}с [ПОЯВИЛОСЬ]: «${newTxt.take(140)}»"
                 }
                 if (uiDiffTimeline.lastOrNull() != entry) {
                     uiDiffTimeline.add(entry)
-                    if (uiDiffTimeline.size > 35) uiDiffTimeline.removeAt(0)
+                    if (uiDiffTimeline.size > 25) uiDiffTimeline.removeAt(0)
                     AgentState.addDetailedOnly("[DIFF] $entry")
                 }
             }
@@ -630,7 +702,7 @@ class AgentAccessibilityService : AccessibilityService() {
 
     private fun formatUiDiffTimeline(): String {
         if (uiDiffTimeline.isEmpty()) return ""
-        return uiDiffTimeline.takeLast(25).joinToString("\n")
+        return uiDiffTimeline.takeLast(14).joinToString("\n")
     }
 
     private suspend fun performSmartWait(maxSec: Int, wakeOnIncoming: Boolean) {
@@ -680,9 +752,12 @@ class AgentAccessibilityService : AccessibilityService() {
         }
 
         if (wokeByMessage) {
-            AgentState.addDetailedOnly("[WAIT] Новое входящее сообщение, жду дописывания...")
+            val inGroup = isCurrentChatGroup()
+            AgentState.addDetailedOnly("[WAIT] Новое входящее сообщение (group=$inGroup), жду дописывания...")
             var lastSeenMsgMs = lastIncomingMessageMs
-            val settleDeadline = System.currentTimeMillis() + 14000L
+            val settleLimitMs = if (inGroup) 3200L else 14000L
+            val quietTargetMs = if (inGroup) 1100L else 1800L
+            val settleDeadline = System.currentTimeMillis() + settleLimitMs
             var quietSinceMs = System.currentTimeMillis()
             while (currentCoroutineContext().isActive && System.currentTimeMillis() < settleDeadline) {
                 if (AgentState.status.value == Status.PAUSED) {
@@ -690,7 +765,7 @@ class AgentAccessibilityService : AccessibilityService() {
                     quietSinceMs = System.currentTimeMillis()
                     continue
                 }
-                delay(450L)
+                delay(400L)
                 val nowMs = System.currentTimeMillis()
                 if (lastIncomingMessageMs > lastSeenMsgMs) {
                     lastSeenMsgMs = lastIncomingMessageMs
@@ -698,11 +773,11 @@ class AgentAccessibilityService : AccessibilityService() {
                     AgentState.addDetailedOnly("[WAIT] Пришла ещё реплика, продлеваю паузу...")
                     continue
                 }
-                if (isPeerTypingOnScreen()) {
+                if (!inGroup && isPeerTypingOnScreen()) {
                     quietSinceMs = nowMs
                     continue
                 }
-                if (nowMs - quietSinceMs >= 1800L) {
+                if (nowMs - quietSinceMs >= quietTargetMs) {
                     break
                 }
             }
@@ -926,7 +1001,7 @@ class AgentAccessibilityService : AccessibilityService() {
         val report = buildString {
             appendLine("Выполнение остановлено: $reason")
             appendLine("\nВыполненные шаги:")
-            AgentState.actionLog.forEachIndexed { idx, s -> appendLine("${idx + 1}. $s") }
+            AgentState.getActionLogSnapshot().forEachIndexed { idx, s -> appendLine("${idx + 1}. $s") }
 
         }
         AgentState.finishTask(report, aborted = true)
@@ -958,7 +1033,7 @@ class AgentAccessibilityService : AccessibilityService() {
                 shotMs = System.currentTimeMillis() - t0
             }
 
-            val historyText = AgentState.actionLog.takeLast(12).joinToString("\n")
+            val historyText = AgentState.getActionLogSnapshot().takeLast(12).joinToString("\n")
             AgentState.setStatus(Status.RUNNING, "Шаг ${AgentState.stepCount}: думаю...")
 
             AgentState.addDetailedOnly(
@@ -976,7 +1051,8 @@ class AgentAccessibilityService : AccessibilityService() {
                 screenWidth = dm.widthPixels,
                 screenHeight = dm.heightPixels,
                 uiDiffTimeline = formatUiDiffTimeline(),
-                isMessenger = isCurrentWindowMessenger()
+                isMessenger = isCurrentWindowMessenger(),
+                isGroupChat = isCurrentChatGroup(activeRoot)
             )
             replyContext = null
 
@@ -1134,7 +1210,8 @@ class AgentAccessibilityService : AccessibilityService() {
                     val isChatApp = pkg.contains("telegram") || pkg.contains("exteragram") || pkg.contains("vkontakte") || pkg.contains("whatsapp")
                     val winRect = Rect().also { root?.getBoundsInScreen(it) }
                     val minSendY = if (winRect.height() > 0) winRect.top + (winRect.height() * 0.55f).toInt() else 900
-                    if (isChatApp && root != null && action.y >= minSendY) {
+                    val effectiveTypeY = if (lastTypedTargetY > 0) lastTypedTargetY else action.y
+                    if (isChatApp && root != null && effectiveTypeY >= minSendY) {
                         val sendNode = findSendButtonNode(root)
                         if (sendNode != null) {
                             val r = Rect()
@@ -1255,7 +1332,7 @@ class AgentAccessibilityService : AccessibilityService() {
                 val fullReport = buildString {
                     appendLine(action.report.ifEmpty { "Задача выполнена." })
                     appendLine("\n--- Лог действий ---")
-                    AgentState.actionLog.forEachIndexed { i, step ->
+                    AgentState.getActionLogSnapshot().forEachIndexed { i, step ->
                         appendLine("${i + 1}. $step")
                     }
                 }
@@ -1500,6 +1577,7 @@ class AgentAccessibilityService : AccessibilityService() {
         }
 
         val tRect = Rect().also { target?.getBoundsInScreen(it) }
+        lastTypedTargetY = if (tRect.height() > 0) tRect.centerY() else y
         AgentState.addDetailedOnly(
             "[TYPE] pkg=$pkg0 | editables=${allEditables.size} | target=${target?.viewIdResourceName ?: target?.className ?: "null"} (${tRect.left},${tRect.top}-${tRect.right},${tRect.bottom}) | ok=$inserted"
         )
@@ -1699,15 +1777,27 @@ class AgentAccessibilityService : AccessibilityService() {
         nodeMap.clear()
         hasBlindListRows = false
         val root = getActiveRootWindow() ?: return Pair("[]", 0)
+        val winRect = Rect().also { root.getBoundsInScreen(it) }
+        val pkgL = (root.packageName?.toString() ?: "").lowercase()
+        val goalL = AgentState.currentGoal.lowercase()
+        val stayInChat = goalL.contains("не выходи") || goalL.contains("останься") ||
+            goalL.contains("оставайся") || goalL.contains("не сворачивай") ||
+            goalL.contains("пока не остановлю") || goalL.contains("пока я тебя не остановлю")
+        val hideOldChatText = !stayInChat && !hasCompletedWaitReply &&
+            (pkgL.contains("telegram") || pkgL.contains("exteragram") || pkgL.contains("vkontakte")) &&
+            (goalL.contains("жди от") || goalL.contains("жди ответ") ||
+                goalL.contains("дождись") || goalL.contains("как ответит") || goalL.contains("когда ответит"))
+
         val priorityNodes = mutableListOf<AccessibilityNodeInfo>()
         val textNodes = mutableListOf<AccessibilityNodeInfo>()
-        collectNodes(root, priorityNodes, textNodes, 0)
+        collectNodes(root, priorityNodes, textNodes, 0, hideOldChatText)
 
+        val minInputTop = if (winRect.height() > 0) winRect.top + (winRect.height() * 0.55f).toInt() else 1200
         val hasBottomChatInput = priorityNodes.any { n ->
             if (!n.isEditable) return@any false
             val r = Rect()
             n.getBoundsInScreen(r)
-            r.top > 1200
+            r.top > minInputTop
         }
         val elements = JSONArray()
         val ordered = (priorityNodes + textNodes).take(65)
@@ -1742,7 +1832,8 @@ class AgentAccessibilityService : AccessibilityService() {
         node: AccessibilityNodeInfo?,
         priorityOut: MutableList<AccessibilityNodeInfo>,
         textOut: MutableList<AccessibilityNodeInfo>,
-        depth: Int
+        depth: Int,
+        hideOldChatText: Boolean
     ) {
         if (node == null || depth > 26 || !node.isVisibleToUser) return
         val text = node.text?.toString()?.trim() ?: ""
@@ -1760,20 +1851,13 @@ class AgentAccessibilityService : AccessibilityService() {
                     if (priorityOut.size < 45) priorityOut.add(node)
                 } else if (isInteractive || desc.isNotEmpty() || rect.top < 260) {
                     if (priorityOut.size < 45) priorityOut.add(node)
-                } else {
-                    val goalL = AgentState.currentGoal.lowercase()
-                    val needsReply = goalL.contains("жди от") || goalL.contains("жди ответ") ||
-                        goalL.contains("дождись") || goalL.contains("как ответит") || goalL.contains("когда ответит")
-                    val pkgL = (getActiveRootWindow()?.packageName?.toString() ?: "").lowercase()
-                    val inChatApp = pkgL.contains("telegram") || pkgL.contains("exteragram") || pkgL.contains("vkontakte")
-                    if (!(needsReply && !hasCompletedWaitReply && inChatApp)) {
-                        if (textOut.size < 35) textOut.add(node)
-                    }
+                } else if (!hideOldChatText) {
+                    if (textOut.size < 35) textOut.add(node)
                 }
             }
         }
         for (i in 0 until node.childCount) {
-            collectNodes(node.getChild(i), priorityOut, textOut, depth + 1)
+            collectNodes(node.getChild(i), priorityOut, textOut, depth + 1, hideOldChatText)
         }
     }
 

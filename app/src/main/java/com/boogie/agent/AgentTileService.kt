@@ -12,7 +12,7 @@ class AgentTileService : TileService() {
         super.onStartListening()
         qsTile?.apply {
             state = Tile.STATE_INACTIVE
-            label = "Boogie Голос"
+            label = "Niobi Голос"
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 subtitle = "Сказать задачу"
             }

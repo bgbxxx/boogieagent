@@ -25,6 +25,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var scrollView: ScrollView
     private var activeLiveHeaderTv: TextView? = null
     private var activeLiveBodyTv: TextView? = null
+    private var activeLiveFreezeLogs: ((String) -> Unit)? = null
     private lateinit var subtitleTv: TextView
 
     private var bgSurface = 0
@@ -352,16 +353,18 @@ class MainActivity : AppCompatActivity() {
         }
 
         lifecycleScope.launch {
-            AgentState.finalReport.collect { report ->
-                if (!report.isNullOrBlank()) {
+            AgentState.finalReport.collect { taskReport ->
+                if (taskReport != null && taskReport.report.isNotBlank()) {
                     if (activeLiveBodyTv != null && activeLiveHeaderTv != null) {
                         activeLiveHeaderTv?.text = "Отчёт о выполнении"
-                        activeLiveBodyTv?.text = report
+                        activeLiveBodyTv?.text = taskReport.report
+                        activeLiveFreezeLogs?.invoke(taskReport.detailedLogs)
                         activeLiveHeaderTv = null
                         activeLiveBodyTv = null
+                        activeLiveFreezeLogs = null
                         scrollToBottom()
                     } else {
-                        appendAgentCard("Отчёт о выполнении", report, showCopyLogs = true)
+                        appendAgentCard("Отчёт о выполнении", taskReport.report, showCopyLogs = true, frozenLogs = taskReport.detailedLogs)
                     }
                     AgentState.consumeReport()
                 }
@@ -449,16 +452,23 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startLiveReportCard() {
-        val (hTv, bTv) = createAgentCardViews("Выполнение задачи...", "Подготовка к запуску...", showCopyLogs = true)
+        val (hTv, bTv, freezeFn) = createAgentCardViews("Выполнение задачи...", "Подготовка к запуску...", showCopyLogs = true)
         activeLiveHeaderTv = hTv
         activeLiveBodyTv = bTv
+        activeLiveFreezeLogs = freezeFn
     }
 
-    private fun appendAgentCard(header: String, body: String, showCopyLogs: Boolean = false) {
-        createAgentCardViews(header, body, showCopyLogs)
+    private fun appendAgentCard(header: String, body: String, showCopyLogs: Boolean = false, frozenLogs: String? = null) {
+        createAgentCardViews(header, body, showCopyLogs, frozenLogs)
     }
 
-    private fun createAgentCardViews(header: String, body: String, showCopyLogs: Boolean): Pair<TextView, TextView> {
+    private fun createAgentCardViews(
+        header: String,
+        body: String,
+        showCopyLogs: Boolean,
+        initialFrozenLogs: String? = null
+    ): Triple<TextView, TextView, (String) -> Unit> {
+        var frozenLogsSnapshot: String? = initialFrozenLogs
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(14), dp(16), dp(14))
@@ -518,11 +528,8 @@ class MainActivity : AppCompatActivity() {
                     topMargin = dp(10)
                 }
                 setOnClickListener {
-                    val raw = if (AgentState.detailedActionLog.isNotEmpty()) {
-                        AgentState.detailedActionLog.joinToString("\n")
-                    } else {
-                        bodyTv.text.toString()
-                    }
+                    val raw = frozenLogsSnapshot?.takeIf { it.isNotBlank() }
+                        ?: AgentState.getDetailedLogSnapshot().ifBlank { bodyTv.text.toString() }
                     val cm = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
                     cm.setPrimaryClip(android.content.ClipData.newPlainText("Niobi Logs", raw))
                     Toast.makeText(this@MainActivity, "Подробные логи скопированы", Toast.LENGTH_SHORT).show()
@@ -534,7 +541,9 @@ class MainActivity : AppCompatActivity() {
 
         chatContainer.addView(card)
         scrollToBottom()
-        return Pair(headerTv, bodyTv)
+        return Triple(headerTv, bodyTv) { snapshot ->
+            frozenLogsSnapshot = snapshot
+        }
     }
 
     private fun scrollToBottom() {
