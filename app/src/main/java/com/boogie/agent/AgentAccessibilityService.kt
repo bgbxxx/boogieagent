@@ -527,6 +527,8 @@ class AgentAccessibilityService : AccessibilityService() {
             low.contains("выбирает стикер")) return true
         if (low.contains("участник") && low.contains("в сети")) return true
         if (low.contains("загружено ") && low.contains(" из ")) return true
+        if (Regex("\\b\\d{1,2}:\\d{2}\\s*/\\s*\\d{1,2}:\\d{2}\\b").containsMatchIn(low)) return true
+        if (low.contains("мин.") && low.contains("сек.") && low.contains(" из ")) return true
         return false
     }
 
@@ -1154,9 +1156,18 @@ class AgentAccessibilityService : AccessibilityService() {
                 return true
             }
             "web_search" -> {
-                if (action.text.startsWith("tg://")) agentTargetPackage = "telegram"
-                else if (action.text.startsWith("vk://")) agentTargetPackage = "vkontakte"
-                val ok = executeWebSearch(action.text)
+                val cleanUrl = action.text.trim()
+                if (cleanUrl.equals("tg://resolve?domain=", ignoreCase = true)) {
+                    agentTargetPackage = "telegram"
+                    val ok = launchAppSmart("com.exteragram.messenger")
+                    AgentState.addLog(if (ok) "Открыл ExteraGram" else "Не удалось открыть ExteraGram")
+                    waitForUiUpdate(1100L, 160L)
+                    if (ok) ensureMiniWindowIfNeeded()
+                    return true
+                }
+                if (cleanUrl.startsWith("tg://")) agentTargetPackage = "telegram"
+                else if (cleanUrl.startsWith("vk://")) agentTargetPackage = "vkontakte"
+                val ok = executeWebSearch(cleanUrl)
                 val isDeepLink = action.text.startsWith("tg://") || action.text.startsWith("vk://")
                 AgentState.addLog(if (ok) (if (isDeepLink) "Открыл диалог по ссылке: ${action.text}" else "Открыл в браузере: ${action.text}") else "Не удалось открыть ссылку")
                 waitForUiUpdate(if (isDeepLink) 1700L else 1200L, if (isDeepLink) 550L else 180L)
@@ -1263,11 +1274,21 @@ class AgentAccessibilityService : AccessibilityService() {
             }
             "wait" -> {
                 val goalL = AgentState.currentGoal.lowercase()
-                val isFixedWatch = goalL.contains("следи") || goalL.contains("на протяжении")
-                val pkgNow = (getActiveRootWindow()?.packageName?.toString() ?: "").lowercase()
+                val thoughtL = action.thought.lowercase()
+                val rootNow = getActiveRootWindow()
+                val pkgNow = (rootNow?.packageName?.toString() ?: "").lowercase()
                 val inMessenger = pkgNow.contains("telegram") || pkgNow.contains("exteragram") || pkgNow.contains("vkontakte") || pkgNow.contains("whatsapp")
-                val wakeOnIncoming = !isFixedWatch && (inMessenger || goalL.contains("ответ") || goalL.contains("пообщ"))
-                val rawSec = if (action.seconds > 0) action.seconds else 60
+                val editsNow = mutableListOf<AccessibilityNodeInfo>()
+                findAllEditables(rootNow, editsNow)
+                val hasChatInput = inMessenger && editsNow.isNotEmpty()
+                val isFixedWatch = goalL.contains("следи") || goalL.contains("на протяжении") ||
+                    thoughtL.contains("видео") || thoughtL.contains("ролик") || thoughtL.contains("смотр")
+                val wantsChatWait = goalL.contains("жди ответ") || goalL.contains("жди от") ||
+                    goalL.contains("не выходи") || goalL.contains("пока не остановлю") ||
+                    goalL.contains("пока я тебя не остановлю") || goalL.contains("пообщ") ||
+                    thoughtL.contains("жду ответ") || thoughtL.contains("жду сообщ")
+                val wakeOnIncoming = !isFixedWatch && hasChatInput && wantsChatWait
+                val rawSec = if (action.seconds > 0) action.seconds else if (wakeOnIncoming) 60 else 10
                 val effectiveSec = if (wakeOnIncoming && rawSec < 25) 60 else rawSec.coerceIn(1, 180)
                 performSmartWait(effectiveSec, wakeOnIncoming = wakeOnIncoming)
                 return true
