@@ -1,6 +1,13 @@
 package com.boogie.agent
 
+import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.text.Editable
@@ -16,6 +23,38 @@ import com.google.android.material.switchmaterial.SwitchMaterial
 class SettingsActivity : AppCompatActivity() {
 
     private lateinit var prefs: PrefsManager
+    private var pendingExportJson: String = ""
+    private var onBackupImported: (() -> Unit)? = null
+
+    private val exportLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri == null || pendingExportJson.isBlank()) return@registerForActivityResult
+        try {
+            contentResolver.openOutputStream(uri)?.use { it.write(pendingExportJson.toByteArray(Charsets.UTF_8)) }
+            Toast.makeText(this, "Бэкап сохранён", Toast.LENGTH_SHORT).show()
+        } catch (e: Exception) {
+            Toast.makeText(this, "Ошибка экспорта: ${e.message}", Toast.LENGTH_LONG).show()
+        } finally {
+            pendingExportJson = ""
+        }
+    }
+
+    private val importLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@registerForActivityResult
+        try {
+            val raw = contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+            val preview = BackupManager.parsePreview(raw).getOrElse { err ->
+                Toast.makeText(this, "Некорректный файл: ${err.message}", Toast.LENGTH_LONG).show()
+                return@registerForActivityResult
+            }
+            showImportConfirmDialog(preview)
+        } catch (e: Exception) {
+            Toast.makeText(this, "Ошибка чтения файла: ${e.message}", Toast.LENGTH_LONG).show()
+        }
+    }
 
     private var bgSurface = 0
     private var surfaceContainer = 0
@@ -92,7 +131,7 @@ class SettingsActivity : AppCompatActivity() {
             letterSpacing = -0.02f
         })
         titleCol.addView(TextView(this).apply {
-            text = "Niobi • модель, окна и память"
+            text = "Niobi • модель, окна, память и бэкап"
             textSize = 12f
             setTextColor(primaryColor)
         })
@@ -337,7 +376,58 @@ class SettingsActivity : AppCompatActivity() {
         memSec.addView(memInput)
         content.addView(memSec)
 
-        // 6. Система
+        // 6. Резервное копирование
+        val backupSec = makeSection(
+            "Резервное копирование",
+            "Экспорт и перенос настроек, памяти и истории чатов в один JSON-файл"
+        )
+        val includeKeysSwitch = SwitchMaterial(this).apply {
+            text = "Включать API-ключи в бэкап"
+            setTextColor(onSurface)
+            textSize = 14.5f
+            isChecked = prefs.backupIncludeApiKeys
+            setPadding(0, dp(2), 0, dp(10))
+            setOnCheckedChangeListener { _, checked -> prefs.backupIncludeApiKeys = checked }
+        }
+        val backupBtnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val exportBtn = createPillButton("Экспорт JSON", primaryColor, onPrimaryColor).apply {
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(8)
+            }
+            setOnClickListener {
+                val chosenModel = modelInput.text.toString().trim().ifEmpty { "gemini-3.5-flash-lite" }
+                pendingExportJson = BackupManager.buildBackupJson(
+                    context = this@SettingsActivity,
+                    modelName = chosenModel,
+                    windowModeId = selectedWinMode.id,
+                    autoSendMessages = autoSendSwitch.isChecked,
+                    hideWaitsInReport = hideWaitsSwitch.isChecked,
+                    userMemory = memInput.text.toString(),
+                    apiKeysRaw = keysInput.text.toString(),
+                    includeApiKeys = includeKeysSwitch.isChecked
+                )
+                val ts = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
+                exportLauncher.launch("niobi_backup_$ts.json")
+            }
+        }
+        val importBtn = createPillButton("Импорт JSON", secondaryContainer, onSecondaryContainer).apply {
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            setOnClickListener {
+                importLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+            }
+        }
+        backupBtnRow.addView(exportBtn)
+        backupBtnRow.addView(importBtn)
+        backupSec.addView(includeKeysSwitch)
+        backupSec.addView(backupBtnRow)
+        content.addView(backupSec)
+
+        // 7. Система
         val sysSec = makeSection("Индекс приложений", "Обнови список, если установил новые программы")
         val rescanStatusTv = TextView(this).apply {
             textSize = 12.5f
@@ -362,6 +452,17 @@ class SettingsActivity : AppCompatActivity() {
         sysSec.addView(rescanStatusTv)
         content.addView(sysSec)
 
+        onBackupImported = {
+            autoSendSwitch.isChecked = prefs.autoSendMessages
+            hideWaitsSwitch.isChecked = prefs.hideWaitsInReport
+            selectedWinMode = WindowMode.fromId(prefs.windowModeId)
+            refreshWinPills()
+            modelInput.setText(prefs.modelName)
+            refreshModelChips(prefs.modelName)
+            keysInput.setText(prefs.apiKeysRaw)
+            memInput.setText(prefs.userMemory)
+        }
+
         val saveAction = {
             val chosenModel = modelInput.text.toString().trim().ifEmpty { "gemini-3.5-flash-lite" }
             prefs.modelName = chosenModel
@@ -369,6 +470,7 @@ class SettingsActivity : AppCompatActivity() {
             prefs.userMemory = memInput.text.toString()
             prefs.autoSendMessages = autoSendSwitch.isChecked
             prefs.hideWaitsInReport = hideWaitsSwitch.isChecked
+            prefs.backupIncludeApiKeys = includeKeysSwitch.isChecked
             prefs.windowModeId = selectedWinMode.id
             AgentState.windowMode = selectedWinMode
             AgentAccessibilityService.instance?.onWindowModeChanged(selectedWinMode)
@@ -394,6 +496,69 @@ class SettingsActivity : AppCompatActivity() {
         scroll.addView(content)
         root.addView(scroll)
         setContentView(root)
+    }
+
+    private fun showImportConfirmDialog(preview: BackupPreview) {
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(20), dp(20), dp(16))
+            background = GradientDrawable().apply {
+                setColor(bgSurface)
+                cornerRadius = dp(28).toFloat()
+                setStroke(dp(1), outlineVariant)
+            }
+        }
+        card.addView(TextView(this).apply {
+            text = "Импорт бэкапа"
+            textSize = 19f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setTextColor(onSurface)
+        })
+        val summary = buildString {
+            appendLine("В файле найдено:")
+            if (preview.hasSettings) appendLine("• Настройки (модель, режим окна, тумблеры)")
+            if (preview.hasMemory) appendLine("• Память агента")
+            if (preview.apiKeysCount > 0) {
+                appendLine("• API-ключи: ${preview.apiKeysCount} шт.")
+            } else {
+                appendLine("• API-ключи не включены (текущие сохранятся)")
+            }
+            append("• История чатов: ${preview.sessionsCount} шт.")
+        }
+        card.addView(TextView(this).apply {
+            text = summary
+            textSize = 14f
+            setTextColor(onSurfaceVariant)
+            setLineSpacing(dp(2).toFloat(), 1.1f)
+            setPadding(0, dp(10), 0, dp(16))
+        })
+        var dialog: AlertDialog? = null
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+        }
+        row.addView(createPillButton("Отмена", surfaceContainerHigh, onSurface).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = dp(8) }
+            setOnClickListener { dialog?.dismiss() }
+        })
+        row.addView(createPillButton("Импортировать", primaryColor, onPrimaryColor).apply {
+            setOnClickListener {
+                BackupManager.applyBackup(this@SettingsActivity, prefs, preview.rawJson).onSuccess { msg ->
+                    onBackupImported?.invoke()
+                    Toast.makeText(this@SettingsActivity, msg, Toast.LENGTH_LONG).show()
+                }.onFailure { err ->
+                    Toast.makeText(this@SettingsActivity, "Ошибка импорта: ${err.message}", Toast.LENGTH_LONG).show()
+                }
+                dialog?.dismiss()
+            }
+        })
+        card.addView(row)
+        dialog = AlertDialog.Builder(this).setView(card).create()
+        dialog.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+        dialog.show()
     }
 
     private fun createPillButton(label: String, bgColor: Int, fgColor: Int): TextView {

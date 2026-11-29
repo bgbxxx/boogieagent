@@ -8,155 +8,160 @@ import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
+import android.speech.RecognizerIntent
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.animation.OvershootInterpolator
 import android.widget.*
+import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.GravityCompat
+import androidx.drawerlayout.widget.DrawerLayout
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
 
 class MainActivity : AppCompatActivity() {
 
+    companion object {
+        const val EXTRA_LAUNCH_VOICE = "launch_voice"
+    }
+
     private lateinit var prefs: PrefsManager
+    private lateinit var pal: ExpressivePalette
+    private lateinit var drawerLayout: DrawerLayout
+    private lateinit var drawerController: DrawerController
     private lateinit var chatContainer: LinearLayout
     private lateinit var scrollView: ScrollView
+    private lateinit var goalInput: EditText
+    private lateinit var subtitleTv: TextView
+
+    private var activeSessionId: String = ""
+    private var activeTaskSessionId: String? = null
+    private var hasPlaceholderCard: Boolean = false
     private var activeLiveHeaderTv: TextView? = null
     private var activeLiveBodyTv: TextView? = null
     private var activeLiveFreezeLogs: ((String) -> Unit)? = null
-    private lateinit var subtitleTv: TextView
 
-    private var bgSurface = 0
-    private var surfaceContainer = 0
-    private var surfaceContainerHigh = 0
-    private var primaryColor = 0
-    private var onPrimaryColor = 0
-    private var secondaryContainer = 0
-    private var onSecondaryContainer = 0
-    private var onSurface = 0
-    private var onSurfaceVariant = 0
-    private var outlineVariant = 0
+    private val speechLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == RESULT_OK) {
+            val spoken = result.data
+                ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+                ?.firstOrNull()?.trim().orEmpty()
+            if (spoken.isNotEmpty()) appendDictatedText(spoken)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val p = DynamicTheme.getPalette(this)
-        bgSurface = p.bgSurface
-        surfaceContainer = p.surfaceContainer
-        surfaceContainerHigh = p.surfaceContainerHigh
-        primaryColor = p.primary
-        onPrimaryColor = p.onPrimary
-        secondaryContainer = p.secondaryContainer
-        onSecondaryContainer = p.onSecondaryContainer
-        onSurface = p.onSurface
-        onSurfaceVariant = p.onSurfaceVariant
-        outlineVariant = p.outlineVariant
-        window.statusBarColor = bgSurface
-        window.navigationBarColor = bgSurface
+        pal = DynamicTheme.getPalette(this)
+        window.statusBarColor = pal.bgSurface
+        window.navigationBarColor = pal.bgSurface
         prefs = PrefsManager(this)
         AgentState.windowMode = WindowMode.fromId(prefs.windowModeId)
         AgentState.hideWaitsInReport = prefs.hideWaitsInReport
 
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(bgSurface)
-            fitsSystemWindows = true
-            setPadding(dp(16), dp(16), dp(16), dp(14))
+        drawerLayout = DrawerLayout(this).apply {
+            setScrimColor(Color.argb(145, 0, 0, 0))
+            layoutParams = DrawerLayout.LayoutParams(
+                DrawerLayout.LayoutParams.MATCH_PARENT,
+                DrawerLayout.LayoutParams.MATCH_PARENT
+            )
         }
 
-        // Expressive Top App Bar
+        val mainContent = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(pal.bgSurface)
+            fitsSystemWindows = true
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            layoutParams = DrawerLayout.LayoutParams(
+                DrawerLayout.LayoutParams.MATCH_PARENT,
+                DrawerLayout.LayoutParams.MATCH_PARENT
+            )
+        }
+
+        // Top App Bar: [☰] [Clover] [Niobi / model] [Права] [+]
         val topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(4), dp(4), dp(4), dp(14))
+            setPadding(0, dp(2), 0, dp(12))
         }
 
-        val titleCol = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        val menuBtn = createIconCircleButton(R.drawable.ic_menu, pal.surfaceContainerHigh, pal.onSurface, 40, 20).apply {
+            (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(10)
+            setOnClickListener { drawerLayout.openDrawer(GravityCompat.START) }
         }
 
         val brandIcon = ImageView(this).apply {
             setImageResource(R.drawable.ic_launcher_monochrome)
-            setColorFilter(primaryColor)
+            setColorFilter(pal.primary)
             scaleX = 1.25f
             scaleY = 1.25f
-            layoutParams = LinearLayout.LayoutParams(dp(34), dp(34)).apply {
-                marginEnd = dp(10)
+            layoutParams = LinearLayout.LayoutParams(dp(30), dp(30)).apply { marginEnd = dp(8) }
+        }
+
+        val titleCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(8)
             }
         }
-
-        val titleTv = TextView(this).apply {
+        titleCol.addView(TextView(this).apply {
             text = "Niobi"
-            textSize = 24f
+            textSize = 22f
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            setTextColor(onSurface)
+            setTextColor(pal.onSurface)
             letterSpacing = -0.02f
-        }
-
+        })
         subtitleTv = TextView(this).apply {
-            text = "Автономный агент • ${prefs.modelName}"
+            text = prefs.modelName
             textSize = 11.5f
-            setTextColor(primaryColor)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setTextColor(pal.primary)
         }
-
-        titleCol.addView(titleTv)
         titleCol.addView(subtitleTv)
 
-        val permsBtn = createPillButton("Права", secondaryContainer, onSecondaryContainer).apply {
+        val permsBtn = createPillButton("Права", pal.secondaryContainer, pal.onSecondaryContainer).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = dp(8) }
             setOnClickListener { showPermissionsDialog() }
         }
 
-        val spacer = View(this).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(8), 1)
+        val newChatQuickBtn = createIconCircleButton(R.drawable.ic_add, pal.primary, pal.onPrimary, 40, 20).apply {
+            setOnClickListener { startNewSession() }
         }
 
-        val keysBtn = createPillButton("Настройки", primaryColor, onPrimaryColor).apply {
-            setOnClickListener { startActivity(Intent(this@MainActivity, SettingsActivity::class.java)) }
-        }
-
+        topBar.addView(menuBtn)
         topBar.addView(brandIcon)
         topBar.addView(titleCol)
         topBar.addView(permsBtn)
-        topBar.addView(spacer)
-        topBar.addView(keysBtn)
+        topBar.addView(newChatQuickBtn)
 
-        // Feed / Chat Scroll Area
+        // Chat Feed
         scrollView = ScrollView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                0,
-                1f
-            )
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
             isVerticalScrollBarEnabled = false
         }
-
         chatContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(0, dp(4), 0, dp(12))
         }
         scrollView.addView(chatContainer)
 
-        if (!prefs.isSystemScanned) {
-            val scanReport = SystemScanner.scanAndSave(this, prefs)
-            appendAgentCard("Первичное сканирование системы завершено", scanReport)
-        } else {
-            appendAgentCard(
-                "Готов к работе",
-                "Системный индекс загружен. Напиши или скажи задачу — я знаю все установленные приложения и готов к действию."
-            )
-        }
-
-        // Expressive Quick Chips Row
+        // Quick Chips
         val chipsScroll = HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
             setPadding(0, dp(6), 0, dp(10))
         }
-        val chipsRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-        }
-
+        val chipsRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val presets = listOf(
             "Погода в ExteraGram" to "Зайди в Chrome, найди погоду на завтра, потом открой ExteraGram и напиши ",
             "Написать в ВК" to "Открой ВКонтакте, найди диалог с  и напиши ",
@@ -164,14 +169,14 @@ class MainActivity : AppCompatActivity() {
             "Поставить будильник" to "Поставь будильник на 07:30"
         )
 
-        val goalInput = EditText(this).apply {
+        goalInput = EditText(this).apply {
             hint = "Опиши задачу для смартфона..."
-            setHintTextColor(onSurfaceVariant)
-            setTextColor(onSurface)
+            setHintTextColor(pal.onSurfaceVariant)
+            setTextColor(pal.onSurface)
             textSize = 15f
             background = null
             maxLines = 4
-            setPadding(dp(16), dp(12), dp(12), dp(12))
+            setPadding(dp(16), dp(12), dp(10), dp(12))
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
 
@@ -180,19 +185,17 @@ class MainActivity : AppCompatActivity() {
                 text = label
                 textSize = 12.5f
                 typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                setTextColor(onSecondaryContainer)
+                setTextColor(pal.onSecondaryContainer)
                 setPadding(dp(14), dp(8), dp(14), dp(8))
                 background = GradientDrawable().apply {
-                    setColor(surfaceContainerHigh)
+                    setColor(pal.surfaceContainerHigh)
                     cornerRadius = dp(20).toFloat()
-                    setStroke(dp(1), outlineVariant)
+                    setStroke(dp(1), pal.outlineVariant)
                 }
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply {
-                    marginEnd = dp(8)
-                }
+                ).apply { marginEnd = dp(8) }
                 setOnClickListener {
                     goalInput.setText(template)
                     goalInput.setSelection(template.length)
@@ -204,27 +207,33 @@ class MainActivity : AppCompatActivity() {
         }
         chipsScroll.addView(chipsRow)
 
-        // Expressive Bottom Input Dock
+        // Bottom Input Dock
         val inputDock = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(6), dp(6), dp(8), dp(6))
             background = GradientDrawable().apply {
-                setColor(surfaceContainer)
+                setColor(pal.surfaceContainer)
                 cornerRadius = dp(28).toFloat()
-                setStroke(dp(1), outlineVariant)
+                setStroke(dp(1), pal.outlineVariant)
             }
+        }
+
+        val micBtn = createIconCircleButton(R.drawable.ic_mic, pal.secondaryContainer, pal.onSecondaryContainer, 42, 20).apply {
+            (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(6)
+            contentDescription = "Голосовой ввод"
+            setOnClickListener { launchVoiceDictation() }
         }
 
         val runBtn = TextView(this).apply {
             text = "Пуск"
             textSize = 14f
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            setTextColor(onPrimaryColor)
+            setTextColor(pal.onPrimary)
             gravity = Gravity.CENTER
             setPadding(dp(20), dp(12), dp(20), dp(12))
             background = GradientDrawable().apply {
-                setColor(primaryColor)
+                setColor(pal.primary)
                 cornerRadius = dp(22).toFloat()
             }
             setOnClickListener {
@@ -237,39 +246,25 @@ class MainActivity : AppCompatActivity() {
                 }
                 startOverlayIfPermitted()
                 goalInput.setText("")
+                if (hasPlaceholderCard) {
+                    chatContainer.removeAllViews()
+                    hasPlaceholderCard = false
+                }
+                activeTaskSessionId = activeSessionId
+                ChatHistoryStore.appendUserMessage(this@MainActivity, activeSessionId, goal)
                 appendUserBubble(goal)
-            startLiveReportCard()
+                startLiveReportCard()
+                drawerController.refreshSessions(activeSessionId)
                 AgentAccessibilityService.instance?.startGoal(goal)
             }
         }
         applySpringTouch(runBtn)
 
-        val micBtn = TextView(this).apply {
-            text = "🎤"
-            textSize = 15f
-            gravity = Gravity.CENTER
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            background = GradientDrawable().apply {
-                setColor(secondaryContainer)
-                cornerRadius = dp(20).toFloat()
-            }
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                marginEnd = dp(6)
-            }
-            setOnClickListener {
-                startActivity(Intent(this@MainActivity, VoiceTriggerActivity::class.java))
-            }
-        }
-        applySpringTouch(micBtn)
-
         inputDock.addView(goalInput)
         inputDock.addView(micBtn)
         inputDock.addView(runBtn)
 
-        // Панель управления выполнением (Стоп, Пауза, Назад, Дальше)
+        // Control Bar
         val controlBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
@@ -297,32 +292,60 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        val ctrlStopBtn = makeCtrlBtn("Стоп", android.graphics.Color.parseColor("#F2B8B5"), android.graphics.Color.parseColor("#601410")) {
+        val ctrlStopBtn = makeCtrlBtn("Стоп", Color.parseColor("#F2B8B5"), Color.parseColor("#601410")) {
             AgentAccessibilityService.instance?.stopAgent("Нажата кнопка СТОП в приложении")
         }
-        val ctrlPauseBtn = makeCtrlBtn("Пауза", secondaryContainer, onSecondaryContainer) {
+        val ctrlPauseBtn = makeCtrlBtn("Пауза", pal.secondaryContainer, pal.onSecondaryContainer) {
             AgentAccessibilityService.instance?.pauseAgent()
         }
-        val ctrlBackBtn = makeCtrlBtn("Назад", surfaceContainerHigh, onSurface) {
+        val ctrlBackBtn = makeCtrlBtn("Назад", pal.surfaceContainerHigh, pal.onSurface) {
             AgentAccessibilityService.instance?.undoLastAction()
         }
-        val ctrlNextBtn = makeCtrlBtn("Дальше", primaryColor, onPrimaryColor) {
+        val ctrlNextBtn = makeCtrlBtn("Дальше", pal.primary, pal.onPrimary) {
             AgentAccessibilityService.instance?.resumeOrStepForward()
-        }.apply {
-            (layoutParams as LinearLayout.LayoutParams).marginEnd = 0
-        }
+        }.apply { (layoutParams as LinearLayout.LayoutParams).marginEnd = 0 }
 
         controlBar.addView(ctrlStopBtn)
         controlBar.addView(ctrlPauseBtn)
         controlBar.addView(ctrlBackBtn)
         controlBar.addView(ctrlNextBtn)
 
-        root.addView(topBar)
-        root.addView(scrollView)
-        root.addView(controlBar)
-        root.addView(chipsScroll)
-        root.addView(inputDock)
-        setContentView(root)
+        mainContent.addView(topBar)
+        mainContent.addView(scrollView)
+        mainContent.addView(controlBar)
+        mainContent.addView(chipsScroll)
+        mainContent.addView(inputDock)
+
+        drawerController = DrawerController(
+            activity = this,
+            pal = pal,
+            drawerLayout = drawerLayout,
+            onNewChat = { startNewSession() },
+            onSelectSession = { selectSession(it) },
+            onDeleteSession = { performDeleteSession(it) },
+            onOpenSettings = { startActivity(Intent(this, SettingsActivity::class.java)) }
+        )
+
+        drawerLayout.addView(mainContent)
+        drawerLayout.addView(drawerController.buildDrawerView(prefs.modelName))
+        setContentView(drawerLayout)
+
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (drawerLayout.isDrawerOpen(GravityCompat.START)) {
+                    drawerLayout.closeDrawer(GravityCompat.START)
+                } else {
+                    isEnabled = false
+                    onBackPressedDispatcher.onBackPressed()
+                }
+            }
+        })
+
+        val initialSession = ChatHistoryStore.getOrCreateActiveSession(this, prefs.lastSessionId)
+        activeSessionId = initialSession.id
+        prefs.lastSessionId = activeSessionId
+        renderSession(initialSession)
+        drawerController.refreshSessions(activeSessionId)
 
         lifecycleScope.launch {
             AgentState.status.collect { st ->
@@ -340,7 +363,7 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             AgentState.logs.collect { stepList ->
                 val bodyTv = activeLiveBodyTv
-                if (bodyTv != null && stepList.isNotEmpty()) {
+                if (bodyTv != null && stepList.isNotEmpty() && activeTaskSessionId == activeSessionId) {
                     bodyTv.text = buildString {
                         appendLine("Выполняю задачу...")
                         appendLine()
@@ -355,28 +378,191 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             AgentState.finalReport.collect { taskReport ->
                 if (taskReport != null && taskReport.report.isNotBlank()) {
-                    if (activeLiveBodyTv != null && activeLiveHeaderTv != null) {
-                        activeLiveHeaderTv?.text = "Отчёт о выполнении"
-                        activeLiveBodyTv?.text = taskReport.report
-                        activeLiveFreezeLogs?.invoke(taskReport.detailedLogs)
-                        activeLiveHeaderTv = null
-                        activeLiveBodyTv = null
-                        activeLiveFreezeLogs = null
-                        scrollToBottom()
-                    } else {
-                        appendAgentCard("Отчёт о выполнении", taskReport.report, showCopyLogs = true, frozenLogs = taskReport.detailedLogs)
+                    val targetSid = activeTaskSessionId ?: activeSessionId
+                    ChatHistoryStore.appendAgentReport(
+                        this@MainActivity, targetSid, "Отчёт о выполнении",
+                        taskReport.report, taskReport.detailedLogs
+                    )
+                    if (targetSid == activeSessionId) {
+                        if (activeLiveBodyTv != null && activeLiveHeaderTv != null) {
+                            activeLiveHeaderTv?.text = "Отчёт о выполнении"
+                            activeLiveBodyTv?.text = taskReport.report
+                            activeLiveFreezeLogs?.invoke(taskReport.detailedLogs)
+                            activeLiveHeaderTv = null
+                            activeLiveBodyTv = null
+                            activeLiveFreezeLogs = null
+                            scrollToBottom()
+                        } else {
+                            if (hasPlaceholderCard) {
+                                chatContainer.removeAllViews()
+                                hasPlaceholderCard = false
+                            }
+                            appendAgentCard("Отчёт о выполнении", taskReport.report, showCopyLogs = true, frozenLogs = taskReport.detailedLogs)
+                        }
                     }
+                    activeTaskSessionId = null
+                    drawerController.refreshSessions(activeSessionId)
                     AgentState.consumeReport()
                 }
             }
+        }
+
+        lifecycleScope.launch {
+            var seenRev = AgentState.historyRevision.value
+            AgentState.historyRevision.collect { rev ->
+                if (rev != seenRev) {
+                    seenRev = rev
+                    val cur = ChatHistoryStore.getOrCreateActiveSession(this@MainActivity, activeSessionId)
+                    activeSessionId = cur.id
+                    prefs.lastSessionId = activeSessionId
+                    if (activeLiveBodyTv == null) renderSession(cur)
+                    drawerController.refreshSessions(activeSessionId)
+                }
+            }
+        }
+
+        if (intent?.getBooleanExtra(EXTRA_LAUNCH_VOICE, false) == true) {
+            intent.removeExtra(EXTRA_LAUNCH_VOICE)
+            window.decorView.post { launchVoiceDictation() }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.getBooleanExtra(EXTRA_LAUNCH_VOICE, false)) {
+            intent.removeExtra(EXTRA_LAUNCH_VOICE)
+            window.decorView.post { launchVoiceDictation() }
         }
     }
 
     override fun onResume() {
         super.onResume()
-        if (::subtitleTv.isInitialized) {
-            subtitleTv.text = "Автономный агент • ${prefs.modelName}"
+        if (::subtitleTv.isInitialized) subtitleTv.text = prefs.modelName
+        if (::drawerController.isInitialized) {
+            drawerController.updateModelSubtitle(prefs.modelName)
+            drawerController.refreshSessions(activeSessionId)
         }
+    }
+
+    private fun startNewSession() {
+        activeLiveHeaderTv = null
+        activeLiveBodyTv = null
+        activeLiveFreezeLogs = null
+        val fresh = ChatHistoryStore.createNewSession(this)
+        activeSessionId = fresh.id
+        prefs.lastSessionId = activeSessionId
+        renderSession(fresh)
+        drawerController.refreshSessions(activeSessionId)
+    }
+
+    private fun selectSession(sessionId: String) {
+        if (sessionId == activeSessionId) return
+        val target = ChatHistoryStore.getSession(this, sessionId) ?: return
+        activeLiveHeaderTv = null
+        activeLiveBodyTv = null
+        activeLiveFreezeLogs = null
+        activeSessionId = target.id
+        prefs.lastSessionId = activeSessionId
+        renderSession(target)
+        drawerController.refreshSessions(activeSessionId)
+    }
+
+    private fun performDeleteSession(sessionId: String) {
+        ChatHistoryStore.deleteSession(this, sessionId)
+        if (sessionId == activeSessionId) {
+            activeLiveHeaderTv = null
+            activeLiveBodyTv = null
+            activeLiveFreezeLogs = null
+            val next = ChatHistoryStore.getOrCreateActiveSession(this, "")
+            activeSessionId = next.id
+            prefs.lastSessionId = activeSessionId
+            renderSession(next)
+        }
+        drawerController.refreshSessions(activeSessionId)
+    }
+
+    private fun renderSession(session: ChatSession) {
+        chatContainer.removeAllViews()
+        hasPlaceholderCard = false
+        if (session.messages.isEmpty()) {
+            hasPlaceholderCard = true
+            if (!prefs.isSystemScanned) {
+                val scanReport = SystemScanner.scanAndSave(this, prefs)
+                appendAgentCard("Первичное сканирование системы завершено", scanReport)
+            } else {
+                appendAgentCard(
+                    "Готов к работе",
+                    "Системный индекс загружен. Напиши или продиктуй задачу — я знаю все установленные приложения и готов к действию."
+                )
+            }
+            return
+        }
+        session.messages.forEach { msg ->
+            if (msg.role == "user") {
+                appendUserBubble(msg.body)
+            } else {
+                appendAgentCard(
+                    msg.header.ifBlank { "Отчёт о выполнении" },
+                    msg.body,
+                    showCopyLogs = msg.detailedLogs.isNotBlank(),
+                    frozenLogs = msg.detailedLogs
+                )
+            }
+        }
+    }
+
+    private fun launchVoiceDictation() {
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ru-RU")
+            putExtra(RecognizerIntent.EXTRA_PROMPT, "Niobi: продиктуй задачу...")
+        }
+        try {
+            speechLauncher.launch(intent)
+        } catch (_: Exception) {
+            Toast.makeText(this, "Голосовой ввод недоступен на устройстве", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun appendDictatedText(spoken: String) {
+        val existing = goalInput.text?.toString() ?: ""
+        if (existing.isBlank()) {
+            goalInput.setText(spoken)
+            goalInput.setSelection(spoken.length)
+        } else {
+            val s1 = goalInput.selectionStart.coerceIn(0, existing.length)
+            val s2 = goalInput.selectionEnd.coerceIn(0, existing.length)
+            val start = minOf(s1, s2)
+            val end = maxOf(s1, s2)
+            val before = existing.substring(0, start)
+            val after = existing.substring(end)
+            val lead = if (before.isNotEmpty() && !before.last().isWhitespace()) " " else ""
+            val trail = if (after.isNotEmpty() && !after.first().isWhitespace()) " " else ""
+            val inserted = lead + spoken + trail
+            val updated = before + inserted + after
+            goalInput.setText(updated)
+            goalInput.setSelection((before + inserted).length.coerceAtMost(updated.length))
+        }
+        goalInput.requestFocus()
+    }
+
+    private fun createIconCircleButton(iconRes: Int, bgColor: Int, tintColor: Int, sizeDp: Int, iconSizeDp: Int): LinearLayout {
+        val btn = LinearLayout(this).apply {
+            gravity = Gravity.CENTER
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(bgColor)
+            }
+            layoutParams = LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp))
+            applySpringTouch(this)
+        }
+        btn.addView(ImageView(this).apply {
+            setImageResource(iconRes)
+            setColorFilter(tintColor)
+            layoutParams = LinearLayout.LayoutParams(dp(iconSizeDp), dp(iconSizeDp))
+        })
+        return btn
     }
 
     private fun createPillButton(label: String, bgColor: Int, fgColor: Int): TextView {
@@ -401,22 +587,8 @@ class MainActivity : AppCompatActivity() {
             gravity = Gravity.END or Gravity.CENTER_VERTICAL
             setPadding(dp(20), dp(6), 0, dp(6))
         }
-        val copyPromptBtn = TextView(this).apply {
-            this.text = "📋"
-            textSize = 13f
-            gravity = Gravity.CENTER
-            setPadding(dp(9), dp(7), dp(9), dp(7))
-            background = GradientDrawable().apply {
-                setColor(surfaceContainerHigh)
-                cornerRadius = dp(16).toFloat()
-            }
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                marginEnd = dp(6)
-            }
-            applySpringTouch(this)
+        val copyBtn = createIconCircleButton(R.drawable.ic_copy, pal.surfaceContainerHigh, pal.onSurfaceVariant, 34, 16).apply {
+            (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(6)
             setOnClickListener {
                 val cm = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
                 cm.setPrimaryClip(android.content.ClipData.newPlainText("Niobi Prompt", promptText))
@@ -426,33 +598,26 @@ class MainActivity : AppCompatActivity() {
         val bubble = TextView(this).apply {
             this.text = promptText
             textSize = 15f
-            setTextColor(onPrimaryColor)
+            setTextColor(pal.onPrimary)
             setPadding(dp(18), dp(13), dp(18), dp(13))
             background = GradientDrawable().apply {
-                setColor(primaryColor)
+                setColor(pal.primary)
                 cornerRadii = floatArrayOf(
-                    dp(24).toFloat(), dp(24).toFloat(),
-                    dp(24).toFloat(), dp(24).toFloat(),
-                    dp(6).toFloat(), dp(6).toFloat(),
-                    dp(24).toFloat(), dp(24).toFloat()
+                    dp(24).toFloat(), dp(24).toFloat(), dp(24).toFloat(), dp(24).toFloat(),
+                    dp(6).toFloat(), dp(6).toFloat(), dp(24).toFloat(), dp(24).toFloat()
                 )
             }
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                weight = 0f
-            }
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
             maxWidth = (resources.displayMetrics.widthPixels * 0.72f).toInt()
         }
-        wrapper.addView(copyPromptBtn)
+        wrapper.addView(copyBtn)
         wrapper.addView(bubble)
         chatContainer.addView(wrapper)
         scrollToBottom()
     }
 
     private fun startLiveReportCard() {
-        val (hTv, bTv, freezeFn) = createAgentCardViews("Выполнение задачи...", "Подготовка к запуску...", showCopyLogs = true)
+        val (hTv, bTv, freezeFn) = createAgentCardViews("Выполнение задачи...", "Подготовка к запуску...", true)
         activeLiveHeaderTv = hTv
         activeLiveBodyTv = bTv
         activeLiveFreezeLogs = freezeFn
@@ -473,14 +638,12 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(14), dp(16), dp(14))
             background = GradientDrawable().apply {
-                setColor(surfaceContainer)
+                setColor(pal.surfaceContainer)
                 cornerRadii = floatArrayOf(
-                    dp(24).toFloat(), dp(24).toFloat(),
-                    dp(24).toFloat(), dp(24).toFloat(),
-                    dp(24).toFloat(), dp(24).toFloat(),
-                    dp(6).toFloat(), dp(6).toFloat()
+                    dp(24).toFloat(), dp(24).toFloat(), dp(24).toFloat(), dp(24).toFloat(),
+                    dp(24).toFloat(), dp(24).toFloat(), dp(6).toFloat(), dp(6).toFloat()
                 )
-                setStroke(dp(1), outlineVariant)
+                setStroke(dp(1), pal.outlineVariant)
             }
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -491,22 +654,19 @@ class MainActivity : AppCompatActivity() {
                 marginEnd = dp(24)
             }
         }
-
         val headerTv = TextView(this).apply {
             text = header
             textSize = 13f
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            setTextColor(primaryColor)
+            setTextColor(pal.primary)
             setPadding(0, 0, 0, dp(6))
         }
-
         val bodyTv = TextView(this).apply {
             text = body
             textSize = 14.5f
             setLineSpacing(dp(2).toFloat(), 1.05f)
-            setTextColor(onSurface)
+            setTextColor(pal.onSurface)
         }
-
         card.addView(headerTv)
         card.addView(bodyTv)
 
@@ -515,18 +675,16 @@ class MainActivity : AppCompatActivity() {
                 text = "Скопировать логи"
                 textSize = 12f
                 typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-                setTextColor(onSecondaryContainer)
+                setTextColor(pal.onSecondaryContainer)
                 setPadding(dp(14), dp(7), dp(14), dp(7))
                 background = GradientDrawable().apply {
-                    setColor(secondaryContainer)
+                    setColor(pal.secondaryContainer)
                     cornerRadius = dp(16).toFloat()
                 }
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply {
-                    topMargin = dp(10)
-                }
+                ).apply { topMargin = dp(10) }
                 setOnClickListener {
                     val raw = frozenLogsSnapshot?.takeIf { it.isNotBlank() }
                         ?: AgentState.getDetailedLogSnapshot().ifBlank { bodyTv.text.toString() }
@@ -541,9 +699,7 @@ class MainActivity : AppCompatActivity() {
 
         chatContainer.addView(card)
         scrollToBottom()
-        return Triple(headerTv, bodyTv) { snapshot ->
-            frozenLogsSnapshot = snapshot
-        }
+        return Triple(headerTv, bodyTv) { snapshot -> frozenLogsSnapshot = snapshot }
     }
 
     private fun scrollToBottom() {
@@ -553,14 +709,10 @@ class MainActivity : AppCompatActivity() {
     private fun applySpringTouch(view: View) {
         view.setOnTouchListener { v, event ->
             when (event.action) {
-                MotionEvent.ACTION_DOWN -> {
-                    v.animate().scaleX(0.94f).scaleY(0.94f).setDuration(90).start()
-                }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    v.animate().scaleX(1f).scaleY(1f)
-                        .setInterpolator(OvershootInterpolator(2.2f))
-                        .setDuration(220).start()
-                }
+                MotionEvent.ACTION_DOWN -> v.animate().scaleX(0.94f).scaleY(0.94f).setDuration(90).start()
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> v.animate().scaleX(1f).scaleY(1f)
+                    .setInterpolator(OvershootInterpolator(2.2f))
+                    .setDuration(220).start()
             }
             false
         }
@@ -574,37 +726,30 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun isNotificationListenerEnabled(): Boolean {
-        return try {
-            val flat = Settings.Secure.getString(contentResolver, "enabled_notification_listeners") ?: ""
-            flat.contains(packageName)
-        } catch (_: Exception) {
-            false
-        }
-    }
+    private fun isNotificationListenerEnabled(): Boolean = try {
+        (Settings.Secure.getString(contentResolver, "enabled_notification_listeners") ?: "").contains(packageName)
+    } catch (_: Exception) { false }
 
     private fun showPermissionsDialog() {
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(20), dp(20), dp(16))
             background = GradientDrawable().apply {
-                setColor(bgSurface)
+                setColor(pal.bgSurface)
                 cornerRadius = dp(28).toFloat()
-                setStroke(dp(1), outlineVariant)
+                setStroke(dp(1), pal.outlineVariant)
             }
         }
-
         container.addView(TextView(this).apply {
             text = "Права Niobi"
             textSize = 20f
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            setTextColor(onSurface)
+            setTextColor(pal.onSurface)
         })
-
         container.addView(TextView(this).apply {
             text = "Нажми на пункт, чтобы открыть нужный раздел системы"
             textSize = 12.5f
-            setTextColor(onSurfaceVariant)
+            setTextColor(pal.onSurfaceVariant)
             setPadding(0, dp(4), 0, dp(14))
         })
 
@@ -616,21 +761,16 @@ class MainActivity : AppCompatActivity() {
                 gravity = Gravity.CENTER_VERTICAL
                 setPadding(dp(14), dp(12), dp(14), dp(12))
                 background = GradientDrawable().apply {
-                    setColor(surfaceContainer)
+                    setColor(pal.surfaceContainer)
                     cornerRadius = dp(20).toFloat()
-                    setStroke(dp(1), outlineVariant)
+                    setStroke(dp(1), pal.outlineVariant)
                 }
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply {
-                    bottomMargin = dp(8)
-                }
+                ).apply { bottomMargin = dp(8) }
                 applySpringTouch(this)
-                setOnClickListener {
-                    dialog?.dismiss()
-                    action()
-                }
+                setOnClickListener { dialog?.dismiss(); action() }
             }
             val textCol = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
@@ -642,29 +782,18 @@ class MainActivity : AppCompatActivity() {
                 text = title
                 textSize = 14f
                 typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-                setTextColor(onSurface)
+                setTextColor(pal.onSurface)
             })
             textCol.addView(TextView(this).apply {
                 text = desc
                 textSize = 12f
-                setTextColor(onSurfaceVariant)
+                setTextColor(pal.onSurfaceVariant)
             })
-            val badgeText = when (granted) {
-                true -> "Вкл"
-                false -> "Нужно"
-                null -> "Открыть"
-            }
-            val badgeBg = when (granted) {
-                true -> Color.parseColor("#B5F1CC")
-                false -> Color.parseColor("#F2B8B5")
-                null -> secondaryContainer
-            }
-            val badgeFg = when (granted) {
-                true -> Color.parseColor("#0F3822")
-                false -> Color.parseColor("#601410")
-                null -> onSecondaryContainer
-            }
-            val badge = TextView(this).apply {
+            val badgeText = when (granted) { true -> "Вкл"; false -> "Нужно"; null -> "Открыть" }
+            val badgeBg = when (granted) { true -> Color.parseColor("#B5F1CC"); false -> Color.parseColor("#F2B8B5"); null -> pal.secondaryContainer }
+            val badgeFg = when (granted) { true -> Color.parseColor("#0F3822"); false -> Color.parseColor("#601410"); null -> pal.onSecondaryContainer }
+            row.addView(textCol)
+            row.addView(TextView(this).apply {
                 text = badgeText
                 textSize = 11.5f
                 typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
@@ -674,56 +803,33 @@ class MainActivity : AppCompatActivity() {
                     setColor(badgeBg)
                     cornerRadius = dp(14).toFloat()
                 }
-            }
-            row.addView(textCol)
-            row.addView(badge)
+            })
             container.addView(row)
         }
 
-        addPermRow(
-            "Спец. возможности",
-            "Чтение экрана и нажатия в приложениях",
-            AgentAccessibilityService.instance != null
-        ) {
+        addPermRow("Спец. возможности", "Чтение экрана и нажатия в приложениях", AgentAccessibilityService.instance != null) {
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
         }
-        addPermRow(
-            "Поверх других окон",
-            "Плавающий пульт управления Niobi",
-            Settings.canDrawOverlays(this)
-        ) {
+        addPermRow("Поверх других окон", "Плавающий пульт управления Niobi", Settings.canDrawOverlays(this)) {
             startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
         }
-        addPermRow(
-            "Доступ к уведомлениям",
-            "Отслеживание входящих ответов в фоне",
-            isNotificationListenerEnabled()
-        ) {
+        addPermRow("Доступ к уведомлениям", "Отслеживание входящих ответов в фоне", isNotificationListenerEnabled()) {
             startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
         }
-        addPermRow(
-            "Автозапуск и батарея",
-            "Ограничения фона в OriginOS",
-            null
-        ) {
+        addPermRow("Автозапуск и батарея", "Ограничения фона в OriginOS", null) {
             startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
         }
 
-        val closeBtn = createPillButton("Готово", primaryColor, onPrimaryColor).apply {
+        container.addView(createPillButton("Готово", pal.primary, pal.onPrimary).apply {
             gravity = Gravity.CENTER
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                topMargin = dp(8)
-            }
+            ).apply { topMargin = dp(8) }
             setOnClickListener { dialog?.dismiss() }
-        }
-        container.addView(closeBtn)
+        })
 
-        dialog = AlertDialog.Builder(this)
-            .setView(container)
-            .create()
+        dialog = AlertDialog.Builder(this).setView(container).create()
         dialog.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
         dialog.show()
     }

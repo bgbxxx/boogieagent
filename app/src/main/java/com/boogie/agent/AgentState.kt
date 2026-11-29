@@ -69,6 +69,13 @@ object AgentState {
     private val _finalReport = MutableStateFlow<TaskReport?>(null)
     val finalReport: StateFlow<TaskReport?> = _finalReport
 
+    private val _historyRevision = MutableStateFlow(0)
+    val historyRevision: StateFlow<Int> = _historyRevision
+
+    fun notifyHistoryChanged() {
+        _historyRevision.value = _historyRevision.value + 1
+    }
+
     @Volatile var currentGoal: String = ""
     @Volatile var expectedSender: String = ""
     @Volatile var expectedPackage: String = ""

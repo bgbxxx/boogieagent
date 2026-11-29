@@ -1,0 +1,220 @@
+package com.boogie.agent
+
+import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.util.UUID
+
+data class ChatMessage(
+    val role: String,
+    val header: String = "",
+    val body: String = "",
+    val detailedLogs: String = "",
+    val timestamp: Long = System.currentTimeMillis()
+)
+
+data class ChatSession(
+    val id: String,
+    var title: String,
+    val createdAt: Long,
+    var updatedAt: Long,
+    val messages: MutableList<ChatMessage>
+)
+
+object ChatHistoryStore {
+    private const val FILE_NAME = "niobi_sessions.json"
+    private const val MAX_SESSIONS = 60
+    private const val MAX_LOG_CHARS = 180_000
+
+    private val lock = Any()
+    private var cache: MutableList<ChatSession>? = null
+
+    private fun getFile(context: Context): File = File(context.applicationContext.filesDir, FILE_NAME)
+
+    private fun ensureLoaded(context: Context): MutableList<ChatSession> {
+        cache?.let { return it }
+        val file = getFile(context)
+        val loaded = mutableListOf<ChatSession>()
+        if (file.exists()) {
+            try {
+                val arr = JSONArray(file.readText(Charsets.UTF_8))
+                for (i in 0 until arr.length()) {
+                    arr.optJSONObject(i)?.let { loaded.add(sessionFromJson(it)) }
+                }
+            } catch (_: Exception) {}
+        }
+        loaded.sortByDescending { it.updatedAt }
+        cache = loaded
+        return loaded
+    }
+
+    private fun persistLocked(context: Context, list: List<ChatSession>) {
+        try {
+            val arr = JSONArray()
+            list.take(MAX_SESSIONS).forEach { arr.put(sessionToJson(it)) }
+            val file = getFile(context)
+            val tmp = File(file.parentFile, "$FILE_NAME.tmp")
+            tmp.writeText(arr.toString(), Charsets.UTF_8)
+            if (!tmp.renameTo(file)) {
+                file.writeText(arr.toString(), Charsets.UTF_8)
+                tmp.delete()
+            }
+        } catch (_: Exception) {}
+    }
+
+    private fun sessionToJson(s: ChatSession): JSONObject {
+        val msgs = JSONArray()
+        s.messages.forEach { m ->
+            msgs.put(JSONObject().apply {
+                put("role", m.role)
+                put("header", m.header)
+                put("body", m.body)
+                put("detailedLogs", m.detailedLogs.take(MAX_LOG_CHARS))
+                put("timestamp", m.timestamp)
+            })
+        }
+        return JSONObject().apply {
+            put("id", s.id)
+            put("title", s.title)
+            put("createdAt", s.createdAt)
+            put("updatedAt", s.updatedAt)
+            put("messages", msgs)
+        }
+    }
+
+    private fun sessionFromJson(obj: JSONObject): ChatSession {
+        val id = obj.optString("id", "").ifBlank { UUID.randomUUID().toString() }
+        val title = obj.optString("title", "Новый чат").ifBlank { "Новый чат" }
+        val createdAt = obj.optLong("createdAt", System.currentTimeMillis())
+        val updatedAt = obj.optLong("updatedAt", createdAt)
+        val msgs = mutableListOf<ChatMessage>()
+        val arr = obj.optJSONArray("messages")
+        if (arr != null) {
+            for (i in 0 until arr.length()) {
+                val m = arr.optJSONObject(i) ?: continue
+                msgs.add(
+                    ChatMessage(
+                        role = m.optString("role", "agent"),
+                        header = m.optString("header", ""),
+                        body = m.optString("body", ""),
+                        detailedLogs = m.optString("detailedLogs", ""),
+                        timestamp = m.optLong("timestamp", updatedAt)
+                    )
+                )
+            }
+        }
+        return ChatSession(id, title, createdAt, updatedAt, msgs)
+    }
+
+    fun getAllSessions(context: Context): List<ChatSession> = synchronized(lock) {
+        ensureLoaded(context).map { it.copy(messages = it.messages.toMutableList()) }
+    }
+
+    fun getSession(context: Context, sessionId: String): ChatSession? = synchronized(lock) {
+        ensureLoaded(context).firstOrNull { it.id == sessionId }
+            ?.let { it.copy(messages = it.messages.toMutableList()) }
+    }
+
+    fun createNewSession(context: Context): ChatSession {
+        synchronized(lock) {
+            val list = ensureLoaded(context)
+            val existingEmpty = list.firstOrNull { it.messages.isEmpty() }
+            if (existingEmpty != null) {
+                existingEmpty.updatedAt = System.currentTimeMillis()
+                list.sortByDescending { it.updatedAt }
+                persistLocked(context, list)
+                return existingEmpty.copy(messages = mutableListOf())
+            }
+            val now = System.currentTimeMillis()
+            val fresh = ChatSession(UUID.randomUUID().toString(), "Новый чат", now, now, mutableListOf())
+            list.add(0, fresh)
+            if (list.size > MAX_SESSIONS) list.subList(MAX_SESSIONS, list.size).clear()
+            persistLocked(context, list)
+            return fresh.copy(messages = mutableListOf())
+        }
+    }
+
+    fun getOrCreateActiveSession(context: Context, preferredId: String): ChatSession {
+        synchronized(lock) {
+            val list = ensureLoaded(context)
+            val found = if (preferredId.isNotBlank()) list.firstOrNull { it.id == preferredId } else null
+            if (found != null) return found.copy(messages = found.messages.toMutableList())
+            if (list.isNotEmpty()) return list.first().copy(messages = list.first().messages.toMutableList())
+            val now = System.currentTimeMillis()
+            val fresh = ChatSession(UUID.randomUUID().toString(), "Новый чат", now, now, mutableListOf())
+            list.add(0, fresh)
+            persistLocked(context, list)
+            return fresh.copy(messages = mutableListOf())
+        }
+    }
+
+    fun appendUserMessage(context: Context, sessionId: String, text: String) {
+        synchronized(lock) {
+            val list = ensureLoaded(context)
+            val now = System.currentTimeMillis()
+            val session = list.firstOrNull { it.id == sessionId } ?: ChatSession(
+                sessionId, "Новый чат", now, now, mutableListOf()
+            ).also { list.add(0, it) }
+
+            if (session.title == "Новый чат" || session.messages.none { it.role == "user" }) {
+                val cleanTitle = text.replace("\n", " ").replace(Regex("\\s+"), " ").trim()
+                session.title = if (cleanTitle.length > 38) cleanTitle.take(38) + "…" else cleanTitle.ifEmpty { "Чат" }
+            }
+            session.messages.add(ChatMessage(role = "user", body = text, timestamp = now))
+            session.updatedAt = now
+            list.sortByDescending { it.updatedAt }
+            persistLocked(context, list)
+        }
+    }
+
+    fun appendAgentReport(context: Context, sessionId: String, header: String, body: String, detailedLogs: String) {
+        synchronized(lock) {
+            val list = ensureLoaded(context)
+            val now = System.currentTimeMillis()
+            val session = list.firstOrNull { it.id == sessionId } ?: return
+            session.messages.add(
+                ChatMessage("agent", header, body, detailedLogs.take(MAX_LOG_CHARS), now)
+            )
+            session.updatedAt = now
+            list.sortByDescending { it.updatedAt }
+            persistLocked(context, list)
+        }
+    }
+
+    fun deleteSession(context: Context, sessionId: String) {
+        synchronized(lock) {
+            val list = ensureLoaded(context)
+            list.removeAll { it.id == sessionId }
+            persistLocked(context, list)
+        }
+    }
+
+    fun exportToJsonArray(context: Context): JSONArray = synchronized(lock) {
+        val arr = JSONArray()
+        ensureLoaded(context).forEach { s ->
+            if (s.messages.isNotEmpty()) arr.put(sessionToJson(s))
+        }
+        arr
+    }
+
+    fun importFromJsonArray(context: Context, arr: JSONArray): Int = synchronized(lock) {
+        val list = ensureLoaded(context)
+        var imported = 0
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val incoming = sessionFromJson(obj)
+            val idx = list.indexOfFirst { it.id == incoming.id }
+            if (idx >= 0) {
+                if (incoming.updatedAt >= list[idx].updatedAt) list[idx] = incoming
+            } else {
+                list.add(incoming)
+            }
+            imported++
+        }
+        list.sortByDescending { it.updatedAt }
+        if (list.size > MAX_SESSIONS) list.subList(MAX_SESSIONS, list.size).clear()
+        persistLocked(context, list)
+        imported
+    }
+}
