@@ -38,6 +38,11 @@ class MainActivity : AppCompatActivity() {
     private lateinit var scrollView: ScrollView
     private lateinit var goalInput: EditText
     private lateinit var subtitleTv: TextView
+    private lateinit var chipsScrollRef: View
+    private lateinit var inputDockRef: View
+    private var swipeStartX = 0f
+    private var swipeStartY = 0f
+    private var swipeTracking = false
 
     private var activeSessionId: String = ""
     private var activeTaskSessionId: String? = null
@@ -206,6 +211,7 @@ class MainActivity : AppCompatActivity() {
             chipsRow.addView(chip)
         }
         chipsScroll.addView(chipsRow)
+        chipsScrollRef = chipsScroll
 
         // Bottom Input Dock
         val inputDock = LinearLayout(this).apply {
@@ -263,6 +269,7 @@ class MainActivity : AppCompatActivity() {
         inputDock.addView(goalInput)
         inputDock.addView(micBtn)
         inputDock.addView(runBtn)
+        inputDockRef = inputDock
 
         // Control Bar
         val controlBar = LinearLayout(this).apply {
@@ -434,6 +441,49 @@ class MainActivity : AppCompatActivity() {
             intent.removeExtra(EXTRA_LAUNCH_VOICE)
             window.decorView.post { launchVoiceDictation() }
         }
+    }
+
+    private fun isPointInsideView(view: View, rawX: Float, rawY: Float): Boolean {
+        val loc = IntArray(2)
+        view.getLocationOnScreen(loc)
+        val x = rawX.toInt()
+        val y = rawY.toInt()
+        return x >= loc[0] && x <= loc[0] + view.width && y >= loc[1] && y <= loc[1] + view.height
+    }
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (::drawerLayout.isInitialized && !drawerLayout.isDrawerOpen(GravityCompat.START)) {
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    val inChips = ::chipsScrollRef.isInitialized && isPointInsideView(chipsScrollRef, ev.rawX, ev.rawY)
+                    val inDock = ::inputDockRef.isInitialized && isPointInsideView(inputDockRef, ev.rawX, ev.rawY)
+                    swipeTracking = !inChips && !inDock
+                    swipeStartX = ev.rawX
+                    swipeStartY = ev.rawY
+                }
+                MotionEvent.ACTION_POINTER_DOWN -> swipeTracking = false
+                MotionEvent.ACTION_MOVE -> {
+                    if (swipeTracking) {
+                        val dx = ev.rawX - swipeStartX
+                        val dy = ev.rawY - swipeStartY
+                        if (kotlin.math.abs(dy) > dp(24) || dx < -dp(20)) {
+                            swipeTracking = false
+                        } else if (dx > dp(44) && dx > kotlin.math.abs(dy) * 1.5f) {
+                            swipeTracking = false
+                            val cancel = MotionEvent.obtain(ev).apply { action = MotionEvent.ACTION_CANCEL }
+                            super.dispatchTouchEvent(cancel)
+                            cancel.recycle()
+                            drawerLayout.openDrawer(GravityCompat.START)
+                            return true
+                        }
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> swipeTracking = false
+            }
+        } else {
+            swipeTracking = false
+        }
+        return super.dispatchTouchEvent(ev)
     }
 
     override fun onResume() {

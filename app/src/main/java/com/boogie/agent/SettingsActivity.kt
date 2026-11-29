@@ -493,9 +493,59 @@ class SettingsActivity : AppCompatActivity() {
         }
         content.addView(bottomSaveBtn)
 
+        root.clipChildren = false
+        topBar.clipChildren = false
+        topBar.clipToPadding = false
+
+        var topSaveHidden = false
+        fun updateTopSaveVisibility(animate: Boolean) {
+            if (bottomSaveBtn.height == 0 || scroll.height == 0) return
+            val scrollBottom = scroll.scrollY + scroll.height
+            val shouldHide = scrollBottom >= bottomSaveBtn.top + dp(18)
+            if (shouldHide == topSaveHidden) return
+            topSaveHidden = shouldHide
+            val offX = (topSaveBtn.width.coerceAtLeast(dp(110)) + dp(36)).toFloat()
+            topSaveBtn.animate().cancel()
+            if (!animate) {
+                topSaveBtn.translationX = if (shouldHide) offX else 0f
+                topSaveBtn.alpha = if (shouldHide) 0f else 1f
+                topSaveBtn.scaleX = if (shouldHide) 0.85f else 1f
+                topSaveBtn.scaleY = if (shouldHide) 0.85f else 1f
+                topSaveBtn.isClickable = !shouldHide
+                topSaveBtn.isEnabled = !shouldHide
+                return
+            }
+            if (shouldHide) {
+                topSaveBtn.isClickable = false
+                topSaveBtn.isEnabled = false
+                topSaveBtn.animate()
+                    .translationX(offX)
+                    .alpha(0f)
+                    .scaleX(0.85f)
+                    .scaleY(0.85f)
+                    .setInterpolator(android.view.animation.AnticipateInterpolator(1.8f))
+                    .setDuration(260L)
+                    .start()
+            } else {
+                topSaveBtn.isClickable = true
+                topSaveBtn.isEnabled = true
+                topSaveBtn.animate()
+                    .translationX(0f)
+                    .alpha(1f)
+                    .scaleX(1f)
+                    .scaleY(1f)
+                    .setInterpolator(OvershootInterpolator(1.6f))
+                    .setDuration(320L)
+                    .start()
+            }
+        }
+
         scroll.addView(content)
         root.addView(scroll)
         setContentView(root)
+        scroll.setOnScrollChangeListener { _, _, _, _, _ -> updateTopSaveVisibility(true) }
+        scroll.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> updateTopSaveVisibility(true) }
+        scroll.post { updateTopSaveVisibility(false) }
     }
 
     private fun showImportConfirmDialog(preview: BackupPreview) {
