@@ -215,6 +215,19 @@ class SettingsActivity : AppCompatActivity() {
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
                 )
+                if (maxL > 1) {
+                    isVerticalScrollBarEnabled = true
+                    overScrollMode = View.OVER_SCROLL_ALWAYS
+                    scrollBarStyle = View.SCROLLBARS_INSIDE_INSET
+                    setOnTouchListener { v, event ->
+                        if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+                            v.parent?.requestDisallowInterceptTouchEvent(false)
+                        } else if (v.canScrollVertically(-1) || v.canScrollVertically(1)) {
+                            v.parent?.requestDisallowInterceptTouchEvent(true)
+                        }
+                        false
+                    }
+                }
             }
         }
 
