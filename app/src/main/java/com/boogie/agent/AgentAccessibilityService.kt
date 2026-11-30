@@ -52,6 +52,8 @@ class AgentAccessibilityService : AccessibilityService() {
     private var hasCompletedWaitReply: Boolean = false
     private var agentTargetPackage: String = ""
     private var lastMiniWindowBounds: Rect = Rect()
+    @Volatile private var pendingMiniWindowApply: Boolean = false
+    @Volatile private var modeChangedAtMs: Long = 0L
     @Volatile private var userMiniWindowPauseUntilMs: Long = 0L
     @Volatile private var isAgentPerformingAction: Boolean = false
     @Volatile private var agentActionFinishedAtMs: Long = 0L
@@ -82,10 +84,30 @@ class AgentAccessibilityService : AccessibilityService() {
     fun onWindowModeChanged(mode: WindowMode) {
         if (mode == WindowMode.FULLSCREEN) {
             lastMiniWindowBounds = Rect()
-        } else if (mode == WindowMode.FREEFORM) {
-            lastMiniWindowBounds = getMiniWindowBounds()
+            pendingMiniWindowApply = false
+        } else {
+            if (mode == WindowMode.FREEFORM) {
+                lastMiniWindowBounds = getMiniWindowBounds()
+            }
+            pendingMiniWindowApply = true
+            modeChangedAtMs = System.currentTimeMillis()
         }
         AgentState.addLog("Режим окна: ${mode.label}")
+    }
+
+    private suspend fun applyPendingMiniWindowIfReady(fromPauseResume: Boolean) {
+        if (!pendingMiniWindowApply) return
+        if (!fromPauseResume && (System.currentTimeMillis() - modeChangedAtMs) < 1200L) return
+        pendingMiniWindowApply = false
+        if (AgentState.windowMode != WindowMode.FULLSCREEN) {
+            isAgentPerformingAction = true
+            try {
+                ensureMiniWindowIfNeeded()
+            } finally {
+                isAgentPerformingAction = false
+                agentActionFinishedAtMs = System.currentTimeMillis()
+            }
+        }
     }
 
     private fun buildLaunchOptionsBundle(): Bundle? {
@@ -271,8 +293,17 @@ class AgentAccessibilityService : AccessibilityService() {
         val rect = Rect()
         root.getBoundsInScreen(rect)
         if (mode == WindowMode.FREEFORM) {
-            if (isWindowFloating(rect)) lastMiniWindowBounds = rect
-            AgentState.addDetailedOnly("[MINI] Режим Freeform: $pkg (${rect.left},${rect.top}-${rect.right},${rect.bottom})")
+            if (isWindowFloating(rect)) {
+                lastMiniWindowBounds = rect
+                AgentState.addDetailedOnly("[MINI] Уже в окне (Freeform): $pkg (${rect.left},${rect.top}-${rect.right},${rect.bottom})")
+            } else {
+                AgentState.addDetailedOnly("[MINI] Перевожу $pkg в Freeform (wm=5)...")
+                launchAppSmart(pkg)
+                delay(700L)
+                val afterRect = Rect().also { getActiveRootWindow()?.getBoundsInScreen(it) }
+                if (isWindowFloating(afterRect)) lastMiniWindowBounds = afterRect
+                AgentState.addDetailedOnly("[MINI] Итог Freeform: rect=${afterRect.left},${afterRect.top}-${afterRect.right},${afterRect.bottom} floating=${isWindowFloating(afterRect)}")
+            }
             return
         }
         if (isWindowFloating(rect)) {
@@ -752,10 +783,13 @@ class AgentAccessibilityService : AccessibilityService() {
         var wokeByMessage = false
 
         while (currentCoroutineContext().isActive && remainingMs > 0L) {
+            var wasPaused = false
             while (currentCoroutineContext().isActive && AgentState.status.value == Status.PAUSED) {
+                wasPaused = true
                 delay(250L)
             }
             if (!currentCoroutineContext().isActive) return
+            applyPendingMiniWindowIfReady(fromPauseResume = wasPaused)
 
             if (wakeOnIncoming && lastIncomingMessageMs > baselineIncomingMs) {
                 wokeByMessage = true
@@ -908,6 +942,7 @@ class AgentAccessibilityService : AccessibilityService() {
             AgentState.reset()
             hasSentMessageInTask = false
             blockedPrematureDoneCount = 0
+            pendingMiniWindowApply = false
             AgentState.currentGoal = goal
             AgentState.addLog("Принял задачу: $goal")
             logSessionDiagnostics()
@@ -1062,10 +1097,13 @@ class AgentAccessibilityService : AccessibilityService() {
         repeatCount = 0
         val dm = resources.displayMetrics
         while (currentCoroutineContext().isActive && AgentState.stepCount < MAX_STEPS) {
+            var wasPaused = false
             while (currentCoroutineContext().isActive && AgentState.status.value == Status.PAUSED) {
+                wasPaused = true
                 delay(250L)
             }
             if (!currentCoroutineContext().isActive) return
+            applyPendingMiniWindowIfReady(fromPauseResume = wasPaused)
             AgentState.stepCount++
             val activeRoot = getActiveRootWindow()
             val activePkg = activeRoot?.packageName?.toString() ?: "null"
@@ -1140,10 +1178,13 @@ class AgentAccessibilityService : AccessibilityService() {
                     break
                 }
 
+                var wasPausedBeforeAct = false
                 while (currentCoroutineContext().isActive && AgentState.status.value == Status.PAUSED) {
-                delay(250L)
-            }
-            while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMiniWindowPauseUntilMs) {
+                    wasPausedBeforeAct = true
+                    delay(250L)
+                }
+                applyPendingMiniWindowIfReady(fromPauseResume = wasPausedBeforeAct)
+while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMiniWindowPauseUntilMs) {
                 delay(150L)
             }
             val actStartMs = System.currentTimeMillis()
