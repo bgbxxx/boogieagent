@@ -38,6 +38,8 @@ class AgentAccessibilityService : AccessibilityService() {
     private lateinit var gemini: GeminiApiClient
     private var lastTypedText: String = ""
     private var lastTypedTargetY: Int = 0
+    private var hasSentMessageInTask: Boolean = false
+    private var blockedPrematureDoneCount: Int = 0
     private var lastActionSig: String = ""
     private var repeatCount: Int = 0
     @Volatile private var uiUpdateSignal: CompletableDeferred<Unit>? = null
@@ -224,7 +226,8 @@ class AgentAccessibilityService : AccessibilityService() {
     private suspend fun performGestureSwipeWithHold(
         x1: Int, y1: Int, x2: Int, y2: Int, moveMs: Long, holdMs: Long
     ): Boolean {
-        OverlayService.instance?.setPassThrough(true)
+        val needPass = OverlayService.instance?.intersectsSegment(x1, y1, x2, y2) == true
+        if (needPass) OverlayService.instance?.setPassThrough(true)
         return try {
             val movePath = Path().apply {
                 moveTo(x1.toFloat(), y1.toFloat())
@@ -248,7 +251,7 @@ class AgentAccessibilityService : AccessibilityService() {
             AgentState.addDetailedOnly("[MINI] Gesture err: ${e.javaClass.simpleName}: ${e.message}")
             false
         } finally {
-            OverlayService.instance?.setPassThrough(false)
+            if (needPass) OverlayService.instance?.setPassThrough(false)
         }
     }
 
@@ -861,6 +864,8 @@ class AgentAccessibilityService : AccessibilityService() {
         loopJob?.cancel()
         if (incomingReply == null) {
             AgentState.reset()
+            hasSentMessageInTask = false
+            blockedPrematureDoneCount = 0
             AgentState.currentGoal = goal
             AgentState.addLog("Принял задачу: $goal")
             logSessionDiagnostics()
@@ -1157,19 +1162,30 @@ class AgentAccessibilityService : AccessibilityService() {
             }
             "web_search" -> {
                 val cleanUrl = action.text.trim()
-                if (cleanUrl.equals("tg://resolve?domain=", ignoreCase = true)) {
-                    agentTargetPackage = "telegram"
-                    val ok = launchAppSmart("com.exteragram.messenger")
-                    AgentState.addLog(if (ok) "Открыл ExteraGram" else "Не удалось открыть ExteraGram")
-                    waitForUiUpdate(1100L, 160L)
-                    if (ok) ensureMiniWindowIfNeeded()
-                    return true
+                val tgHandle = when {
+                    cleanUrl.startsWith("tg://resolve", ignoreCase = true) ->
+                        Regex("domain=([^&\\s]+)", RegexOption.IGNORE_CASE).find(cleanUrl)?.groupValues?.get(1)?.trim() ?: ""
+                    cleanUrl.contains("t.me/", ignoreCase = true) && !cleanUrl.contains("t.me/+") ->
+                        Regex("t\\.me/([A-Za-z0-9_]+)", RegexOption.IGNORE_CASE).find(cleanUrl)?.groupValues?.get(1)?.trim() ?: ""
+                    else -> null
+                }
+                if (tgHandle != null) {
+                    val allowedSource = (AgentState.currentGoal + "\n" + prefs.userMemory).lowercase()
+                    if (tgHandle.isEmpty() || !allowedSource.contains(tgHandle.lowercase())) {
+                        agentTargetPackage = "telegram"
+                        val ok = launchAppSmart("com.exteragram.messenger")
+                        AgentState.addDetailedOnly("[GUARD] Заблокирован выдуманный диплинк: $cleanUrl")
+                        AgentState.addLog(if (ok) "Юзернейм @$tgHandle не указан в задаче/памяти — открыл ExteraGram для поиска по имени" else "Не удалось открыть ExteraGram")
+                        waitForUiUpdate(1100L, 160L)
+                        if (ok) ensureMiniWindowIfNeeded()
+                        return true
+                    }
                 }
                 if (cleanUrl.startsWith("tg://")) agentTargetPackage = "telegram"
                 else if (cleanUrl.startsWith("vk://")) agentTargetPackage = "vkontakte"
                 val ok = executeWebSearch(cleanUrl)
-                val isDeepLink = action.text.startsWith("tg://") || action.text.startsWith("vk://")
-                AgentState.addLog(if (ok) (if (isDeepLink) "Открыл диалог по ссылке: ${action.text}" else "Открыл в браузере: ${action.text}") else "Не удалось открыть ссылку")
+                val isDeepLink = cleanUrl.startsWith("tg://") || cleanUrl.startsWith("vk://")
+                AgentState.addLog(if (ok) (if (isDeepLink) "Открыл диалог по ссылке: $cleanUrl" else "Открыл в браузере: $cleanUrl") else "Не удалось открыть ссылку")
                 waitForUiUpdate(if (isDeepLink) 1700L else 1200L, if (isDeepLink) 550L else 180L)
                 if (ok) ensureMiniWindowIfNeeded()
                 return true
@@ -1194,6 +1210,7 @@ class AgentAccessibilityService : AccessibilityService() {
                 performSmartClick(action.nodeId, action.x, action.y)
                 if (bypassedApproval) {
                     AgentState.addLog("Отправил сообщение: «$lastTypedText»")
+                    hasSentMessageInTask = true
                     lastTypedText = ""
                 }
                 if (wasSend) waitForUiUpdate(1100L, 160L)
@@ -1244,6 +1261,7 @@ class AgentAccessibilityService : AccessibilityService() {
                                 if (!stillHasText) {
                                     lastTypedText = ""
                                     AgentState.addLog("Автоматически нажал кнопку отправки")
+                    hasSentMessageInTask = true
                                 } else {
                                     AgentState.addLog("СИСТЕМА: Нажал кнопку рядом с полем, но текст «$lastTypedText» всё ещё не отправлен! Найди и нажми кнопку отправки вручную.")
                                 }
@@ -1306,6 +1324,7 @@ class AgentAccessibilityService : AccessibilityService() {
                                 dispatchGestureTap(r.centerX(), r.centerY())
                             }
                             AgentState.addLog("Доотправил сообщение перед ожиданием ответа")
+                    hasSentMessageInTask = true
                             lastTypedText = ""
                             waitForUiUpdate(800L, 250L)
                         }
@@ -1340,6 +1359,14 @@ class AgentAccessibilityService : AccessibilityService() {
                     AgentState.addDetailedOnly("[GUARD] Заблокировал done — задача активна до ручной остановки пользователем")
                     AgentState.stepCount = (AgentState.stepCount - 1).coerceAtLeast(0)
                     performSmartWait(60, wakeOnIncoming = true)
+                    return true
+                }
+                val wantsSendMsg = goalL.contains("напиши") || goalL.contains("отправ") ||
+                    goalL.contains("скинь") || goalL.contains("передай")
+                if (wantsSendMsg && !hasSentMessageInTask && blockedPrematureDoneCount < 2) {
+                    blockedPrematureDoneCount++
+                    AgentState.addDetailedOnly("[GUARD] Заблокирован преждевременный done — сообщение не отправлено ($blockedPrematureDoneCount/2)")
+                    AgentState.addLog("СИСТЕМА: Сообщение ещё НЕ отправлено! Сначала введи текст в чат через \"type\" и отправь его, только потом вызывай \"done\".")
                     return true
                 }
                 val stayInChat = goalL.contains("не выходи") || goalL.contains("останься") ||
@@ -1631,6 +1658,7 @@ class AgentAccessibilityService : AccessibilityService() {
                 sendNode.getBoundsInScreen(rect)
                 if (kotlin.math.abs(rect.centerX() - x) < 250 && kotlin.math.abs(rect.centerY() - y) < 250) {
                     val nativeOk = sendNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                    hasSentMessageInTask = true
                     AgentState.addDetailedOnly("[CLICK] magnet-send id=${sendNode.viewIdResourceName} desc=${sendNode.contentDescription} rect=${rect.left},${rect.top}-${rect.right},${rect.bottom} native=$nativeOk")
                     if (!nativeOk) {
                         dispatchGestureTap(rect.centerX(), rect.centerY())
@@ -1674,20 +1702,21 @@ class AgentAccessibilityService : AccessibilityService() {
     }
 
     private fun dispatchGestureTap(x: Int, y: Int) {
-        OverlayService.instance?.setPassThrough(true)
+        val needPass = OverlayService.instance?.intersectsPoint(x, y) == true
+        if (needPass) OverlayService.instance?.setPassThrough(true)
         val path = Path().apply { moveTo(x.toFloat(), y.toFloat()) }
         val gesture = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(path, 0, 120))
             .build()
         val dispatched = dispatchGesture(gesture, object : GestureResultCallback() {
             override fun onCompleted(gestureDescription: GestureDescription?) {
-                OverlayService.instance?.setPassThrough(false)
+                if (needPass) OverlayService.instance?.setPassThrough(false)
             }
             override fun onCancelled(gestureDescription: GestureDescription?) {
-                OverlayService.instance?.setPassThrough(false)
+                if (needPass) OverlayService.instance?.setPassThrough(false)
             }
         }, null)
-        if (!dispatched) {
+        if (!dispatched && needPass) {
             OverlayService.instance?.setPassThrough(false)
         }
     }
@@ -1773,7 +1802,8 @@ class AgentAccessibilityService : AccessibilityService() {
     }
 
     private fun performSwipe(x1: Int, y1: Int, x2: Int, y2: Int) {
-        OverlayService.instance?.setPassThrough(true)
+        val needPass = OverlayService.instance?.intersectsSegment(x1, y1, x2, y2) == true
+        if (needPass) OverlayService.instance?.setPassThrough(true)
         val path = Path().apply {
             moveTo(x1.toFloat(), y1.toFloat())
             lineTo(x2.toFloat(), y2.toFloat())
@@ -1783,13 +1813,13 @@ class AgentAccessibilityService : AccessibilityService() {
             .build()
         val dispatched = dispatchGesture(gesture, object : GestureResultCallback() {
             override fun onCompleted(gestureDescription: GestureDescription?) {
-                OverlayService.instance?.setPassThrough(false)
+                if (needPass) OverlayService.instance?.setPassThrough(false)
             }
             override fun onCancelled(gestureDescription: GestureDescription?) {
-                OverlayService.instance?.setPassThrough(false)
+                if (needPass) OverlayService.instance?.setPassThrough(false)
             }
         }, null)
-        if (!dispatched) {
+        if (!dispatched && needPass) {
             OverlayService.instance?.setPassThrough(false)
         }
     }

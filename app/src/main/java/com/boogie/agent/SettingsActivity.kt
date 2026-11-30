@@ -473,6 +473,7 @@ class SettingsActivity : AppCompatActivity() {
             modelInput.setText(prefs.modelName)
             refreshModelChips(prefs.modelName)
             keysInput.setText(prefs.apiKeysRaw)
+            (keysSec.getChildAt(0) as? TextView)?.text = "API-ключи Gemini (${prefs.getApiKeysList().size} шт.)"
             memInput.setText(prefs.userMemory)
         }
 
@@ -506,7 +507,7 @@ class SettingsActivity : AppCompatActivity() {
         }
         content.addView(bottomSaveBtn)
 
-        root.clipChildren = false
+        topBar.setBackgroundColor(bgSurface)
         topBar.clipChildren = false
         topBar.clipToPadding = false
 

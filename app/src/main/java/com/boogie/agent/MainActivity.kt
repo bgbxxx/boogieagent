@@ -22,12 +22,37 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.GravityCompat
 import androidx.drawerlayout.widget.DrawerLayout
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 class MainActivity : AppCompatActivity() {
 
     companion object {
         const val EXTRA_LAUNCH_VOICE = "launch_voice"
+    }
+
+    private inner class TypewriterHandle(
+        private val bodyTv: TextView,
+        private val showCursor: Boolean
+    ) {
+        @Volatile var targetText: String = ""
+        @Volatile var streamCompleted: Boolean = false
+        var job: Job? = null
+
+        fun updateTarget(text: String) {
+            targetText = text
+        }
+
+        suspend fun finishAndAwait() {
+            streamCompleted = true
+            job?.join()
+        }
+
+        fun cancel() {
+            job?.cancel()
+        }
     }
 
     private lateinit var prefs: PrefsManager
@@ -38,18 +63,25 @@ class MainActivity : AppCompatActivity() {
     private lateinit var scrollView: ScrollView
     private lateinit var goalInput: EditText
     private lateinit var subtitleTv: TextView
+    private lateinit var modeToggleBtn: TextView
+    private lateinit var runBtn: TextView
     private lateinit var chipsScrollRef: View
+    private lateinit var controlBarRef: View
     private lateinit var inputDockRef: View
-    private var swipeStartX = 0f
-    private var swipeStartY = 0f
-    private var swipeTracking = false
 
+    private var isChatMode: Boolean = false
+    private var isChatStreaming: Boolean = false
     private var activeSessionId: String = ""
     private var activeTaskSessionId: String? = null
     private var hasPlaceholderCard: Boolean = false
     private var activeLiveHeaderTv: TextView? = null
     private var activeLiveBodyTv: TextView? = null
     private var activeLiveFreezeLogs: ((String) -> Unit)? = null
+    private var activeTypewriter: TypewriterHandle? = null
+
+    private var swipeStartX = 0f
+    private var swipeStartY = 0f
+    private var swipeTracking = false
 
     private val speechLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -90,7 +122,7 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
-        // Top App Bar: [☰] [Clover] [Niobi / model] [Права] [+]
+        // Top App Bar
         val topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -181,7 +213,7 @@ class MainActivity : AppCompatActivity() {
             textSize = 15f
             background = null
             maxLines = 4
-            setPadding(dp(16), dp(12), dp(10), dp(12))
+            setPadding(dp(12), dp(11), dp(6), dp(11))
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
 
@@ -213,7 +245,7 @@ class MainActivity : AppCompatActivity() {
         chipsScroll.addView(chipsRow)
         chipsScrollRef = chipsScroll
 
-        // Bottom Input Dock
+        // Bottom Input Dock: [EditText] [Пилюля Агент/Чат] [Микрофон] [Пуск/Отпр.]
         val inputDock = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -225,59 +257,71 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        val micBtn = createIconCircleButton(R.drawable.ic_mic, pal.secondaryContainer, pal.onSecondaryContainer, 42, 20).apply {
+        modeToggleBtn = TextView(this).apply {
+            text = "Агент"
+            textSize = 12.5f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setTextColor(pal.onSecondaryContainer)
+            gravity = Gravity.CENTER
+            setPadding(dp(12), dp(9), dp(12), dp(9))
+            background = GradientDrawable().apply {
+                setColor(pal.secondaryContainer)
+                cornerRadius = dp(18).toFloat()
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = dp(6) }
+            applySpringTouch(this)
+            setOnClickListener {
+                isChatMode = !isChatMode
+                updateModeUi()
+            }
+        }
+
+        val micBtn = createIconCircleButton(R.drawable.ic_mic, pal.surfaceContainerHigh, pal.onSurfaceVariant, 40, 19).apply {
             (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(6)
             contentDescription = "Голосовой ввод"
             setOnClickListener { launchVoiceDictation() }
         }
 
-        val runBtn = TextView(this).apply {
+        runBtn = TextView(this).apply {
             text = "Пуск"
             textSize = 14f
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             setTextColor(pal.onPrimary)
             gravity = Gravity.CENTER
-            setPadding(dp(20), dp(12), dp(20), dp(12))
+            setPadding(dp(18), dp(11), dp(18), dp(11))
             background = GradientDrawable().apply {
                 setColor(pal.primary)
                 cornerRadius = dp(22).toFloat()
             }
             setOnClickListener {
-                val goal = goalInput.text.toString().trim()
-                if (goal.isEmpty()) return@setOnClickListener
-                if (AgentAccessibilityService.instance == null) {
-                    Toast.makeText(this@MainActivity, "Сначала включи Спец. возможности!", Toast.LENGTH_LONG).show()
-                    showPermissionsDialog()
-                    return@setOnClickListener
+                val prompt = goalInput.text.toString().trim()
+                if (prompt.isEmpty()) return@setOnClickListener
+                if (isChatMode) {
+                    sendDirectChatMessage(prompt)
+                } else {
+                    launchAgentGoal(prompt)
                 }
-                startOverlayIfPermitted()
-                goalInput.setText("")
-                if (hasPlaceholderCard) {
-                    chatContainer.removeAllViews()
-                    hasPlaceholderCard = false
-                }
-                activeTaskSessionId = activeSessionId
-                ChatHistoryStore.appendUserMessage(this@MainActivity, activeSessionId, goal)
-                appendUserBubble(goal)
-                startLiveReportCard()
-                drawerController.refreshSessions(activeSessionId)
-                AgentAccessibilityService.instance?.startGoal(goal)
             }
         }
         applySpringTouch(runBtn)
 
         inputDock.addView(goalInput)
+        inputDock.addView(modeToggleBtn)
         inputDock.addView(micBtn)
         inputDock.addView(runBtn)
         inputDockRef = inputDock
 
-        // Control Bar
+        // Control Bar (для режима Агента)
         val controlBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
             setPadding(0, dp(4), 0, dp(4))
             alpha = 0.45f
         }
+        controlBarRef = controlBar
 
         fun makeCtrlBtn(label: String, bg: Int, fg: Int, onClick: () -> Unit): TextView {
             return TextView(this).apply {
@@ -353,6 +397,7 @@ class MainActivity : AppCompatActivity() {
         prefs.lastSessionId = activeSessionId
         renderSession(initialSession)
         drawerController.refreshSessions(activeSessionId)
+        updateModeUi()
 
         lifecycleScope.launch {
             AgentState.status.collect { st ->
@@ -391,20 +436,31 @@ class MainActivity : AppCompatActivity() {
                         taskReport.report, taskReport.detailedLogs
                     )
                     if (targetSid == activeSessionId) {
-                        if (activeLiveBodyTv != null && activeLiveHeaderTv != null) {
-                            activeLiveHeaderTv?.text = "Отчёт о выполнении"
-                            activeLiveBodyTv?.text = taskReport.report
+                        val bTv = activeLiveBodyTv
+                        val hTv = activeLiveHeaderTv
+                        if (bTv != null && hTv != null) {
+                            hTv.text = "Отчёт о выполнении"
                             activeLiveFreezeLogs?.invoke(taskReport.detailedLogs)
                             activeLiveHeaderTv = null
                             activeLiveBodyTv = null
                             activeLiveFreezeLogs = null
-                            scrollToBottom()
+                            val tw = startTypewriter(bTv, showCursor = false)
+                            tw.updateTarget(taskReport.report)
+                            tw.streamCompleted = true
                         } else {
                             if (hasPlaceholderCard) {
                                 chatContainer.removeAllViews()
                                 hasPlaceholderCard = false
                             }
-                            appendAgentCard("Отчёт о выполнении", taskReport.report, showCopyLogs = true, frozenLogs = taskReport.detailedLogs)
+                            val (_, createdBodyTv, _) = createAgentCardViews(
+                                "Отчёт о выполнении",
+                                "",
+                                showCopyLogs = true,
+                                initialFrozenLogs = taskReport.detailedLogs
+                            )
+                            val tw = startTypewriter(createdBodyTv, showCursor = false)
+                            tw.updateTarget(taskReport.report)
+                            tw.streamCompleted = true
                         }
                     }
                     activeTaskSessionId = null
@@ -422,7 +478,7 @@ class MainActivity : AppCompatActivity() {
                     val cur = ChatHistoryStore.getOrCreateActiveSession(this@MainActivity, activeSessionId)
                     activeSessionId = cur.id
                     prefs.lastSessionId = activeSessionId
-                    if (activeLiveBodyTv == null) renderSession(cur)
+                    if (activeLiveBodyTv == null && !isChatStreaming) renderSession(cur)
                     drawerController.refreshSessions(activeSessionId)
                 }
             }
@@ -434,13 +490,144 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        setIntent(intent)
-        if (intent.getBooleanExtra(EXTRA_LAUNCH_VOICE, false)) {
-            intent.removeExtra(EXTRA_LAUNCH_VOICE)
-            window.decorView.post { launchVoiceDictation() }
+    private fun updateModeUi() {
+        if (isChatMode) {
+            modeToggleBtn.text = "Чат"
+            modeToggleBtn.setTextColor(pal.onPrimary)
+            (modeToggleBtn.background as? GradientDrawable)?.setColor(pal.primary)
+            goalInput.hint = "Спроси Gemini о чём угодно..."
+            runBtn.text = "Отпр."
+            chipsScrollRef.visibility = View.GONE
+            controlBarRef.visibility = View.GONE
+        } else {
+            modeToggleBtn.text = "Агент"
+            modeToggleBtn.setTextColor(pal.onSecondaryContainer)
+            (modeToggleBtn.background as? GradientDrawable)?.setColor(pal.secondaryContainer)
+            goalInput.hint = "Опиши задачу для смартфона..."
+            runBtn.text = "Пуск"
+            chipsScrollRef.visibility = View.VISIBLE
+            controlBarRef.visibility = View.VISIBLE
         }
+    }
+
+    private fun launchAgentGoal(goal: String) {
+        if (AgentAccessibilityService.instance == null) {
+            Toast.makeText(this, "Сначала включи Спец. возможности!", Toast.LENGTH_LONG).show()
+            showPermissionsDialog()
+            return
+        }
+        startOverlayIfPermitted()
+        goalInput.setText("")
+        if (hasPlaceholderCard) {
+            chatContainer.removeAllViews()
+            hasPlaceholderCard = false
+        }
+        activeTaskSessionId = activeSessionId
+        ChatHistoryStore.appendUserMessage(this, activeSessionId, goal)
+        appendUserBubble(goal)
+        startLiveReportCard()
+        drawerController.refreshSessions(activeSessionId)
+        AgentAccessibilityService.instance?.startGoal(goal)
+    }
+
+    private fun sendDirectChatMessage(prompt: String) {
+        if (isChatStreaming) {
+            Toast.makeText(this, "Дождись завершения текущего ответа", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val targetSessionId = activeSessionId
+        val priorHistory = ChatHistoryStore.getSession(this, targetSessionId)?.messages?.toList().orEmpty()
+
+        goalInput.setText("")
+        if (hasPlaceholderCard) {
+            chatContainer.removeAllViews()
+            hasPlaceholderCard = false
+        }
+
+        ChatHistoryStore.appendUserMessage(this, targetSessionId, prompt)
+        appendUserBubble(prompt)
+        drawerController.refreshSessions(targetSessionId)
+
+        val (headerTv, bodyTv, freezeLogsFn) = createAgentCardViews("Gemini", "▍", showCopyLogs = true)
+        val tw = startTypewriter(bodyTv, showCursor = true)
+        isChatStreaming = true
+        runBtn.alpha = 0.55f
+
+        lifecycleScope.launch {
+            try {
+                val res = GeminiChatClient.streamReply(
+                    prefs = prefs,
+                    history = priorHistory,
+                    userPrompt = prompt,
+                    onDelta = { snapshot ->
+                        if (activeSessionId == targetSessionId) {
+                            tw.updateTarget(snapshot)
+                        }
+                    }
+                )
+                val cardTitle = if (res.isError) "Ошибка Gemini" else "Gemini"
+                ChatHistoryStore.appendAgentReport(
+                    context = this@MainActivity,
+                    sessionId = targetSessionId,
+                    header = cardTitle,
+                    body = res.reply,
+                    detailedLogs = res.detailedLogs
+                )
+                if (activeSessionId == targetSessionId) {
+                    headerTv.text = cardTitle
+                    freezeLogsFn(res.detailedLogs)
+                    tw.updateTarget(res.reply)
+                    tw.finishAndAwait()
+                } else {
+                    tw.cancel()
+                }
+                drawerController.refreshSessions(activeSessionId)
+            } finally {
+                isChatStreaming = false
+                runBtn.alpha = 1f
+            }
+        }
+    }
+
+    private fun startTypewriter(bodyTv: TextView, showCursor: Boolean): TypewriterHandle {
+        activeTypewriter?.cancel()
+        val handle = TypewriterHandle(bodyTv, showCursor)
+        activeTypewriter = handle
+        handle.job = lifecycleScope.launch {
+            var shown = 0
+            var lastScrollMs = 0L
+            while (isActive) {
+                val target = handle.targetText
+                if (shown < target.length) {
+                    val remaining = target.length - shown
+                    val step = when {
+                        remaining > 220 -> 8
+                        remaining > 90 -> 4
+                        remaining > 35 -> 2
+                        else -> 1
+                    }
+                    shown = (shown + step).coerceAtMost(target.length)
+                    val cursor = if (showCursor && (!handle.streamCompleted || shown < target.length)) "▍" else ""
+                    bodyTv.text = target.substring(0, shown) + cursor
+                    val now = System.currentTimeMillis()
+                    if (now - lastScrollMs > 120L) {
+                        lastScrollMs = now
+                        scrollToBottom()
+                    }
+                    delay(14L)
+                } else if (handle.streamCompleted) {
+                    bodyTv.text = target
+                    scrollToBottom()
+                    break
+                } else {
+                    delay(24L)
+                }
+            }
+            if (activeTypewriter === handle) {
+                activeTypewriter = null
+            }
+        }
+        return handle
     }
 
     private fun isPointInsideView(view: View, rawX: Float, rawY: Float): Boolean {
@@ -455,7 +642,8 @@ class MainActivity : AppCompatActivity() {
         if (::drawerLayout.isInitialized && !drawerLayout.isDrawerOpen(GravityCompat.START)) {
             when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    val inChips = ::chipsScrollRef.isInitialized && isPointInsideView(chipsScrollRef, ev.rawX, ev.rawY)
+                    val inChips = ::chipsScrollRef.isInitialized && chipsScrollRef.visibility == View.VISIBLE &&
+                        isPointInsideView(chipsScrollRef, ev.rawX, ev.rawY)
                     val inDock = ::inputDockRef.isInitialized && isPointInsideView(inputDockRef, ev.rawX, ev.rawY)
                     swipeTracking = !inChips && !inDock
                     swipeStartX = ev.rawX
@@ -486,6 +674,15 @@ class MainActivity : AppCompatActivity() {
         return super.dispatchTouchEvent(ev)
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.getBooleanExtra(EXTRA_LAUNCH_VOICE, false)) {
+            intent.removeExtra(EXTRA_LAUNCH_VOICE)
+            window.decorView.post { launchVoiceDictation() }
+        }
+    }
+
     override fun onResume() {
         super.onResume()
         if (::subtitleTv.isInitialized) subtitleTv.text = prefs.modelName
@@ -496,6 +693,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startNewSession() {
+        activeTypewriter?.cancel()
         activeLiveHeaderTv = null
         activeLiveBodyTv = null
         activeLiveFreezeLogs = null
@@ -509,6 +707,7 @@ class MainActivity : AppCompatActivity() {
     private fun selectSession(sessionId: String) {
         if (sessionId == activeSessionId) return
         val target = ChatHistoryStore.getSession(this, sessionId) ?: return
+        activeTypewriter?.cancel()
         activeLiveHeaderTv = null
         activeLiveBodyTv = null
         activeLiveFreezeLogs = null
@@ -521,6 +720,7 @@ class MainActivity : AppCompatActivity() {
     private fun performDeleteSession(sessionId: String) {
         ChatHistoryStore.deleteSession(this, sessionId)
         if (sessionId == activeSessionId) {
+            activeTypewriter?.cancel()
             activeLiveHeaderTv = null
             activeLiveBodyTv = null
             activeLiveFreezeLogs = null
@@ -543,7 +743,7 @@ class MainActivity : AppCompatActivity() {
             } else {
                 appendAgentCard(
                     "Готов к работе",
-                    "Системный индекс загружен. Напиши или продиктуй задачу — я знаю все установленные приложения и готов к действию."
+                    "Переключай режим пилюлей «Агент / Чат» внизу: в режиме Агента я управляю смартфоном, в режиме Чата — просто общаюсь с тобой."
                 )
             }
             return
@@ -566,7 +766,7 @@ class MainActivity : AppCompatActivity() {
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ru-RU")
-            putExtra(RecognizerIntent.EXTRA_PROMPT, "Niobi: продиктуй задачу...")
+            putExtra(RecognizerIntent.EXTRA_PROMPT, "Niobi: продиктуй текст...")
         }
         try {
             speechLauncher.launch(intent)

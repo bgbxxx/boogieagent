@@ -28,6 +28,7 @@ object ChatHistoryStore {
     private const val MAX_LOG_CHARS = 180_000
 
     private val lock = Any()
+    private val ioExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
     private var cache: MutableList<ChatSession>? = null
 
     private fun getFile(context: Context): File = File(context.applicationContext.filesDir, FILE_NAME)
@@ -50,17 +51,21 @@ object ChatHistoryStore {
     }
 
     private fun persistLocked(context: Context, list: List<ChatSession>) {
-        try {
-            val arr = JSONArray()
-            list.take(MAX_SESSIONS).forEach { arr.put(sessionToJson(it)) }
-            val file = getFile(context)
-            val tmp = File(file.parentFile, "$FILE_NAME.tmp")
-            tmp.writeText(arr.toString(), Charsets.UTF_8)
-            if (!tmp.renameTo(file)) {
-                file.writeText(arr.toString(), Charsets.UTF_8)
-                tmp.delete()
-            }
-        } catch (_: Exception) {}
+        val appCtx = context.applicationContext
+        val snapshot = list.take(MAX_SESSIONS).map { it.copy(messages = it.messages.toMutableList()) }
+        ioExecutor.execute {
+            try {
+                val arr = JSONArray()
+                snapshot.forEach { arr.put(sessionToJson(it)) }
+                val file = getFile(appCtx)
+                val tmp = File(file.parentFile, "$FILE_NAME.tmp")
+                tmp.writeText(arr.toString(), Charsets.UTF_8)
+                if (!tmp.renameTo(file)) {
+                    file.writeText(arr.toString(), Charsets.UTF_8)
+                    tmp.delete()
+                }
+            } catch (_: Exception) {}
+        }
     }
 
     private fun sessionToJson(s: ChatSession): JSONObject {

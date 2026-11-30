@@ -1,27 +1,37 @@
 package com.boogie.agent
 
+import android.animation.ValueAnimator
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
+import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.provider.Settings
 import android.text.TextUtils
+import android.view.Choreographer
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.WindowManager
+import android.view.animation.DecelerateInterpolator
 import android.view.animation.OvershootInterpolator
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.app.NotificationCompat
 import kotlinx.coroutines.*
+import kotlin.math.hypot
 
 class OverlayService : Service() {
 
@@ -31,10 +41,35 @@ class OverlayService : Service() {
     }
 
     private lateinit var windowManager: WindowManager
-    private var overlayView: LinearLayout? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var overlayView: DraggableOverlayRoot? = null
     private var overlayParams: WindowManager.LayoutParams? = null
     private var modeBtnTv: TextView? = null
+    private var fixedWidthPx: Int = 0
     private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
+
+    @Volatile private var isDragging: Boolean = false
+    private var pendingUiRefresh: Boolean = false
+    private var applyUiStateFn: (() -> Unit)? = null
+
+    private var frameUpdateScheduled: Boolean = false
+    private var pendingWinX: Int = 0
+    private var pendingWinY: Int = 0
+    private var settleAnimator: ValueAnimator? = null
+
+    private val frameCallback = Choreographer.FrameCallback {
+        frameUpdateScheduled = false
+        val view = overlayView ?: return@FrameCallback
+        val lp = overlayParams ?: return@FrameCallback
+        if (!view.isAttachedToWindow) return@FrameCallback
+        if (lp.x != pendingWinX || lp.y != pendingWinY) {
+            lp.x = pendingWinX
+            lp.y = pendingWinY
+            try {
+                windowManager.updateViewLayout(view, lp)
+            } catch (_: Exception) {}
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -51,17 +86,198 @@ class OverlayService : Service() {
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
-    private fun applySpringTouch(view: View) {
-        view.setOnTouchListener { v, event ->
-            when (event.action) {
+    private fun getScreenBounds(): Pair<Int, Int> {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val b = windowManager.maximumWindowMetrics.bounds
+                Pair(b.width(), b.height())
+            } else {
+                val dm = resources.displayMetrics
+                Pair(dm.widthPixels, dm.heightPixels)
+            }
+        } catch (_: Exception) {
+            val dm = resources.displayMetrics
+            Pair(dm.widthPixels, dm.heightPixels)
+        }
+    }
+
+    private fun clampX(rawX: Int): Int {
+        val (sw, _) = getScreenBounds()
+        val margin = dp(8)
+        val w = overlayView?.width?.takeIf { it > 0 } ?: fixedWidthPx
+        val maxX = (sw - w - margin).coerceAtLeast(margin)
+        return rawX.coerceIn(margin, maxX)
+    }
+
+    private fun clampY(rawY: Int): Int {
+        val (_, sh) = getScreenBounds()
+        val topMargin = dp(32)
+        val bottomMargin = dp(44)
+        val h = overlayView?.height?.takeIf { it > 0 } ?: dp(68)
+        val maxY = (sh - h - bottomMargin).coerceAtLeast(topMargin)
+        return rawY.coerceIn(topMargin, maxY)
+    }
+
+    private fun schedulePositionUpdate(x: Int, y: Int) {
+        pendingWinX = clampX(x)
+        pendingWinY = clampY(y)
+        if (!frameUpdateScheduled) {
+            frameUpdateScheduled = true
+            Choreographer.getInstance().postFrameCallback(frameCallback)
+        }
+    }
+
+    private fun animateSettle(targetX: Int, targetY: Int) {
+        val view = overlayView ?: return
+        val lp = overlayParams ?: return
+        if (!view.isAttachedToWindow) return
+
+        val startX = lp.x
+        val startY = lp.y
+        val endX = clampX(targetX)
+        val endY = clampY(targetY)
+        if (startX == endX && startY == endY) return
+
+        settleAnimator?.cancel()
+        settleAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 210L
+            interpolator = DecelerateInterpolator(2.2f)
+            addUpdateListener { anim ->
+                val f = anim.animatedValue as Float
+                val curX = (startX + (endX - startX) * f).toInt()
+                val curY = (startY + (endY - startY) * f).toInt()
+                if (view.isAttachedToWindow && (lp.x != curX || lp.y != curY)) {
+                    lp.x = curX
+                    lp.y = curY
+                    pendingWinX = curX
+                    pendingWinY = curY
+                    try {
+                        windowManager.updateViewLayout(view, lp)
+                    } catch (_: Exception) {}
+                }
+            }
+            start()
+        }
+    }
+
+    private inner class DraggableOverlayRoot(ctx: Context) : LinearLayout(ctx) {
+        private val touchSlop = ViewConfiguration.get(ctx).scaledTouchSlop
+        private var downRawX = 0f
+        private var downRawY = 0f
+        private var prevRawX = 0f
+        private var prevRawY = 0f
+        private var prevEventTime = 0L
+        private var velX = 0f
+        private var velY = 0f
+        private var startWinX = 0
+        private var startWinY = 0
+
+        private fun beginTouch(ev: MotionEvent) {
+            settleAnimator?.cancel()
+            val lp = overlayParams ?: return
+            startWinX = lp.x
+            startWinY = lp.y
+            downRawX = ev.rawX
+            downRawY = ev.rawY
+            prevRawX = ev.rawX
+            prevRawY = ev.rawY
+            prevEventTime = ev.eventTime
+            velX = 0f
+            velY = 0f
+        }
+
+        private fun startDragMode() {
+            if (!isDragging) {
+                isDragging = true
+                alpha = 0.94f
+            }
+        }
+
+        private fun trackMove(ev: MotionEvent) {
+            val dt = (ev.eventTime - prevEventTime).coerceAtLeast(1L).toFloat()
+            val instVx = (ev.rawX - prevRawX) / dt
+            val instVy = (ev.rawY - prevRawY) / dt
+            velX = velX * 0.55f + instVx * 0.45f
+            velY = velY * 0.55f + instVy * 0.45f
+            prevRawX = ev.rawX
+            prevRawY = ev.rawY
+            prevEventTime = ev.eventTime
+
+            val nx = startWinX + (ev.rawX - downRawX).toInt()
+            val ny = startWinY + (ev.rawY - downRawY).toInt()
+            schedulePositionUpdate(nx, ny)
+        }
+
+        private fun finishDrag() {
+            if (!isDragging) return
+            isDragging = false
+            alpha = 1.0f
+            Choreographer.getInstance().removeFrameCallback(frameCallback)
+            frameUpdateScheduled = false
+
+            val lp = overlayParams
+            if (lp != null) {
+                val glideDx = (velX * 95f).toInt().coerceIn(-dp(110), dp(110))
+                val glideDy = (velY * 95f).toInt().coerceIn(-dp(110), dp(110))
+                animateSettle(pendingWinX + glideDx, pendingWinY + glideDy)
+            }
+            if (pendingUiRefresh) {
+                pendingUiRefresh = false
+                applyUiStateFn?.invoke()
+            }
+        }
+
+        override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+            when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    v.animate().scaleX(0.93f).scaleY(0.93f).setDuration(80).start()
+                    beginTouch(ev)
+                    return false
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dist = hypot((ev.rawX - downRawX).toDouble(), (ev.rawY - downRawY).toDouble())
+                    if (dist > touchSlop) {
+                        startDragMode()
+                        trackMove(ev)
+                        return true
+                    }
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    v.animate().scaleX(1f).scaleY(1f)
-                        .setInterpolator(OvershootInterpolator(2.0f))
-                        .setDuration(200).start()
+                    finishDrag()
                 }
+            }
+            return false
+        }
+
+        override fun onTouchEvent(ev: MotionEvent): Boolean {
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    beginTouch(ev)
+                    return true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (!isDragging) {
+                        val dist = hypot((ev.rawX - downRawX).toDouble(), (ev.rawY - downRawY).toDouble())
+                        if (dist > touchSlop) startDragMode()
+                    }
+                    if (isDragging) trackMove(ev)
+                    return true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    finishDrag()
+                    return true
+                }
+            }
+            return super.onTouchEvent(ev)
+        }
+    }
+
+    private fun applySpringTouch(view: View) {
+        view.setOnTouchListener { v, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> v.animate().scaleX(0.93f).scaleY(0.93f).setDuration(80).start()
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> v.animate().scaleX(1f).scaleY(1f)
+                    .setInterpolator(OvershootInterpolator(2.0f))
+                    .setDuration(200).start()
             }
             false
         }
@@ -82,22 +298,31 @@ class OverlayService : Service() {
             .setContentText("Плавающий пульт поверх окон")
             .setSmallIcon(R.drawable.ic_launcher_monochrome)
             .build()
-        startForeground(101, notif)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(101, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        } else {
+            startForeground(101, notif)
+        }
     }
 
     private fun createOverlay() {
         val pal = DynamicTheme.getPalette(this)
+        val (sw, _) = getScreenBounds()
+        fixedWidthPx = minOf(dp(336), (sw - dp(24)).coerceAtLeast(dp(260)))
+
         val params = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.WRAP_CONTENT,
+            fixedWidthPx,
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = dp(14)
+            x = ((sw - fixedWidthPx) / 2).coerceAtLeast(dp(8))
             y = dp(72)
         }
+        pendingWinX = params.x
+        pendingWinY = params.y
 
         val rootBg = GradientDrawable().apply {
             setColor((pal.surfaceContainer and 0x00FFFFFF) or (0xF5 shl 24))
@@ -105,7 +330,7 @@ class OverlayService : Service() {
             setStroke(dp(1), pal.outlineVariant)
         }
 
-        val root = LinearLayout(this).apply {
+        val root = DraggableOverlayRoot(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(14), dp(10), dp(12), dp(10))
             background = rootBg
@@ -122,15 +347,11 @@ class OverlayService : Service() {
             setColorFilter(pal.primary)
             scaleX = 1.25f
             scaleY = 1.25f
-            layoutParams = LinearLayout.LayoutParams(dp(24), dp(24)).apply {
-                marginEnd = dp(6)
-            }
+            layoutParams = LinearLayout.LayoutParams(dp(24), dp(24)).apply { marginEnd = dp(6) }
         }
 
         val statusDot = View(this).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(7), dp(7)).apply {
-                marginEnd = dp(8)
-            }
+            layoutParams = LinearLayout.LayoutParams(dp(7), dp(7)).apply { marginEnd = dp(8) }
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
                 setColor(pal.primary)
@@ -142,7 +363,6 @@ class OverlayService : Service() {
             textSize = 13f
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             text = "Niobi: готов"
-            maxWidth = dp(190)
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
@@ -163,9 +383,7 @@ class OverlayService : Service() {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                marginEnd = dp(6)
-            }
+            ).apply { marginEnd = dp(6) }
             applySpringTouch(this)
             setOnClickListener {
                 val modes = WindowMode.values()
@@ -190,9 +408,7 @@ class OverlayService : Service() {
             }
             layoutParams = LinearLayout.LayoutParams(dp(28), dp(28))
             applySpringTouch(this)
-            setOnClickListener {
-                stopSelf()
-            }
+            setOnClickListener { stopSelf() }
         }
 
         headerRow.addView(brandIcon)
@@ -206,7 +422,6 @@ class OverlayService : Service() {
             textSize = 13f
             setPadding(dp(12), dp(10), dp(12), dp(10))
             visibility = View.GONE
-            maxWidth = dp(260)
             background = GradientDrawable().apply {
                 setColor(pal.surfaceContainerHigh)
                 cornerRadius = dp(18).toFloat()
@@ -214,9 +429,7 @@ class OverlayService : Service() {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                topMargin = dp(8)
-            }
+            ).apply { topMargin = dp(8) }
         }
 
         val btnRow = LinearLayout(this).apply {
@@ -241,9 +454,7 @@ class OverlayService : Service() {
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply {
-                    marginEnd = dp(endMargin)
-                }
+                ).apply { marginEnd = dp(endMargin) }
                 applySpringTouch(this)
                 setOnClickListener { onClick() }
             }
@@ -252,15 +463,12 @@ class OverlayService : Service() {
         val approveBtn = makeActionPill("Отправить", pal.primary, pal.onPrimary) {
             AgentAccessibilityService.instance?.approvePendingAction()
         }
-
         val pauseBtn = makeActionPill("Пауза", pal.secondaryContainer, pal.onSecondaryContainer) {
             AgentAccessibilityService.instance?.togglePause()
         }
-
         val undoBtn = makeActionPill("Назад", pal.surfaceContainerHigh, pal.onSurface) {
             AgentAccessibilityService.instance?.undoLastAction()
         }
-
         val stopBtn = makeActionPill("Стоп", Color.parseColor("#F2B8B5"), Color.parseColor("#601410"), endMargin = 0) {
             AgentAccessibilityService.instance?.stopAgent("Нажата кнопка СТОП на пульте")
         }
@@ -273,35 +481,15 @@ class OverlayService : Service() {
         root.addView(previewTv)
         root.addView(btnRow)
 
-        var initX = 0
-        var initY = 0
-        var touchX = 0f
-        var touchY = 0f
-        root.setOnTouchListener { _, event ->
-            when (event.action) {
-                MotionEvent.ACTION_DOWN -> {
-                    initX = params.x
-                    initY = params.y
-                    touchX = event.rawX
-                    touchY = event.rawY
-                    true
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    params.x = initX + (event.rawX - touchX).toInt()
-                    params.y = initY + (event.rawY - touchY).toInt()
-                    windowManager.updateViewLayout(root, params)
-                    true
-                }
-                else -> false
-            }
-        }
-
         overlayView = root
         overlayParams = params
         windowManager.addView(root, params)
 
-        scope.launch {
-            AgentState.status.collect { st ->
+        val refreshUi = {
+            if (isDragging) {
+                pendingUiRefresh = true
+            } else {
+                val st = AgentState.status.value
                 statusTv.text = AgentState.currentStepText.value
                 val dotDrawable = statusDot.background as? GradientDrawable
                 val pauseBg = pauseBtn.background as? GradientDrawable
@@ -373,11 +561,13 @@ class OverlayService : Service() {
                 }
             }
         }
+        applyUiStateFn = refreshUi
 
         scope.launch {
-            AgentState.currentStepText.collect { txt ->
-                statusTv.text = txt
-            }
+            AgentState.status.collect { refreshUi() }
+        }
+        scope.launch {
+            AgentState.currentStepText.collect { refreshUi() }
         }
     }
 
@@ -387,22 +577,49 @@ class OverlayService : Service() {
         }
     }
 
+    private fun getOverlayScreenRect(): Rect? {
+        val view = overlayView ?: return null
+        if (!view.isAttachedToWindow) return null
+        val loc = IntArray(2)
+        view.getLocationOnScreen(loc)
+        val pad = dp(18)
+        return Rect(loc[0] - pad, loc[1] - pad, loc[0] + view.width + pad, loc[1] + view.height + pad)
+    }
+
+    fun intersectsPoint(x: Int, y: Int): Boolean {
+        val r = getOverlayScreenRect() ?: return false
+        return r.contains(x, y)
+    }
+
+    fun intersectsSegment(x1: Int, y1: Int, x2: Int, y2: Int): Boolean {
+        val r = getOverlayScreenRect() ?: return false
+        return r.intersects(minOf(x1, x2), minOf(y1, y2), maxOf(x1, x2) + 1, maxOf(y1, y2) + 1)
+    }
+
     fun setPassThrough(passThrough: Boolean) {
-        val view = overlayView ?: return
-        val lp = overlayParams ?: return
-        if (!view.isAttachedToWindow) return
-        try {
-            lp.flags = if (passThrough) {
-                lp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-            } else {
-                lp.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
-            }
-            windowManager.updateViewLayout(view, lp)
-        } catch (_: Exception) {}
+        val apply = Runnable {
+            val view = overlayView ?: return@Runnable
+            val lp = overlayParams ?: return@Runnable
+            if (!view.isAttachedToWindow) return@Runnable
+            if (passThrough && isDragging) return@Runnable
+            val currentlyPass = (lp.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) != 0
+            if (currentlyPass == passThrough) return@Runnable
+            try {
+                lp.flags = if (passThrough) {
+                    lp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                } else {
+                    lp.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+                }
+                windowManager.updateViewLayout(view, lp)
+            } catch (_: Exception) {}
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) apply.run() else mainHandler.post(apply)
     }
 
     override fun onDestroy() {
         instance = null
+        settleAnimator?.cancel()
+        Choreographer.getInstance().removeFrameCallback(frameCallback)
         scope.cancel()
         overlayView?.let {
             if (it.isAttachedToWindow) {

@@ -1,0 +1,201 @@
+package com.boogie.agent
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+
+data class DirectChatResult(
+    val reply: String,
+    val detailedLogs: String,
+    val isError: Boolean = false
+)
+
+object GeminiChatClient {
+
+    private const val API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
+    private val keyCursor = AtomicInteger(0)
+
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(90, TimeUnit.SECONDS)
+        .writeTimeout(20, TimeUnit.SECONDS)
+        .build()
+
+    private fun ts(): String = SimpleDateFormat("HH:mm:ss.SSS", Locale.US).format(Date())
+
+    suspend fun streamReply(
+        prefs: PrefsManager,
+        history: List<ChatMessage>,
+        userPrompt: String,
+        onDelta: (String) -> Unit
+    ): DirectChatResult = withContext(Dispatchers.IO) {
+        val logBuf = StringBuilder()
+        fun log(msg: String) {
+            logBuf.appendLine("[${ts()}] $msg")
+        }
+
+        val keys = prefs.getApiKeysList()
+        if (keys.isEmpty()) {
+            val err = "Не заданы API-ключи Gemini. Открой Настройки (или импортируй бэкап) и добавь хотя бы один ключ."
+            log("[CHAT-ERR] Список API-ключей пуст")
+            return@withContext DirectChatResult(err, logBuf.toString(), isError = true)
+        }
+
+        val nowStr = SimpleDateFormat("dd.MM.yyyy HH:mm (EEEE)", Locale("ru")).format(Date())
+        val mem = prefs.userMemory.trim()
+        val sysPrompt = buildString {
+            appendLine("Ты — Niobi, персональный ИИ-ассистент на смартфоне Android. Сейчас включён режим прямого диалога (без управления экраном).")
+            appendLine("Текущие дата и время: $nowStr.")
+            if (mem.isNotEmpty()) {
+                appendLine("Контекст и память о пользователе:")
+                appendLine(mem)
+            }
+            append("Отвечай по делу, ясно и на языке пользователя (обычно по-русски). Не выводи служебный JSON действий.")
+        }
+
+        val contents = JSONArray()
+        val recent = history.filter { it.body.isNotBlank() }.takeLast(16)
+        for (m in recent) {
+            val role = if (m.role == "user") "user" else "model"
+            contents.put(JSONObject().apply {
+                put("role", role)
+                put("parts", JSONArray().put(JSONObject().put("text", m.body)))
+            })
+        }
+        val lastIsSameUser = recent.lastOrNull()?.let { it.role == "user" && it.body.trim() == userPrompt.trim() } == true
+        if (!lastIsSameUser) {
+            contents.put(JSONObject().apply {
+                put("role", "user")
+                put("parts", JSONArray().put(JSONObject().put("text", userPrompt)))
+            })
+        }
+
+        val payload = JSONObject().apply {
+            put("systemInstruction", JSONObject().apply {
+                put("parts", JSONArray().put(JSONObject().put("text", sysPrompt)))
+            })
+            put("contents", contents)
+            put("generationConfig", JSONObject().apply {
+                put("temperature", 0.7)
+            })
+        }.toString()
+
+        var activeModel = prefs.modelName.trim().ifEmpty { "gemini-flash-lite-latest" }
+        val maxAttempts = (keys.size * 2).coerceIn(3, 10)
+        var lastError = "Неизвестная ошибка сети"
+
+        for (attempt in 1..maxAttempts) {
+            val keyIdx = Math.floorMod(keyCursor.getAndIncrement(), keys.size)
+            val apiKey = keys[keyIdx]
+            val url = "$API_BASE/$activeModel:streamGenerateContent?alt=sse&key=$apiKey"
+            log("[CHAT-API] -> $activeModel ; key=${keyIdx + 1}/${keys.size} ; history=${recent.size}")
+
+            val req = Request.Builder()
+                .url(url)
+                .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .build()
+
+            try {
+                val startMs = System.currentTimeMillis()
+                client.newCall(req).execute().use { resp ->
+                    val code = resp.code
+                    val body = resp.body
+                    if (!resp.isSuccessful || body == null) {
+                        val errSnippet = body?.string()?.take(260)?.replace("\n", " ") ?: ""
+                        log("[CHAT-API] <- HTTP $code (${System.currentTimeMillis() - startMs}ms) ; $errSnippet")
+                        lastError = "HTTP $code: $errSnippet"
+                        if ((code == 503 || code == 404) && activeModel != "gemini-flash-lite-latest") {
+                            activeModel = "gemini-flash-lite-latest"
+                            log("[CHAT-FALLBACK] Переключаю на $activeModel из-за HTTP $code")
+                        } else if (code == 404 && activeModel == "gemini-flash-lite-latest") {
+                            activeModel = "gemini-2.5-flash"
+                            log("[CHAT-FALLBACK] Переключаю на $activeModel из-за HTTP 404")
+                        }
+                        delay(300L)
+                        return@use
+                    }
+
+                    val acc = StringBuilder()
+                    val rawFallback = StringBuilder()
+                    var gotSse = false
+                    val reader = BufferedReader(InputStreamReader(body.byteStream(), Charsets.UTF_8))
+
+                    while (true) {
+                        val line = reader.readLine() ?: break
+                        if (line.startsWith("data:")) {
+                            val dataStr = line.removePrefix("data:").trim()
+                            if (dataStr.isEmpty() || dataStr == "[DONE]") continue
+                            gotSse = true
+                            val chunkText = extractTextFromChunk(dataStr)
+                            if (chunkText.isNotEmpty()) {
+                                acc.append(chunkText)
+                                val snapshot = acc.toString()
+                                withContext(Dispatchers.Main) { onDelta(snapshot) }
+                            }
+                        } else if (!gotSse) {
+                            rawFallback.append(line)
+                        }
+                    }
+
+                    if (!gotSse && rawFallback.isNotEmpty()) {
+                        val singleText = extractTextFromChunk(rawFallback.toString())
+                        if (singleText.isNotEmpty()) {
+                            acc.append(singleText)
+                            val snapshot = acc.toString()
+                            withContext(Dispatchers.Main) { onDelta(snapshot) }
+                        }
+                    }
+
+                    val finalReply = acc.toString().trim()
+                    if (finalReply.isNotEmpty()) {
+                        log("[CHAT-API] <- HTTP 200 (${System.currentTimeMillis() - startMs}ms) ; chars=${finalReply.length}")
+                        return@withContext DirectChatResult(finalReply, logBuf.toString(), isError = false)
+                    } else {
+                        lastError = "Пустой ответ от модели"
+                        log("[CHAT-WARN] HTTP 200, но текст ответа пуст")
+                    }
+                }
+            } catch (e: Exception) {
+                lastError = e.message ?: "Ошибка соединения"
+                log("[CHAT-EXC] $lastError")
+                delay(250L)
+            }
+        }
+
+        val failMsg = "Не удалось получить ответ от Gemini ($lastError)"
+        return@withContext DirectChatResult(failMsg, logBuf.toString(), isError = true)
+    }
+
+    private fun extractTextFromChunk(jsonStr: String): String {
+        return try {
+            val root = JSONObject(jsonStr)
+            val candidates = root.optJSONArray("candidates") ?: return ""
+            val first = candidates.optJSONObject(0) ?: return ""
+            val content = first.optJSONObject("content") ?: return ""
+            val parts = content.optJSONArray("parts") ?: return ""
+            val out = StringBuilder()
+            for (i in 0 until parts.length()) {
+                val p = parts.optJSONObject(i) ?: continue
+                if (p.optBoolean("thought", false)) continue
+                val t = p.optString("text", "")
+                if (t.isNotEmpty()) out.append(t)
+            }
+            out.toString()
+        } catch (_: Exception) {
+            ""
+        }
+    }
+}

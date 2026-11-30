@@ -14,7 +14,7 @@ class PrefsManager(context: Context) {
     var userMemory: String
         get() = prefs.getString(
             "user_memory",
-            "Меня зовут Саша (17 лет). Общайся от моего имени естественно, вежливо и без канцелярита, подстраиваясь под стиль собеседника в переписке."
+            ""
         ) ?: ""
         set(value) = prefs.edit().putString("user_memory", value).apply()
 
