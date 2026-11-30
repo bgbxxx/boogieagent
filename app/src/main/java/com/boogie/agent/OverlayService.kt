@@ -49,6 +49,7 @@ class OverlayService : Service() {
     private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
 
     @Volatile private var isDragging: Boolean = false
+    @Volatile private var cachedOverlayRect: Rect? = null
     private var pendingUiRefresh: Boolean = false
     private var applyUiStateFn: (() -> Unit)? = null
 
@@ -67,6 +68,7 @@ class OverlayService : Service() {
             lp.y = pendingWinY
             try {
                 windowManager.updateViewLayout(view, lp)
+                updateCachedOverlayRect(lp.x, lp.y, view.width, view.height)
             } catch (_: Exception) {}
         }
     }
@@ -153,6 +155,7 @@ class OverlayService : Service() {
                     pendingWinY = curY
                     try {
                         windowManager.updateViewLayout(view, lp)
+                        updateCachedOverlayRect(lp.x, lp.y, view.width, view.height)
                     } catch (_: Exception) {}
                 }
             }
@@ -484,6 +487,10 @@ class OverlayService : Service() {
         overlayView = root
         overlayParams = params
         windowManager.addView(root, params)
+        root.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
+            updateCachedOverlayRect(params.x, params.y, v.width, v.height)
+        }
+        updateCachedOverlayRect(params.x, params.y, fixedWidthPx, dp(68))
 
         val refreshUi = {
             if (isDragging) {
@@ -577,14 +584,14 @@ class OverlayService : Service() {
         }
     }
 
-    private fun getOverlayScreenRect(): Rect? {
-        val view = overlayView ?: return null
-        if (!view.isAttachedToWindow) return null
-        val loc = IntArray(2)
-        view.getLocationOnScreen(loc)
+    private fun updateCachedOverlayRect(x: Int, y: Int, w: Int, h: Int) {
+        val effW = if (w > 0) w else fixedWidthPx
+        val effH = if (h > 0) h else dp(68)
         val pad = dp(18)
-        return Rect(loc[0] - pad, loc[1] - pad, loc[0] + view.width + pad, loc[1] + view.height + pad)
+        cachedOverlayRect = Rect(x - pad, y - pad, x + effW + pad, y + effH + pad)
     }
+
+    private fun getOverlayScreenRect(): Rect? = cachedOverlayRect
 
     fun intersectsPoint(x: Int, y: Int): Boolean {
         val r = getOverlayScreenRect() ?: return false

@@ -32,7 +32,11 @@ class AgentAccessibilityService : AccessibilityService() {
         private const val MAX_STEPS = 60
     }
 
-    private val serviceScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
+    private val agentExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "NiobiAgentBg").apply { isDaemon = true }
+    }
+    private val agentDispatcher = agentExecutor.asCoroutineDispatcher()
+    private val serviceScope = CoroutineScope(agentDispatcher + SupervisorJob())
     private var loopJob: Job? = null
     private lateinit var prefs: PrefsManager
     private lateinit var gemini: GeminiApiClient
@@ -51,11 +55,13 @@ class AgentAccessibilityService : AccessibilityService() {
     @Volatile private var userMiniWindowPauseUntilMs: Long = 0L
     @Volatile private var isAgentPerformingAction: Boolean = false
     @Volatile private var agentActionFinishedAtMs: Long = 0L
-    private val nodeMap = mutableMapOf<String, AccessibilityNodeInfo>()
+    private val nodeMap = java.util.concurrent.ConcurrentHashMap<String, AccessibilityNodeInfo>()
+    private val diffLock = Any()
     private var diffWatchJob: Job? = null
     @Volatile private var isDiffWatchActive: Boolean = false
+    @Volatile private var diffSampleQueued: Boolean = false
     private var diffWatchStartMs: Long = 0L
-    private var lastDiffSampleMs: Long = 0L
+    @Volatile private var lastDiffSampleMs: Long = 0L
     private var lastObservedTexts: List<Pair<String, Int>> = emptyList()
     private val uiDiffTimeline = mutableListOf<String>()
     private var lastDiffPkg: String = ""
@@ -561,57 +567,74 @@ class AgentAccessibilityService : AccessibilityService() {
     }
 
     private fun refreshDiffBaselineAfterPause() {
-        val root = getActiveRootWindow()
-        val pkg = root?.packageName?.toString() ?: ""
-        if (pkg.isNotEmpty() && pkg != packageName && !pkg.contains("launcher") && !pkg.contains("systemui")) {
-            lastDiffPkg = pkg
-            lastObservedTexts = extractScreenTextItems(root)
-            seedSeenIncoming(lastObservedTexts)
+        serviceScope.launch {
+            val root = getActiveRootWindow()
+            val pkg = root?.packageName?.toString() ?: ""
+            if (pkg.isNotEmpty() && pkg != packageName && !pkg.contains("launcher") && !pkg.contains("systemui")) {
+                val items = extractScreenTextItems(root)
+                synchronized(diffLock) {
+                    lastDiffPkg = pkg
+                    lastObservedTexts = items
+                    seedSeenIncoming(items)
+                }
+            }
         }
     }
 
     private fun startUiDiffWatch(reset: Boolean) {
-        if (reset) {
-            uiDiffTimeline.clear()
-            seenIncomingKeys.clear()
-            diffWatchStartMs = System.currentTimeMillis()
-        } else if (diffWatchStartMs == 0L) {
-            diffWatchStartMs = System.currentTimeMillis()
-        }
         val root = getActiveRootWindow()
         val pkg = root?.packageName?.toString() ?: ""
-        if (pkg.isNotEmpty() && pkg != packageName && !pkg.contains("launcher") && !pkg.contains("systemui")) {
-            lastDiffPkg = pkg
-            lastObservedTexts = extractScreenTextItems(root)
-            seedSeenIncoming(lastObservedTexts)
-        } else {
-            lastObservedTexts = emptyList()
+        val validPkg = pkg.isNotEmpty() && pkg != packageName && !pkg.contains("launcher") && !pkg.contains("systemui")
+        val initialItems = if (validPkg) extractScreenTextItems(root) else emptyList()
+        var baselineSize = 0
+        var loggedPkg = ""
+        synchronized(diffLock) {
+            if (reset) {
+                uiDiffTimeline.clear()
+                seenIncomingKeys.clear()
+                diffWatchStartMs = System.currentTimeMillis()
+            } else if (diffWatchStartMs == 0L) {
+                diffWatchStartMs = System.currentTimeMillis()
+            }
+            if (validPkg) {
+                lastDiffPkg = pkg
+                lastObservedTexts = initialItems
+                seedSeenIncoming(initialItems)
+            } else {
+                lastObservedTexts = emptyList()
+            }
+            baselineSize = lastObservedTexts.size
+            loggedPkg = lastDiffPkg
         }
         lastDiffSampleMs = 0L
+        diffSampleQueued = false
         isDiffWatchActive = true
         diffWatchJob?.cancel()
         diffWatchJob = serviceScope.launch {
             while (isActive && isDiffWatchActive) {
-                delay(180L)
+                delay(240L)
                 sampleUiDiffIfNeeded()
             }
         }
-        AgentState.addDetailedOnly("[DIFF] Старт наблюдения (reset=$reset, baseline=${lastObservedTexts.size}, pkg=$lastDiffPkg)")
+        AgentState.addDetailedOnly("[DIFF] Старт наблюдения (reset=$reset, baseline=$baselineSize, pkg=$loggedPkg)")
     }
 
     private fun stopUiDiffWatch(clearLog: Boolean = false) {
         isDiffWatchActive = false
+        diffSampleQueued = false
         diffWatchJob?.cancel()
         diffWatchJob = null
         incomingMessageSignal?.complete(Unit)
         incomingMessageSignal = null
         if (clearLog) {
-            uiDiffTimeline.clear()
-            seenIncomingKeys.clear()
-            diffWatchStartMs = 0L
-            lastObservedTexts = emptyList()
-            lastDiffPkg = ""
-            lastIncomingMessageMs = 0L
+            synchronized(diffLock) {
+                uiDiffTimeline.clear()
+                seenIncomingKeys.clear()
+                diffWatchStartMs = 0L
+                lastObservedTexts = emptyList()
+                lastDiffPkg = ""
+                lastIncomingMessageMs = 0L
+            }
         }
     }
 
@@ -619,7 +642,7 @@ class AgentAccessibilityService : AccessibilityService() {
         if (!isDiffWatchActive) return
         if (AgentState.status.value == Status.PAUSED) return
         val now = System.currentTimeMillis()
-        if (!force && (now - lastDiffSampleMs) < 120L) return
+        if (!force && (now - lastDiffSampleMs) < 160L) return
         lastDiffSampleMs = now
 
         val root = getActiveRootWindow() ?: return
@@ -628,86 +651,93 @@ class AgentAccessibilityService : AccessibilityService() {
 
         val curItems = extractScreenTextItems(root)
         if (curItems.isEmpty()) return
+        val winRect = Rect().also { root.getBoundsInScreen(it) }
 
-        if (lastDiffPkg.isNotEmpty() && pkg != lastDiffPkg) {
+        var gotIncomingMsg = false
+        val newEntries = mutableListOf<String>()
+
+        synchronized(diffLock) {
+            if (lastDiffPkg.isNotEmpty() && pkg != lastDiffPkg) {
+                lastDiffPkg = pkg
+                lastObservedTexts = curItems
+                seedSeenIncoming(curItems)
+                return
+            }
             lastDiffPkg = pkg
-            lastObservedTexts = curItems
-            seedSeenIncoming(curItems)
-            return
-        }
-        lastDiffPkg = pkg
 
-        val prevSet = lastObservedTexts.map { it.first }.toHashSet()
-        val curSet = curItems.map { it.first }.toHashSet()
-        val added = curItems.filter { it.first !in prevSet }
-        val removed = lastObservedTexts.filter { it.first !in curSet }
+            val prevSet = lastObservedTexts.map { it.first }.toHashSet()
+            val curSet = curItems.map { it.first }.toHashSet()
+            val added = curItems.filter { it.first !in prevSet }
+            val removed = lastObservedTexts.filter { it.first !in curSet }
 
-        if (added.size >= 8) {
-            lastObservedTexts = curItems
-            seedSeenIncoming(curItems)
-            return
-        }
+            if (added.size >= 8) {
+                lastObservedTexts = curItems
+                seedSeenIncoming(curItems)
+                return
+            }
 
-        if (added.isNotEmpty()) {
-            val winRect = Rect().also { root.getBoundsInScreen(it) }
-            val topScrollEdge = winRect.top + (winRect.height() * 0.25f).toInt()
-            val dt = String.format(java.util.Locale.US, "%.1f", (now - diffWatchStartMs) / 1000.0)
-            val usedRemoved = HashSet<Int>()
-            var gotIncomingMsg = false
+            if (added.isNotEmpty()) {
+                val topScrollEdge = winRect.top + (winRect.height() * 0.25f).toInt()
+                val dt = String.format(java.util.Locale.US, "%.1f", (now - diffWatchStartMs) / 1000.0)
+                val usedRemoved = HashSet<Int>()
 
-            for ((newTxt, newBottom) in added) {
-                if (isNoisyDiffText(newTxt)) continue
+                for ((newTxt, newBottom) in added) {
+                    if (isNoisyDiffText(newTxt)) continue
 
-                var matchedIdx = -1
-                var bestDist = 260
-                for (i in removed.indices) {
-                    if (i in usedRemoved) continue
-                    val (_, oldBottom) = removed[i]
-                    if (oldBottom < topScrollEdge && newBottom > winRect.top + (winRect.height() * 0.55f).toInt()) continue
-                    val dist = kotlin.math.abs(oldBottom - newBottom)
-                    if (dist < bestDist) {
-                        bestDist = dist
-                        matchedIdx = i
+                    var matchedIdx = -1
+                    var bestDist = 260
+                    for (i in removed.indices) {
+                        if (i in usedRemoved) continue
+                        val (_, oldBottom) = removed[i]
+                        if (oldBottom < topScrollEdge && newBottom > winRect.top + (winRect.height() * 0.55f).toInt()) continue
+                        val dist = kotlin.math.abs(oldBottom - newBottom)
+                        if (dist < bestDist) {
+                            bestDist = dist
+                            matchedIdx = i
+                        }
                     }
-                }
 
-                val oldTxt = if (matchedIdx != -1) removed[matchedIdx].first else null
-                if (oldTxt != null) {
-                    usedRemoved.add(matchedIdx)
-                    if (normalizeMessageCore(oldTxt) == normalizeMessageCore(newTxt)) {
-                        continue
+                    val oldTxt = if (matchedIdx != -1) removed[matchedIdx].first else null
+                    if (oldTxt != null) {
+                        usedRemoved.add(matchedIdx)
+                        if (normalizeMessageCore(oldTxt) == normalizeMessageCore(newTxt)) {
+                            continue
+                        }
                     }
-                }
 
-                if (isIncomingChatMessage(newTxt)) {
-                    val core = normalizeMessageCore(newTxt)
-                    if (core.isNotEmpty() && seenIncomingKeys.add(core)) {
-                        gotIncomingMsg = true
+                    if (isIncomingChatMessage(newTxt)) {
+                        val core = normalizeMessageCore(newTxt)
+                        if (core.isNotEmpty() && seenIncomingKeys.add(core)) {
+                            gotIncomingMsg = true
+                        }
                     }
-                }
 
-                val entry = if (oldTxt != null) {
-                    "+${dt}с [ИЗМЕНЕНО]: «${oldTxt.take(70)}» -> «${newTxt.take(140)}»"
-                } else {
-                    "+${dt}с [ПОЯВИЛОСЬ]: «${newTxt.take(140)}»"
-                }
-                if (uiDiffTimeline.lastOrNull() != entry) {
-                    uiDiffTimeline.add(entry)
-                    if (uiDiffTimeline.size > 25) uiDiffTimeline.removeAt(0)
-                    AgentState.addDetailedOnly("[DIFF] $entry")
+                    val entry = if (oldTxt != null) {
+                        "+${dt}с [ИЗМЕНЕНО]: «${oldTxt.take(70)}» -> «${newTxt.take(140)}»"
+                    } else {
+                        "+${dt}с [ПОЯВИЛОСЬ]: «${newTxt.take(140)}»"
+                    }
+                    if (uiDiffTimeline.lastOrNull() != entry) {
+                        uiDiffTimeline.add(entry)
+                        if (uiDiffTimeline.size > 25) uiDiffTimeline.removeAt(0)
+                        newEntries.add(entry)
+                    }
                 }
             }
-            if (gotIncomingMsg) {
-                lastIncomingMessageMs = now
-                incomingMessageSignal?.complete(Unit)
-            }
+            lastObservedTexts = curItems
         }
-        lastObservedTexts = curItems
+
+        for (entry in newEntries) {
+            AgentState.addDetailedOnly("[DIFF] $entry")
+        }
+        if (gotIncomingMsg) {
+            lastIncomingMessageMs = now
+            incomingMessageSignal?.complete(Unit)
+        }
     }
 
-    private fun formatUiDiffTimeline(): String {
-        if (uiDiffTimeline.isEmpty()) return ""
-        return uiDiffTimeline.takeLast(14).joinToString("\n")
+    private fun formatUiDiffTimeline(): String = synchronized(diffLock) {
+        if (uiDiffTimeline.isEmpty()) "" else uiDiffTimeline.takeLast(14).joinToString("\n")
     }
 
     private suspend fun performSmartWait(maxSec: Int, wakeOnIncoming: Boolean) {
@@ -829,8 +859,19 @@ class AgentAccessibilityService : AccessibilityService() {
             type == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
         ) {
             uiUpdateSignal?.complete(Unit)
-            if (isDiffWatchActive && type == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
-                sampleUiDiffIfNeeded()
+            if (isDiffWatchActive &&
+                type == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED &&
+                (now - lastDiffSampleMs) >= 180L &&
+                !diffSampleQueued
+            ) {
+                diffSampleQueued = true
+                serviceScope.launch {
+                    try {
+                        sampleUiDiffIfNeeded()
+                    } finally {
+                        diffSampleQueued = false
+                    }
+                }
             }
         }
     }
@@ -854,6 +895,7 @@ class AgentAccessibilityService : AccessibilityService() {
         instance = null
         nodeMap.clear()
         serviceScope.cancel()
+        agentDispatcher.close()
         super.onDestroy()
     }
 
@@ -1401,7 +1443,7 @@ class AgentAccessibilityService : AccessibilityService() {
                 try {
                     takeScreenshot(
                         Display.DEFAULT_DISPLAY,
-                        mainExecutor,
+                        agentExecutor,
                         object : TakeScreenshotCallback {
                             override fun onSuccess(screenshot: ScreenshotResult) {
                                 try {
@@ -1615,8 +1657,10 @@ class AgentAccessibilityService : AccessibilityService() {
             inserted = freshTarget.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
             if (!inserted) {
                 try {
-                    val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                    cm.setPrimaryClip(ClipData.newPlainText("agent_input", text))
+                    withContext(Dispatchers.Main) {
+                        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        cm.setPrimaryClip(ClipData.newPlainText("agent_input", text))
+                    }
                     delay(80)
                     inserted = freshTarget.performAction(AccessibilityNodeInfo.ACTION_PASTE)
                 } catch (_: Exception) {}
