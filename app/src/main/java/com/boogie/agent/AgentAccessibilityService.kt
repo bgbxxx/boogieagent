@@ -48,6 +48,7 @@ class AgentAccessibilityService : AccessibilityService() {
     private var repeatCount: Int = 0
     @Volatile private var uiUpdateSignal: CompletableDeferred<Unit>? = null
     private var hasBlindListRows: Boolean = false
+    private var informativeTextCount: Int = 0
     private var currentIncomingReply: String = ""
     private var hasCompletedWaitReply: Boolean = false
     private var agentTargetPackage: String = ""
@@ -551,6 +552,13 @@ class AgentAccessibilityService : AccessibilityService() {
         }
         walk(root, 0)
         return items
+    }
+
+    private fun isBrowserPackage(pkg: String): Boolean {
+        val low = pkg.lowercase()
+        return low.contains("browser") || low.contains("chrome") || low.contains("firefox") ||
+            low.contains("opera") || low.contains("edge") || low.contains("yandex") ||
+            low.contains("duckduckgo") || low.contains("vivaldi") || low.contains("kiwibrowser")
     }
 
     private fun isCurrentWindowMessenger(): Boolean {
@@ -1164,13 +1172,23 @@ class AgentAccessibilityService : AccessibilityService() {
             val activeRoot = getActiveRootWindow()
             val activePkg = activeRoot?.packageName?.toString() ?: "null"
             val activeRect = Rect().also { activeRoot?.getBoundsInScreen(it) }
-            val (uiJson, nodeCount) = dumpScreenUi()
+            var (uiJson, nodeCount) = dumpScreenUi()
             lastScreenDumpMs = System.currentTimeMillis()
             var screenshotB64: String? = null
             var shotMs = 0L
 
-            // Подключаем Vision, если дерево UI пустое или на экране есть Canvas-строки списка без текста (как в поиске ExteraGram/TG)
-            if ((nodeCount < 2 || hasBlindListRows) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val isBrowser = isBrowserPackage(activePkg)
+            if (isBrowser && informativeTextCount < 4) {
+                delay(950L)
+                val redump = dumpScreenUi()
+                uiJson = redump.first
+                nodeCount = redump.second
+                lastScreenDumpMs = System.currentTimeMillis()
+            }
+
+            // Подключаем Vision, если дерево UI пустое, есть слепые строки списка или браузер не отдал текст страницы
+            val needVision = nodeCount < 2 || hasBlindListRows || (isBrowser && informativeTextCount < 4)
+            if (needVision && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 AgentState.setStatus(Status.RUNNING, "Шаг ${AgentState.stepCount}: Vision-анализ...")
                 val t0 = System.currentTimeMillis()
                 screenshotB64 = captureScreenshotBase64()
@@ -1326,7 +1344,7 @@ while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMi
                 val ok = executeWebSearch(cleanUrl)
                 val isDeepLink = cleanUrl.startsWith("tg://") || cleanUrl.startsWith("vk://")
                 AgentState.addLog(if (ok) (if (isDeepLink) "Открыл диалог по ссылке: $cleanUrl" else "Открыл в браузере: $cleanUrl") else "Не удалось открыть ссылку")
-                waitForUiUpdate(if (isDeepLink) 1700L else 1200L, if (isDeepLink) 550L else 180L)
+                waitForUiUpdate(if (isDeepLink) 1700L else 2500L, if (isDeepLink) 550L else 850L)
                 if (ok) ensureMiniWindowIfNeeded()
                 return true
             }
@@ -1969,6 +1987,7 @@ while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMi
     private fun dumpScreenUi(): Pair<String, Int> {
         nodeMap.clear()
         hasBlindListRows = false
+        informativeTextCount = 0
         val root = getActiveRootWindow() ?: return Pair("[]", 0)
         val winRect = Rect().also { root.getBoundsInScreen(it) }
         val pkgL = (root.packageName?.toString() ?: "").lowercase()
@@ -2001,6 +2020,7 @@ while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMi
 
             val text = node.text?.toString()?.trim() ?: ""
             val desc = node.contentDescription?.toString()?.trim() ?: ""
+            if (text.length >= 2 && !node.isEditable) informativeTextCount++
             val isBlindRow = !hasBottomChatInput && text.isEmpty() && desc.isEmpty() && node.childCount == 0 && rect.width() > 500 && rect.height() in 105..480 && rect.top in 270..1300
             if (isBlindRow) hasBlindListRows = true
             val id = "n${elements.length() + 1}"
