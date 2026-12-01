@@ -5,7 +5,7 @@ import kotlinx.coroutines.flow.StateFlow
 
 enum class WindowMode(val id: String, val label: String, val shortLabel: String) {
     NATIVE_RECENTS("native_recents", "Нативный (Recents — свободный фон)", "Натив"),
-    GESTURE("gesture", "Жест снизу (свайп OriginOS)", "Жест"),
+    GESTURE("gesture", "Жест оболочки (мини-окно)", "Жест"),
     SPLIT("split", "Разделённый экран (Split)", "Сплит"),
     FREEFORM("freeform", "Freeform (wm=5, быстрый)", "Freeform"),
     FULLSCREEN("fullscreen", "Полный экран (выкл)", "Выкл");

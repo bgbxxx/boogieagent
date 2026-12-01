@@ -43,6 +43,7 @@ object SystemScanner {
 
         val sysSummary = buildString {
             appendLine("Устройство: ${Build.MANUFACTURER} ${Build.MODEL} (Android ${Build.VERSION.RELEASE}, SDK ${Build.VERSION.SDK_INT})")
+            appendLine("Оболочка: ${RomAdapter.current.fullDescription}")
             appendLine("Экран: ${dm.widthPixels}x${dm.heightPixels} (${dm.densityDpi} dpi), Часовой пояс: $tz")
             appendLine("По умолчанию: браузер=$defaultBrowser, звонки=$defaultDialer, часы=$defaultClock")
             append("Установленные приложения (${displayPairs.size}): ")

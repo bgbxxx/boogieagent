@@ -441,7 +441,7 @@ class SettingsActivity : AppCompatActivity() {
         content.addView(backupSec)
 
         // 7. Система
-        val sysSec = makeSection("Индекс приложений", "Обнови список, если установил новые программы")
+        val sysSec = makeSection("Система и оболочка", "Оболочка: ${RomAdapter.current.fullDescription} • рекомендуемый режим: ${RomAdapter.current.recommendedWindowMode.shortLabel}")
         val rescanStatusTv = TextView(this).apply {
             textSize = 12.5f
             setTextColor(onSurfaceVariant)
@@ -471,7 +471,16 @@ class SettingsActivity : AppCompatActivity() {
                 startActivity(android.content.Intent(this@SettingsActivity, OnboardingActivity::class.java))
             }
         }
+        val oemBatteryBtn = createPillButton("Автозапуск и батарея (${RomAdapter.current.displayName})", surfaceContainerHigh, onSurface).apply {
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+            setOnClickListener { RomAdapter.openBackgroundSettings(this@SettingsActivity) }
+        }
         sysSec.addView(rescanBtn)
+        sysSec.addView(oemBatteryBtn)
         sysSec.addView(onboardingBtn)
         sysSec.addView(rescanStatusTv)
         content.addView(sysSec)

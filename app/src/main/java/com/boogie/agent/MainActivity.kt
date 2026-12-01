@@ -1029,8 +1029,8 @@ class MainActivity : AppCompatActivity() {
         addPermRow("Доступ к уведомлениям", "Отслеживание входящих ответов в фоне", isNotificationListenerEnabled()) {
             startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
         }
-        addPermRow("Автозапуск и батарея", "Ограничения фона в OriginOS", null) {
-            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+        addPermRow("Автозапуск и батарея", "Ограничения фона в ${RomAdapter.current.displayName}", null) {
+            RomAdapter.openBackgroundSettings(this)
         }
 
         container.addView(createPillButton("Готово", pal.primary, pal.onPrimary).apply {

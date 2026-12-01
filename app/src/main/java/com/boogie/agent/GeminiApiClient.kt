@@ -61,7 +61,7 @@ $interruptRule
         } else ""
 
         val systemPrompt = """
-Ты - автономный UI-агент на смартфоне Android (${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}, Android ${android.os.Build.VERSION.RELEASE}, экран ${screenWidth}x${screenHeight}). Твоя задача - выполнять поручения пользователя максимально быстро и точно.
+Ты - автономный UI-агент на смартфоне Android (${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}, ${RomAdapter.current.fullDescription}, Android ${android.os.Build.VERSION.RELEASE}, экран ${screenWidth}x${screenHeight}). Твоя задача - выполнять поручения пользователя максимально быстро и точно.
 Контекст о пользователе: ${prefs.userMemory}
 
 ПРОФИЛЬ СИСТЕМЫ И УСТАНОВЛЕННЫЕ ПРИЛОЖЕНИЯ:

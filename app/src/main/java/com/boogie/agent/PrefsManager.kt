@@ -42,7 +42,10 @@ class PrefsManager(context: Context) {
         }
 
     var windowModeId: String
-        get() = prefs.getString("window_mode", WindowMode.NATIVE_RECENTS.id) ?: WindowMode.NATIVE_RECENTS.id
+        get() {
+            val def = RomAdapter.current.recommendedWindowMode.id
+            return prefs.getString("window_mode", def) ?: def
+        }
         set(value) = prefs.edit().putString("window_mode", value).apply()
 
     var modelName: String
