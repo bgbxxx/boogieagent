@@ -79,6 +79,7 @@ object AgentState {
     @Volatile var currentGoal: String = ""
     @Volatile var expectedSender: String = ""
     @Volatile var expectedPackage: String = ""
+    @Volatile var taskScratchpad: String = ""
     val actionLog = mutableListOf<String>()
     val detailedActionLog = mutableListOf<String>()
     @Volatile var lastExecutedAction: AgentAction? = null
@@ -174,10 +175,24 @@ object AgentState {
         _finalReport.value = null
     }
 
+    fun appendScratchpad(note: String) {
+        val clean = note.trim()
+        if (clean.isEmpty()) return
+        synchronized(logLock) {
+            val lines = taskScratchpad.lines().map { it.trim() }.filter { it.isNotEmpty() }.toMutableList()
+            if (lines.none { it.equals(clean, ignoreCase = true) }) {
+                lines.add(clean)
+                if (lines.size > 12) lines.removeAt(0)
+                taskScratchpad = lines.joinToString("\n")
+            }
+        }
+    }
+
     fun reset() {
         currentGoal = ""
         expectedSender = ""
         expectedPackage = ""
+        taskScratchpad = ""
         synchronized(logLock) {
             actionLog.clear()
             detailedActionLog.clear()

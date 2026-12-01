@@ -82,7 +82,7 @@ $chatStyleRule
 7. ВСЕГДА используй быстрые системные интенты (set_alarm, set_timer, web_search, dial) вместо ручных кликов по меню:
    - "set_alarm": МГНОВЕННО поставить и включить будильник ("hour": 0..23, "minute": 0..59, "text": "подпись"). НЕ открывай Часы вручную!
    - "set_timer": МГНОВЕННО запустить таймер ("seconds": число секунд, "text": "подпись").
-   - "web_search": МГНОВЕННО открыть поиск в Google, URL или диплинк в чат ("text": "запрос", "https://..." или "tg://resolve?domain=username"). Если просят найти факты/курс/погоду/новости в браузере — сначала открой поиск через web_search. Если страница ещё грузится и ответа пока нет на экране/скрине, вызови wait(2) (НЕ повторяй web_search и КАТЕГОРИЧЕСКИ НЕ выдумывай числа из головы!).
+   - "web_search": МГНОВЕННО открыть поиск в Google, URL или диплинк в чат ("text": "запрос", "https://..." или "tg://resolve?domain=username"). Если просят найти факты/курс/погоду/новости в браузере — сначала открой поиск через web_search. Если страница ещё грузится и ответа пока нет на экране/скрине, вызови wait(2) (НЕ повторяй web_search и КАТЕГОРИЧЕСКИ НЕ выдумывай числа из головы!). Как только увидел нужные цифры/факт на экране, ОБЯЗАТЕЛЬНО запиши их точно в поле "scratchpad" перед переходом в другое приложение — иначе при смене экрана ты их забудешь!
    - "dial": открыть набор номера ("text": "+7...").
    - "open_app": открыть приложение по названию или пакету ("packageName": "ExteraGram", "ВКонтакте", "Telegram" и т.д.).
    - "click": нажать по элементу ("nodeId": "n...", "x": 0, "y": 0).
@@ -97,6 +97,7 @@ $chatStyleRule
 Формат ответа (строго JSON):
 {
   "thought": "3-6 слов о пакете шагов",
+  "scratchpad": "ОБЯЗАТЕЛЬНО сохрани сюда точные числа/факты/текст с текущего экрана (курс, погоду, код, сумму), если они понадобятся на следующих шагах или в отчёте; иначе пустая строка",
   "memory_update": "необязательно: '+ новый постоянный факт о пользователе/контакте' или '- устаревший факт', иначе пустая строка",
   "steps": [
     {
@@ -123,6 +124,9 @@ $chatStyleRule
         val userMessage = buildString {
             appendLine("ТЕКУЩЕЕ ВРЕМЯ: $nowFormatted")
             appendLine("ГЛАВНАЯ ЦЕЛЬ: $goal")
+            if (AgentState.taskScratchpad.isNotBlank()) {
+                appendLine("СОХРАНЁННЫЕ ДАННЫЕ ПО ТЕКУЩЕЙ ЗАДАЧЕ (SCRATCHPAD):\n${AgentState.taskScratchpad}")
+            }
             if (!incomingReply.isNullOrBlank()) {
                 appendLine("ТОЛЬКО ЧТО ПРИШЁЛ ОТВЕТ ОТ СОБЕСЕДНИКА: $incomingReply")
             }
@@ -252,6 +256,11 @@ $chatStyleRule
 
                         val parsed = parseJsonSafely(textResponse)
                         val batchThought = parsed.optString("thought", "")
+                        val scratch = parsed.optString("scratchpad", "").trim()
+                        if (scratch.isNotEmpty()) {
+                            AgentState.appendScratchpad(scratch)
+                            AgentState.addDetailedOnly("[SCRATCHPAD] $scratch")
+                        }
                         val memOp = parsed.optString("memory_update", "").trim()
                         if (memOp.isNotEmpty()) {
                             val applied = prefs.applyMemoryUpdate(memOp)

@@ -1592,6 +1592,7 @@ while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMi
                             }
 
                             override fun onFailure(errorCode: Int) {
+                                AgentState.addDetailedOnly("[VISION] takeScreenshot failed: code=$errorCode")
                                 if (cont.isActive) cont.resume(null)
                             }
                         }
@@ -2012,7 +2013,7 @@ while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMi
             r.top > minInputTop
         }
         val elements = JSONArray()
-        val ordered = (priorityNodes + textNodes).take(65)
+        val ordered = (priorityNodes + textNodes).take(80)
         for (node in ordered) {
             val rect = Rect()
             node.getBoundsInScreen(rect)
@@ -2065,7 +2066,7 @@ while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMi
                 } else if (isInteractive || desc.isNotEmpty() || rect.top < 260) {
                     if (priorityOut.size < 45) priorityOut.add(node)
                 } else if (!hideOldChatText) {
-                    if (textOut.size < 35) textOut.add(node)
+                    if (textOut.size < 50) textOut.add(node)
                 }
             }
         }
