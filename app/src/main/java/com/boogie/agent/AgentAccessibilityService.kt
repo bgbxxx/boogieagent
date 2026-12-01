@@ -1245,7 +1245,11 @@ class AgentAccessibilityService : AccessibilityService() {
                     repeatCount = 0
                 }
 
-                val maxRepeats = if (action.action == "wait") 9999 else 2
+                val maxRepeats = when (action.action) {
+                    "wait", "done" -> 9999
+                    "click" -> 4
+                    else -> 2
+                }
                 if (repeatCount >= maxRepeats) {
                     AgentState.addLog("СИСТЕМА: Действие '${action.action}' уже выполнено дважды! Переходи к следующему этапу или вызови done.")
                     lastActionSig = ""
@@ -1519,8 +1523,15 @@ while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMi
                     performSmartWait(60, wakeOnIncoming = true)
                     return true
                 }
-                val wantsSendMsg = goalL.contains("напиши") || goalL.contains("отправ") ||
-                    goalL.contains("скинь") || goalL.contains("передай")
+                val mentionsChat = listOf(
+                    "тг", "телег", "exteragram", "вк", "whatsapp", "чат", "диалог", "избранн", "сообщен", "@"
+                ).any { goalL.contains(it) }
+                val goalNoReport = goalL
+                    .replace(Regex("напиши[^,.;]*в отч[её]т\\w*"), "")
+                    .replace(Regex("в отч[её]т\\w*[^,.;]*напиши"), "")
+                val wantsSendMsg = (goalNoReport.contains("напиши") || goalNoReport.contains("отправ") ||
+                    goalNoReport.contains("скинь") || goalNoReport.contains("передай")) &&
+                    (!goalL.contains("в отч") || mentionsChat)
                 if (wantsSendMsg && !hasSentMessageInTask && blockedPrematureDoneCount < 2) {
                     blockedPrematureDoneCount++
                     AgentState.addDetailedOnly("[GUARD] Заблокирован преждевременный done — сообщение не отправлено ($blockedPrematureDoneCount/2)")
@@ -1809,7 +1820,7 @@ while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMi
         return null
     }
 
-    private fun performSmartClick(nodeId: String, x: Int, y: Int) {
+    private suspend fun performSmartClick(nodeId: String, x: Int, y: Int) {
         val root = getActiveRootWindow()
         // 1. Авто-примагничивание к кнопке отправки после ввода текста
         if (lastTypedText.isNotEmpty() && root != null) {
@@ -1822,7 +1833,7 @@ while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMi
                     hasSentMessageInTask = true
                     AgentState.addDetailedOnly("[CLICK] magnet-send id=${sendNode.viewIdResourceName} desc=${sendNode.contentDescription} rect=${rect.left},${rect.top}-${rect.right},${rect.bottom} native=$nativeOk")
                     if (!nativeOk) {
-                        dispatchGestureTap(rect.centerX(), rect.centerY())
+                        dispatchGestureTapSuspend(rect.centerX(), rect.centerY())
                     }
                     lastTypedText = ""
                     return
@@ -1852,14 +1863,28 @@ while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMi
             if (mRect.width() > 0 && mRect.height() > 0) {
                 val safeX = if (mRect.width() > 600 && mRect.centerX() < 320) 450 else mRect.centerX()
                 AgentState.addDetailedOnly("[CLICK] gesture-node $nodeId ($safeX,${mRect.centerY()}) rect=${mRect.left},${mRect.top}-${mRect.right},${mRect.bottom}")
-                dispatchGestureTap(safeX, mRect.centerY())
+                dispatchGestureTapSuspend(safeX, mRect.centerY())
                 return
             }
         }
 
         // 3. Фоллбэк по координатам (в том числе для Vision-режима)
         AgentState.addDetailedOnly("[CLICK] gesture-raw ($x,$y) nodeId=$nodeId")
-        dispatchGestureTap(x, y)
+        dispatchGestureTapSuspend(x, y)
+    }
+
+    private suspend fun dispatchGestureTapSuspend(x: Int, y: Int): Boolean {
+        val needPass = OverlayService.instance?.intersectsPoint(x, y) == true
+        if (needPass) OverlayService.instance?.setPassThrough(true)
+        return try {
+            val path = Path().apply { moveTo(x.toFloat(), y.toFloat()) }
+            val gesture = GestureDescription.Builder()
+                .addStroke(GestureDescription.StrokeDescription(path, 0L, 70L))
+                .build()
+            dispatchGestureSuspend(gesture)
+        } finally {
+            if (needPass) OverlayService.instance?.setPassThrough(false)
+        }
     }
 
     private fun dispatchGestureTap(x: Int, y: Int) {
