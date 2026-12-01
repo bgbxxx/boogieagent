@@ -33,28 +33,6 @@ class MainActivity : AppCompatActivity() {
         const val EXTRA_LAUNCH_VOICE = "launch_voice"
     }
 
-    private inner class TypewriterHandle(
-        private val bodyTv: TextView,
-        private val showCursor: Boolean
-    ) {
-        @Volatile var targetText: String = ""
-        @Volatile var streamCompleted: Boolean = false
-        var job: Job? = null
-
-        fun updateTarget(text: String) {
-            targetText = text
-        }
-
-        suspend fun finishAndAwait() {
-            streamCompleted = true
-            job?.join()
-        }
-
-        fun cancel() {
-            job?.cancel()
-        }
-    }
-
     private lateinit var prefs: PrefsManager
     private lateinit var pal: ExpressivePalette
     private lateinit var drawerLayout: DrawerLayout
@@ -77,7 +55,7 @@ class MainActivity : AppCompatActivity() {
     private var activeLiveHeaderTv: TextView? = null
     private var activeLiveBodyTv: TextView? = null
     private var activeLiveFreezeLogs: ((String) -> Unit)? = null
-    private var activeTypewriter: TypewriterHandle? = null
+    private var activeTypewriter: CloudRevealController? = null
 
     private var swipeStartX = 0f
     private var swipeStartY = 0f
@@ -548,7 +526,7 @@ class MainActivity : AppCompatActivity() {
         appendUserBubble(prompt)
         drawerController.refreshSessions(targetSessionId)
 
-        val (headerTv, bodyTv, freezeLogsFn) = createAgentCardViews("Gemini", "▍", showCopyLogs = true)
+        val (headerTv, bodyTv, freezeLogsFn) = createAgentCardViews("Gemini", "", showCopyLogs = true)
         val tw = startTypewriter(bodyTv, showCursor = true)
         isChatStreaming = true
         runBtn.alpha = 0.55f
@@ -589,45 +567,19 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun startTypewriter(bodyTv: TextView, showCursor: Boolean): TypewriterHandle {
+    private fun startTypewriter(bodyTv: TextView, showCursor: Boolean): CloudRevealController {
         activeTypewriter?.cancel()
-        val handle = TypewriterHandle(bodyTv, showCursor)
-        activeTypewriter = handle
-        handle.job = lifecycleScope.launch {
-            var shown = 0
-            var lastScrollMs = 0L
-            while (isActive) {
-                val target = handle.targetText
-                if (shown < target.length) {
-                    val remaining = target.length - shown
-                    val step = when {
-                        remaining > 220 -> 8
-                        remaining > 90 -> 4
-                        remaining > 35 -> 2
-                        else -> 1
-                    }
-                    shown = (shown + step).coerceAtMost(target.length)
-                    val cursor = if (showCursor && (!handle.streamCompleted || shown < target.length)) "▍" else ""
-                    bodyTv.text = target.substring(0, shown) + cursor
-                    val now = System.currentTimeMillis()
-                    if (now - lastScrollMs > 120L) {
-                        lastScrollMs = now
-                        scrollToBottom()
-                    }
-                    delay(14L)
-                } else if (handle.streamCompleted) {
-                    bodyTv.text = target
-                    scrollToBottom()
-                    break
-                } else {
-                    delay(24L)
-                }
-            }
-            if (activeTypewriter === handle) {
-                activeTypewriter = null
-            }
-        }
-        return handle
+        val controller = CloudRevealController(
+            scope = lifecycleScope,
+            bodyTv = bodyTv,
+            baseTextColor = pal.onSurface,
+            cloudTintColor = pal.primary,
+            density = resources.displayMetrics.density,
+            waitingIndicator = showCursor,
+            onContentGrew = { scrollToBottomIfNearEnd() }
+        ).start()
+        activeTypewriter = controller
+        return controller
     }
 
     private fun isPointInsideView(view: View, rawX: Float, rawY: Float): Boolean {
@@ -954,6 +906,13 @@ class MainActivity : AppCompatActivity() {
 
     private fun scrollToBottom() {
         scrollView.post { scrollView.fullScroll(ScrollView.FOCUS_DOWN) }
+    }
+
+    private fun scrollToBottomIfNearEnd() {
+        val child = scrollView.getChildAt(0)
+        if (child == null || (child.bottom - (scrollView.height + scrollView.scrollY)) <= dp(110)) {
+            scrollToBottom()
+        }
     }
 
     private fun applySpringTouch(view: View) {
