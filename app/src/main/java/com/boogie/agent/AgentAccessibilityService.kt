@@ -601,7 +601,7 @@ class AgentAccessibilityService : AccessibilityService() {
     }
 
     private fun isMessageTimestampStale(text: String): Boolean {
-        val m = Regex("(?:получено в|received at)[\u200d\s]*(\\d{1,2}):(\\d{2})(?::(\\d{2}))?(?:\\s*([ap]m))?", RegexOption.IGNORE_CASE)
+        val m = Regex("(?:получено в|received at)[\\u200d\\s]*(\\d{1,2}):(\\d{2})(?::(\\d{2}))?(?:\\s*([ap]m))?", RegexOption.IGNORE_CASE)
             .find(text) ?: return false
         var h = m.groupValues[1].toIntOrNull() ?: return false
         val min = m.groupValues[2].toIntOrNull() ?: return false
