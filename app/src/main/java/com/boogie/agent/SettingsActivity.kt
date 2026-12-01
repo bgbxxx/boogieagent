@@ -461,7 +461,18 @@ class SettingsActivity : AppCompatActivity() {
                 Toast.makeText(this@SettingsActivity, "Индекс системы обновлён", Toast.LENGTH_SHORT).show()
             }
         }
+        val onboardingBtn = createPillButton("Открыть обучение", surfaceContainerHigh, onSurface).apply {
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+            setOnClickListener {
+                startActivity(android.content.Intent(this@SettingsActivity, OnboardingActivity::class.java))
+            }
+        }
         sysSec.addView(rescanBtn)
+        sysSec.addView(onboardingBtn)
         sysSec.addView(rescanStatusTv)
         content.addView(sysSec)
 

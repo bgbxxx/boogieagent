@@ -69,6 +69,7 @@ class AgentAccessibilityService : AccessibilityService() {
     private var lastDiffPkg: String = ""
     @Volatile private var incomingMessageSignal: CompletableDeferred<Unit>? = null
     @Volatile private var lastIncomingMessageMs: Long = 0L
+    @Volatile private var lastScreenDumpMs: Long = 0L
     private val seenIncomingKeys = HashSet<String>()
     private var lastPauseLogMs: Long = 0L
 
@@ -85,6 +86,7 @@ class AgentAccessibilityService : AccessibilityService() {
         if (mode == WindowMode.FULLSCREEN) {
             lastMiniWindowBounds = Rect()
             pendingMiniWindowApply = false
+            lastScreenDumpMs = 0L
         } else {
             if (mode == WindowMode.FREEFORM) {
                 lastMiniWindowBounds = getMiniWindowBounds()
@@ -496,7 +498,7 @@ class AgentAccessibilityService : AccessibilityService() {
             "эмодзи, стикеры и gif", "веб-вкладки", "ии-редактор", "расширенный редактор",
             "ответ для", "отмена ответа", "нажмите для вызова меню", "фотография профиля",
             "назад", "поиск", "ещё", "другие параметры", "дополнительные параметры",
-            "перейти вниз", "send", "attach media", "attach", "voice message",
+            "перейти вниз", "отложенная отправка", "send", "attach media", "attach", "voice message",
             "video message", "emoji", "back", "search", "more options"
         )
         fun walk(n: AccessibilityNodeInfo?, depth: Int) {
@@ -512,7 +514,12 @@ class AgentAccessibilityService : AccessibilityService() {
             }
             val lowCand = candidate.lowercase()
             if (candidate.isNotEmpty() && lowCand !in ignoredChrome && lowCand != "null" && !lowCand.startsWith("отправить от имени") && !lowCand.startsWith("send as")) {
-                val norm = candidate.replace("\n", " ").replace(Regex("\\s+"), " ").trim().take(180)
+                val normFull = candidate.replace("\n", " ").replace(Regex("\\s+"), " ").trim()
+                val norm = if (normFull.length > 220) {
+                    normFull.take(155) + " … " + normFull.takeLast(60)
+                } else {
+                    normFull
+                }
                 if (norm.isNotEmpty() && seen.add(norm)) {
                     val r = Rect()
                     n.getBoundsInScreen(r)
@@ -569,6 +576,7 @@ class AgentAccessibilityService : AccessibilityService() {
         if (low.contains("загружено ") && low.contains(" из ")) return true
         if (Regex("\\b\\d{1,2}:\\d{2}\\s*/\\s*\\d{1,2}:\\d{2}\\b").containsMatchIn(low)) return true
         if (low.contains("мин.") && low.contains("сек.") && low.contains(" из ")) return true
+        if (low == "отложенная отправка" || low == "соединение..." || low == "обновление..." || low == "подключение..." || low.endsWith(" соединение...") || low.endsWith(" обновление...")) return true
         return false
     }
 
@@ -701,7 +709,7 @@ class AgentAccessibilityService : AccessibilityService() {
             val added = curItems.filter { it.first !in prevSet }
             val removed = lastObservedTexts.filter { it.first !in curSet }
 
-            if (added.size >= 8) {
+            if (added.size >= 14) {
                 lastObservedTexts = curItems
                 seedSeenIncoming(curItems)
                 return
@@ -772,15 +780,22 @@ class AgentAccessibilityService : AccessibilityService() {
     }
 
     private suspend fun performSmartWait(maxSec: Int, wakeOnIncoming: Boolean) {
-        if (!isDiffWatchActive) startUiDiffWatch(reset = false)
-        if (wakeOnIncoming) {
+        if (!isDiffWatchActive) {
+            startUiDiffWatch(reset = false)
+        } else if (wakeOnIncoming) {
+            sampleUiDiffIfNeeded(force = true)
+        }
+        val baselineIncomingMs = if (wakeOnIncoming && lastScreenDumpMs > 0L) lastScreenDumpMs else lastIncomingMessageMs
+        var remainingMs = maxSec * 1000L
+        var wokeByMessage = wakeOnIncoming && lastIncomingMessageMs > baselineIncomingMs
+        if (wokeByMessage) {
+            AgentState.addDetailedOnly("[WAIT] Входящее пришло во время обдумывания, просыпаюсь сразу")
+            remainingMs = 0L
+        } else if (wakeOnIncoming) {
             AgentState.addLog("Жду ответа в чате (до $maxSec сек., проснусь сразу при сообщении)...")
         } else {
             AgentState.addLog("Жду и наблюдаю за экраном ($maxSec сек.)...")
         }
-        val baselineIncomingMs = lastIncomingMessageMs
-        var remainingMs = maxSec * 1000L
-        var wokeByMessage = false
 
         while (currentCoroutineContext().isActive && remainingMs > 0L) {
             var wasPaused = false
@@ -1109,6 +1124,7 @@ class AgentAccessibilityService : AccessibilityService() {
             val activePkg = activeRoot?.packageName?.toString() ?: "null"
             val activeRect = Rect().also { activeRoot?.getBoundsInScreen(it) }
             val (uiJson, nodeCount) = dumpScreenUi()
+            lastScreenDumpMs = System.currentTimeMillis()
             var screenshotB64: String? = null
             var shotMs = 0L
 

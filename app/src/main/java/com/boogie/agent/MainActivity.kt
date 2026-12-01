@@ -465,6 +465,10 @@ class MainActivity : AppCompatActivity() {
         if (intent?.getBooleanExtra(EXTRA_LAUNCH_VOICE, false) == true) {
             intent.removeExtra(EXTRA_LAUNCH_VOICE)
             window.decorView.post { launchVoiceDictation() }
+        } else if (!prefs.hasSeenOnboarding) {
+            window.decorView.post {
+                startActivity(Intent(this, OnboardingActivity::class.java))
+            }
         }
     }
 

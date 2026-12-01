@@ -57,6 +57,10 @@ class PrefsManager(context: Context) {
         get() = prefs.getString("last_session_id", "") ?: ""
         set(value) = prefs.edit().putString("last_session_id", value).apply()
 
+    var hasSeenOnboarding: Boolean
+        get() = prefs.getBoolean("has_seen_onboarding", false)
+        set(value) = prefs.edit().putBoolean("has_seen_onboarding", value).apply()
+
     init {
         AgentState.hideWaitsInReport = hideWaitsInReport
     }
