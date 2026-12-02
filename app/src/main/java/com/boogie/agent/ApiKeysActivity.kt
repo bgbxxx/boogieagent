@@ -476,9 +476,12 @@ class ApiKeysActivity : AppCompatActivity() {
     }
 
     private fun showManualAddDialog() {
+        val scrollWrap = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false
+        }
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(20), dp(20), dp(16))
+            setPadding(dp(18), dp(18), dp(18), dp(16))
             background = GradientDrawable().apply {
                 setColor(pal.bgSurface)
                 cornerRadius = dp(28).toFloat()
@@ -486,16 +489,73 @@ class ApiKeysActivity : AppCompatActivity() {
             }
         }
         card.addView(TextView(this).apply {
-            text = "Добавить API-ключи"
-            textSize = 19f
+            text = "Добавить API-ключ вручную"
+            textSize = 18.5f
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             setTextColor(pal.onSurface)
         })
-        card.addView(TextView(this).apply {
-            text = "Вставь один или несколько ключей Gemini (по одному на строку или прямо текстом)"
-            textSize = 12.5f
+
+        // Компактная карточка с инструкцией
+        val guideCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(13), dp(11), dp(13), dp(11))
+            background = GradientDrawable().apply {
+                setColor(pal.surfaceContainer)
+                cornerRadius = dp(18).toFloat()
+                setStroke(dp(1), pal.outlineVariant)
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(10)
+                bottomMargin = dp(12)
+            }
+        }
+        guideCard.addView(TextView(this).apply {
+            text = "Как получить бесплатный ключ:"
+            textSize = 13f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setTextColor(pal.primary)
+            setPadding(0, 0, 0, dp(5))
+        })
+        guideCard.addView(TextView(this).apply {
+            text = "1. Включи VPN (если AI Studio недоступен) и перейди на aistudio.google.com/apikey.\n" +
+                "2. Войди в Google-аккаунт и прими условия, если появятся.\n" +
+                "3. Нажми «Create API key» (Создать ключ API).\n" +
+                "4. Обязательно выбери «Create API key in new project» — создавай ключ именно в новом проекте.\n" +
+                "5. Нажми «Copy» рядом с ключом AIza... и вставь его в поле ниже."
+            textSize = 12.2f
+            setLineSpacing(dp(2).toFloat(), 1.06f)
             setTextColor(pal.onSurfaceVariant)
-            setPadding(0, dp(4), 0, dp(12))
+        })
+        guideCard.addView(makePill("Открыть aistudio.google.com/apikey ↗", pal.secondaryContainer, pal.onSecondaryContainer).apply {
+            gravity = Gravity.CENTER
+            textSize = 12.5f
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(9) }
+            setOnClickListener {
+                try {
+                    startActivity(
+                        Intent(Intent.ACTION_VIEW, Uri.parse(ApiKeyProvisioner.AI_STUDIO_KEY_URL)).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                    )
+                } catch (_: Exception) {
+                    Toast.makeText(this@ApiKeysActivity, "Не удалось открыть браузер", Toast.LENGTH_SHORT).show()
+                }
+            }
+        })
+        card.addView(guideCard)
+
+        card.addView(TextView(this).apply {
+            text = "Вставь ключ (или несколько — по одному на строку):"
+            textSize = 12f
+            setTextColor(pal.onSurfaceVariant)
+            setPadding(dp(2), 0, dp(2), dp(6))
         })
 
         val input = EditText(this).apply {
@@ -504,13 +564,13 @@ class ApiKeysActivity : AppCompatActivity() {
             setHintTextColor(pal.onSurfaceVariant)
             textSize = 14f
             typeface = Typeface.MONOSPACE
-            minLines = 3
-            maxLines = 6
+            minLines = 2
+            maxLines = 4
             gravity = Gravity.TOP or Gravity.START
-            setPadding(dp(14), dp(11), dp(14), dp(11))
+            setPadding(dp(13), dp(10), dp(13), dp(10))
             background = GradientDrawable().apply {
                 setColor(pal.surfaceContainerHigh)
-                cornerRadius = dp(18).toFloat()
+                cornerRadius = dp(16).toFloat()
                 setStroke(dp(1), pal.outlineVariant)
             }
             layoutParams = LinearLayout.LayoutParams(
@@ -526,10 +586,12 @@ class ApiKeysActivity : AppCompatActivity() {
             gravity = Gravity.END
         }
         btnRow.addView(makePill("Из буфера", pal.surfaceContainerHigh, pal.onSurface).apply {
+            textSize = 12.5f
+            setPadding(dp(11), dp(9), dp(11), dp(9))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { marginEnd = dp(8) }
+            ).apply { marginEnd = dp(6) }
             setOnClickListener {
                 val cm = getSystemService(CLIPBOARD_SERVICE) as? ClipboardManager
                 val clipTxt = cm?.primaryClip?.takeIf { it.itemCount > 0 }
@@ -545,13 +607,17 @@ class ApiKeysActivity : AppCompatActivity() {
             }
         })
         btnRow.addView(makePill("Отмена", pal.surfaceContainerHigh, pal.onSurfaceVariant).apply {
+            textSize = 12.5f
+            setPadding(dp(11), dp(9), dp(11), dp(9))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { marginEnd = dp(8) }
+            ).apply { marginEnd = dp(6) }
             setOnClickListener { dialog?.dismiss() }
         })
         btnRow.addView(makePill("Добавить", pal.primary, pal.onPrimary).apply {
+            textSize = 12.5f
+            setPadding(dp(12), dp(9), dp(12), dp(9))
             setOnClickListener {
                 val raw = input.text.toString().trim()
                 if (raw.isEmpty()) return@setOnClickListener
@@ -566,8 +632,9 @@ class ApiKeysActivity : AppCompatActivity() {
             }
         })
         card.addView(btnRow)
+        scrollWrap.addView(card)
 
-        dialog = AlertDialog.Builder(this).setView(card).create()
+        dialog = AlertDialog.Builder(this).setView(scrollWrap).create()
         dialog.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
         dialog.show()
     }
