@@ -506,7 +506,8 @@ class OverlayService : Service() {
                     Status.AWAITING_APPROVAL -> {
                         dotDrawable?.setColor(pal.onErrorContainer)
                         val msg = AgentState.pendingAction.value?.text ?: ""
-                        previewTv.text = "Подтверди отправку:\n«$msg»"
+                        val shortMsg = if (msg.length > 140) msg.take(140) + "… (${msg.length} симв.)" else msg
+                        previewTv.text = "Подтверди отправку:\n«$shortMsg»"
                         previewTv.visibility = View.VISIBLE
                         btnRow.visibility = View.VISIBLE
                         approveBtn.visibility = View.VISIBLE

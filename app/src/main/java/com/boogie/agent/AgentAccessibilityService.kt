@@ -379,18 +379,29 @@ class AgentAccessibilityService : AccessibilityService() {
         )
         val ignoreIds = listOf("floating_icon", "clear", "clean", "trash", "workspace", "scrim")
 
+        fun isSystemBarNode(n: AccessibilityNodeInfo): Boolean {
+            val idLow = (n.viewIdResourceName ?: "").lowercase()
+            return idLow.contains("status_bar") || idLow.contains("navigation_bar") ||
+                idLow.contains("notification_icon") || idLow.contains("system_icon") ||
+                idLow.contains("mobile_") || idLow.contains("cutout") || idLow.contains("clock")
+        }
+
         fun scanAllRecents(): List<AccessibilityNodeInfo> {
             val all = mutableListOf<AccessibilityNodeInfo>()
             val wins = windows ?: emptyList()
             for (w in wins) {
-                val wPkg = w.root?.packageName?.toString() ?: ""
+                val wRoot = w.root ?: continue
+                val wPkg = wRoot.packageName?.toString() ?: ""
                 if (wPkg == packageName || wPkg == pkg) continue
-                collectRecentsNodes(w.root, all)
+                val wr = Rect().also { w.getBoundsInScreen(it) }
+                val isThinSysBar = wPkg.contains("systemui") && wr.height() < (dm.heightPixels * 0.16f).toInt()
+                if (isThinSysBar) continue
+                collectRecentsNodes(wRoot, all)
             }
             if (all.isEmpty()) {
                 collectRecentsNodes(rootInActiveWindow, all)
             }
-            return all
+            return all.filterNot { isSystemBarNode(it) }
         }
 
         fun findSmallWindowBtn(nodes: List<AccessibilityNodeInfo>): AccessibilityNodeInfo? {
@@ -401,12 +412,39 @@ class AgentAccessibilityService : AccessibilityService() {
             }
         }
 
+        fun resolveHeaderMenuTarget(container: AccessibilityNodeInfo): AccessibilityNodeInfo {
+            val idLow = (container.viewIdResourceName ?: "").lowercase()
+            if (!idLow.contains("task_header") && container.childCount == 0) return container
+            val children = mutableListOf<AccessibilityNodeInfo>()
+            fun walk(n: AccessibilityNodeInfo?, depth: Int) {
+                if (n == null || depth > 5 || !n.isVisibleToUser) return
+                if (n !== container) {
+                    val r = Rect().also { n.getBoundsInScreen(it) }
+                    if (r.width() > 0 && r.height() > 0 && n.isClickable) {
+                        children.add(n)
+                    }
+                }
+                for (i in 0 until n.childCount) walk(n.getChild(i), depth + 1)
+            }
+            walk(container, 0)
+            if (children.isEmpty()) return container
+            val explicit = children.firstOrNull { c ->
+                val comb = ((c.viewIdResourceName ?: "") + " " + (c.contentDescription?.toString() ?: "") + " " + (c.text?.toString() ?: "")).lowercase()
+                comb.contains("more") || comb.contains("menu") || comb.contains("option") || comb.contains("ещ") || comb.contains("меню")
+            }
+            return explicit ?: children.maxByOrNull { c -> Rect().also { c.getBoundsInScreen(it) }.right } ?: container
+        }
+
         var nodes = scanAllRecents()
         var smallBtn = findSmallWindowBtn(nodes)
         var openedSubMenu = false
 
         if (smallBtn == null) {
             val headerLimitY = (dm.heightPixels * 0.52f).toInt()
+            val screenCenterX = dm.widthPixels / 2
+            val minCenterX = (dm.widthPixels * 0.16f).toInt()
+            val maxCenterX = (dm.widthPixels * 0.94f).toInt()
+
             fun isAppInfoButton(n: AccessibilityNodeInfo): Boolean {
                 val idLow = (n.viewIdResourceName ?: "").lowercase()
                 val descLow = (n.contentDescription?.toString() ?: "").lowercase()
@@ -415,34 +453,55 @@ class AgentAccessibilityService : AccessibilityService() {
                     descLow.contains("app info")
             }
 
-            val menuBtn = nodes.firstOrNull { n ->
-                if (!isSmallCandidate(n) || isAppInfoButton(n)) return@firstOrNull false
+            fun isCenterCardArea(n: AccessibilityNodeInfo): Boolean {
+                val r = Rect().also { n.getBoundsInScreen(it) }
+                return r.centerX() in minCenterX..maxCenterX
+            }
+
+            fun pickBestCentered(cands: List<AccessibilityNodeInfo>): AccessibilityNodeInfo? {
+                return cands.minByOrNull { n ->
+                    val r = Rect().also { n.getBoundsInScreen(it) }
+                    val dist = kotlin.math.abs(r.centerX() - screenCenterX)
+                    val clickPenalty = if (n.isClickable) 0 else 180
+                    dist + clickPenalty
+                }
+            }
+
+            val rawMenuBtn = pickBestCentered(nodes.filter { n ->
+                if (!isSmallCandidate(n) || isAppInfoButton(n) || !isCenterCardArea(n)) return@filter false
                 val idLow = (n.viewIdResourceName ?: "").lowercase()
                 rom.recentsHeaderIds.any { idLow.contains(it) }
-            } ?: nodes.firstOrNull { n ->
-                if (!isSmallCandidate(n) || isAppInfoButton(n)) return@firstOrNull false
+            }) ?: pickBestCentered(nodes.filter { n ->
+                if (!isSmallCandidate(n) || isAppInfoButton(n) || !isCenterCardArea(n)) return@filter false
                 val r = Rect().also { n.getBoundsInScreen(it) }
-                if (r.top !in 50..headerLimitY) return@firstOrNull false
+                if (r.top !in 50..headerLimitY) return@filter false
                 val idLow = (n.viewIdResourceName ?: "").lowercase()
-                if (ignoreIds.any { idLow.contains(it) }) return@firstOrNull false
+                if (ignoreIds.any { idLow.contains(it) }) return@filter false
                 val txtLow = (n.text?.toString() ?: "").lowercase().trim()
                 val descLow = (n.contentDescription?.toString() ?: "").lowercase().trim()
-                if (txtLow.contains("очист") || descLow.contains("очист") || descLow.contains("навигац")) return@firstOrNull false
+                if (txtLow.contains("очист") || descLow.contains("очист") || descLow.contains("навигац")) return@filter false
                 val combined = "$txtLow $descLow $idLow"
                 menuKeys.any { combined.contains(it) }
-            } ?: nodes.firstOrNull { n ->
-                if (!isSmallCandidate(n) || isAppInfoButton(n) || appLabel.isEmpty()) return@firstOrNull false
+            }) ?: pickBestCentered(nodes.filter { n ->
+                if (!isSmallCandidate(n) || isAppInfoButton(n) || !isCenterCardArea(n) || appLabel.isEmpty()) return@filter false
                 val r = Rect().also { n.getBoundsInScreen(it) }
-                if (r.top !in 50..headerLimitY) return@firstOrNull false
+                if (r.top !in 50..headerLimitY) return@filter false
                 val txtLow = (n.text?.toString() ?: "").lowercase().trim()
                 val descLow = (n.contentDescription?.toString() ?: "").lowercase().trim()
                 txtLow == appLabel || descLow == appLabel || (appLabel.length >= 4 && (txtLow.contains(appLabel) || descLow.contains(appLabel)))
-            }
+            })
+
+            val menuBtn = rawMenuBtn?.let { resolveHeaderMenuTarget(it) }
 
             if (menuBtn != null) {
                 val mr = Rect().also { menuBtn.getBoundsInScreen(it) }
                 AgentState.addDetailedOnly("[MINI] Жму заголовок/меню карточки (${rom.displayName}): id=${menuBtn.viewIdResourceName} desc=${menuBtn.contentDescription} txt=${menuBtn.text} (${mr.left},${mr.top}-${mr.right},${mr.bottom})")
-                clickNodeOrBounds(menuBtn)
+                val idLow = (menuBtn.viewIdResourceName ?: "").lowercase()
+                if (idLow.contains("oplus_task_header") && !menuBtn.isClickable && mr.width() > 260) {
+                    dispatchGestureTapSuspend((mr.right - 44).coerceAtLeast(mr.centerX()), mr.centerY())
+                } else {
+                    clickNodeOrBounds(menuBtn)
+                }
                 openedSubMenu = true
                 delay(550L)
                 nodes = scanAllRecents()
@@ -491,12 +550,18 @@ class AgentAccessibilityService : AccessibilityService() {
                 "[$idShort, t=$t, d=$d, c=${if (n.isClickable) 1 else 0}, ${r.left},${r.top}-${r.right},${r.bottom}]"
             }
             AgentState.addDetailedOnly("[MINI] Кнопка мини-окна не найдена в Recents (${rom.shortTag}). Узлы: $dumpSample")
-            if (openedSubMenu) {
-                performGlobalAction(GLOBAL_ACTION_BACK)
-                delay(300L)
-            }
             performGlobalAction(GLOBAL_ACTION_BACK)
-            delay(450L)
+            delay(380L)
+            var curPkg = getActiveRootWindow()?.packageName?.toString() ?: ""
+            if (openedSubMenu && curPkg != pkg && !RomAdapter.isLauncherPackage(curPkg)) {
+                performGlobalAction(GLOBAL_ACTION_BACK)
+                delay(380L)
+                curPkg = getActiveRootWindow()?.packageName?.toString() ?: ""
+            }
+            if (curPkg != pkg) {
+                launchAppSmart(pkg)
+                delay(450L)
+            }
         }
     }
 
@@ -1092,6 +1157,57 @@ class AgentAccessibilityService : AccessibilityService() {
         super.onDestroy()
     }
 
+    private fun extractAttachedPayload(raw: String): Pair<String, String> {
+        val trimmed = raw.trim()
+        val lines = trimmed.lines()
+        val tsRegex = Regex("^\\[\\d{2}:\\d{2}:\\d{2}\\.\\d{3}\\]")
+        val tsIndices = lines.indices.filter { tsRegex.containsMatchIn(lines[it].trimStart()) }
+
+        if (tsIndices.size >= 3) {
+            val firstIdx = tsIndices.first()
+            val lastIdx = tsIndices.last()
+            val before = lines.subList(0, firstIdx).joinToString("\n").trim()
+            val after = if (lastIdx + 1 < lines.size) lines.subList(lastIdx + 1, lines.size).joinToString("\n").trim() else ""
+            val logLines = lines.subList(firstIdx, lastIdx + 1).toMutableList()
+            var gluedTail = ""
+
+            if (before.isEmpty() && after.isEmpty() && logLines.isNotEmpty()) {
+                val lastLine = logLines.last()
+                val mRect = Regex("(miniRect=\\d+,\\d+-\\d+,\\d+)\\s+(.+)$").find(lastLine)
+                if (mRect != null) {
+                    logLines[logLines.lastIndex] = lastLine.substring(0, mRect.range.first) + mRect.groupValues[1]
+                    gluedTail = mRect.groupValues[2].trim()
+                } else {
+                    val mCmd = Regex("\\s+((?:скинь|отправь|перешли|напиши|пошли)\\s+.{2,140})$", RegexOption.IGNORE_CASE).find(lastLine)
+                    if (mCmd != null) {
+                        logLines[logLines.lastIndex] = lastLine.substring(0, mCmd.range.first).trimEnd()
+                        gluedTail = mCmd.groupValues[1].trim()
+                    }
+                }
+            }
+
+            val cmd = listOf(before, after, gluedTail).filter { it.isNotEmpty() }.joinToString(" ").trim()
+            if (cmd.isNotEmpty()) {
+                return Pair(cmd, logLines.joinToString("\n").trim())
+            }
+        }
+
+        if (trimmed.length > 700 && lines.size >= 4) {
+            val firstLine = lines.first().trim()
+            val lastLine = lines.last().trim()
+            val cmdHint = Regex("(?:скинь|отправ|перешл|напиш|пошл|встав)", RegexOption.IGNORE_CASE)
+            if (lastLine.length in 5..140 && cmdHint.containsMatchIn(lastLine)) {
+                val body = lines.dropLast(1).joinToString("\n").trim()
+                if (body.length > 450) return Pair(lastLine, body)
+            }
+            if (firstLine.length in 5..140 && cmdHint.containsMatchIn(firstLine)) {
+                val body = lines.drop(1).joinToString("\n").trim()
+                if (body.length > 450) return Pair(firstLine, body)
+            }
+        }
+        return Pair(trimmed, "")
+    }
+
     fun startGoal(goal: String, incomingReply: String? = null) {
         currentIncomingReply = incomingReply ?: ""
         hasCompletedWaitReply = !incomingReply.isNullOrBlank()
@@ -1103,12 +1219,18 @@ class AgentAccessibilityService : AccessibilityService() {
             blockedPrematureDoneCount = 0
             pendingMiniWindowApply = false
             lastScreenDumpMs = 0L
-            AgentState.currentGoal = goal
-            AgentState.addLog("Принял задачу: $goal")
+            val (cleanGoal, payload) = extractAttachedPayload(goal)
+            AgentState.attachedPayload = payload
+            AgentState.currentGoal = cleanGoal
+            if (payload.isNotBlank()) {
+                AgentState.addLog("Принял задачу: $cleanGoal (прикреплён текст: ${payload.length} симв.)")
+            } else {
+                AgentState.addLog("Принял задачу: $cleanGoal")
+            }
             logSessionDiagnostics()
 
             // Zero-latency локальный перехватчик без обращения к Gemini API
-            val fastCmd = LocalFastPath.parse(goal, prefs)
+            val fastCmd = LocalFastPath.parse(cleanGoal, prefs)
             if (fastCmd != null) {
                 when (fastCmd) {
                     is FastCommand.SetAlarm -> {
@@ -1512,13 +1634,30 @@ while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMi
                     AgentState.addLog("СИСТЕМА: Чат ещё не открыт! Поле наверху — это поиск. Нажми на строку результата поиска ниже (y ~ 350), а не вводи туда сообщение.")
                     return true
                 }
-                val ok = performSmartType(action.nodeId, action.x, action.y, action.text)
+                val resolvedText = if (action.text.contains("{{PAYLOAD}}") && AgentState.attachedPayload.isNotBlank()) {
+                    val rawPayload = AgentState.attachedPayload
+                    val safePayload = if (rawPayload.length > 3900) {
+                        val cut = rawPayload.length - 3600
+                        rawPayload.take(1800) + "
+...
+[сокращено $cut симв.]
+...
+" + rawPayload.takeLast(1800)
+                    } else {
+                        rawPayload
+                    }
+                    action.text.replace("{{PAYLOAD}}", safePayload)
+                } else {
+                    action.text
+                }
+                val ok = performSmartType(action.nodeId, action.x, action.y, resolvedText)
                 if (!ok) {
                     AgentState.addLog("Не удалось вставить текст в поле, пробую заново")
                     return true
                 }
-                lastTypedText = action.text
-                AgentState.addLog("Набрал текст: «${action.text}»")
+                lastTypedText = resolvedText
+                val logPreview = if (resolvedText.length > 120) resolvedText.take(120) + "… (${resolvedText.length} симв.)" else resolvedText
+                AgentState.addLog("Набрал текст: «$logPreview»")
                 if (prefs.autoSendMessages) {
                     delay(280)
                     val root = getActiveRootWindow()
@@ -1658,11 +1797,33 @@ while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMi
                 val wantsSendMsg = (goalNoReport.contains("напиши") || goalNoReport.contains("отправ") ||
                     goalNoReport.contains("скинь") || goalNoReport.contains("передай")) &&
                     (!goalL.contains("в отч") || mentionsChat)
-                if (wantsSendMsg && !hasSentMessageInTask && blockedPrematureDoneCount < 2) {
-                    blockedPrematureDoneCount++
-                    AgentState.addDetailedOnly("[GUARD] Заблокирован преждевременный done — сообщение не отправлено ($blockedPrematureDoneCount/2)")
-                    AgentState.addLog("СИСТЕМА: Сообщение ещё НЕ отправлено! Сначала введи текст в чат через \"type\" и отправь его, только потом вызывай \"done\".")
-                    return true
+                if (wantsSendMsg && !hasSentMessageInTask) {
+                    if (!prefs.autoSendMessages && lastTypedText.isNotEmpty()) {
+                        val sendNode = findSendButtonNode(getActiveRootWindow())
+                        if (sendNode != null) {
+                            val sr = Rect().also { sendNode.getBoundsInScreen(it) }
+                            val sendAction = AgentAction(
+                                action = "click",
+                                x = sr.centerX(),
+                                y = sr.centerY(),
+                                text = lastTypedText
+                            )
+                            AgentState.addDetailedOnly("[GUARD] Модель вызвала done при autoSend=false — запрашиваю подтверждение отправки")
+                            AgentState.setPendingAction(sendAction)
+                            AgentState.setStatus(Status.AWAITING_APPROVAL, "Жду подтверждения отправки")
+                            return false
+                        }
+                    }
+                    if (blockedPrematureDoneCount < 2) {
+                        blockedPrematureDoneCount++
+                        AgentState.addDetailedOnly("[GUARD] Заблокирован преждевременный done — сообщение не отправлено ($blockedPrematureDoneCount/2)")
+                        if (lastTypedText.isNotEmpty()) {
+                            AgentState.addLog("СИСТЕМА: Текст «${lastTypedText.take(40)}» всё ещё в поле ввода и НЕ отправлен! Нажми кнопку Отправить через \"click\" вместо \"done\".")
+                        } else {
+                            AgentState.addLog("СИСТЕМА: Сообщение ещё НЕ отправлено! Сначала введи текст в чат через \"type\" и отправь его, только потом вызывай \"done\".")
+                        }
+                        return true
+                    }
                 }
                 val stayInChat = goalL.contains("не выходи") || goalL.contains("останься") ||
                     goalL.contains("оставайся") || goalL.contains("не сворачивай")

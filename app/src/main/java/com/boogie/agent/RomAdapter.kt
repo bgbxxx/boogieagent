@@ -234,7 +234,7 @@ object RomAdapter {
                 displayName = name,
                 romVersion = oplusVer,
                 recommendedWindowMode = WindowMode.NATIVE_RECENTS,
-                recentsHeaderIds = listOf("more_btn", "task_menu", "menu_icon", "header_more", "option"),
+                recentsHeaderIds = listOf("oplus_task_header_more", "task_header_menu", "more_btn", "task_menu", "menu_icon", "header_more", "option"),
                 smallWindowKeywords = commonSmallWinKeys,
                 supportsRecentsMiniWindow = true,
                 tryCardLongPressInRecents = false,

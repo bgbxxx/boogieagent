@@ -81,6 +81,7 @@ object AgentState {
     @Volatile var expectedSender: String = ""
     @Volatile var expectedPackage: String = ""
     @Volatile var taskScratchpad: String = ""
+    @Volatile var attachedPayload: String = ""
     @Volatile var awaitingClipboardKey: Boolean = false
     @Volatile var pendingCapturedKey: String = ""
     @Volatile var isKeyProvisioningActive: Boolean = false
@@ -197,6 +198,7 @@ object AgentState {
         expectedSender = ""
         expectedPackage = ""
         taskScratchpad = ""
+        attachedPayload = ""
         synchronized(logLock) {
             actionLog.clear()
             detailedActionLog.clear()
