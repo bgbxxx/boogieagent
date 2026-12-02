@@ -446,6 +446,15 @@ class OnboardingActivity : AppCompatActivity() {
             "Укажи в памяти важные контакты вроде «Кирюха: @username» — агент будет прыгать в нужный диалог за один шаг. Если есть JSON-бэкап, восстанови всё кнопкой «Импорт JSON»."
         )
 
+        parent.addView(makePill("Gemini API Keys Settings", pal.primary, pal.onPrimary).apply {
+            gravity = Gravity.CENTER
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(4); bottomMargin = dp(8) }
+            setOnClickListener { startActivity(Intent(this@OnboardingActivity, ApiKeysActivity::class.java)) }
+        })
         parent.addView(makePill("Открыть Настройки", pal.secondaryContainer, pal.onSecondaryContainer).apply {
             gravity = Gravity.CENTER
             setPadding(dp(16), dp(12), dp(16), dp(12))

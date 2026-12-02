@@ -21,6 +21,8 @@ import androidx.appcompat.app.AppCompatActivity
 import com.google.android.material.switchmaterial.SwitchMaterial
 
 class SettingsActivity : AppCompatActivity() {
+    private var apiKeysSummaryTv: TextView? = null
+
 
     private lateinit var prefs: PrefsManager
     private var pendingExportJson: String = ""
@@ -381,7 +383,29 @@ class SettingsActivity : AppCompatActivity() {
         )
         val keysInput = makeStyledEdit("AIza...", prefs.apiKeysRaw, 3, 6)
         keysSec.addView(keysInput)
+        keysSec.visibility = android.view.View.GONE
         content.addView(keysSec)
+        val kPal = DynamicTheme.getPalette(this)
+        val apiKeysEntrySec = makeSection("Gemini API Keys", "Проверка, удаление, ручное и автополучение")
+        val openKeysBtn = createPillButton("Gemini API Keys Settings", kPal.primary, kPal.onPrimary).apply {
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+            setOnClickListener {
+                startActivity(android.content.Intent(this@SettingsActivity, ApiKeysActivity::class.java))
+            }
+        }
+        apiKeysSummaryTv = TextView(this).apply {
+            textSize = 12f
+            setTextColor(kPal.onSurfaceVariant)
+            setPadding(dp(2), dp(8), dp(2), 0)
+        }
+        apiKeysEntrySec.addView(openKeysBtn)
+        apiKeysEntrySec.addView(apiKeysSummaryTv)
+        content.addView(apiKeysEntrySec)
+        updateApiKeysSummary()
 
         // 5. Память агента
         val memSec = makeSection("Память агента о тебе", "Контекст, контакты, приоритетные приложения и привычки")
@@ -500,7 +524,7 @@ class SettingsActivity : AppCompatActivity() {
         val saveAction = {
             val chosenModel = modelInput.text.toString().trim().ifEmpty { "gemini-3.5-flash-lite" }
             prefs.modelName = chosenModel
-            prefs.apiKeysRaw = keysInput.text.toString()
+            // ключи управляются через ApiKeysActivity: prefs.apiKeysRaw = keysInput.text.toString()
             prefs.userMemory = memInput.text.toString()
             prefs.autoSendMessages = autoSendSwitch.isChecked
             prefs.hideWaitsInReport = hideWaitsSwitch.isChecked
@@ -677,4 +701,18 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    override fun onResume() {
+        super.onResume()
+        updateApiKeysSummary()
+    }
+
+    private fun updateApiKeysSummary() {
+        val cnt = PrefsManager(this).getApiKeysList().size
+        apiKeysSummaryTv?.text = if (cnt == 0) {
+            "Ключи не добавлены — нажми для автополучения или ввода"
+        } else {
+            "Добавлено ключей: $cnt • нажми для проверки и управления"
+        }
+    }
 }
