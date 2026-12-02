@@ -500,7 +500,7 @@ class OverlayService : Service() {
                 statusTv.text = AgentState.currentStepText.value
                 val dotDrawable = statusDot.background as? GradientDrawable
                 val pauseBg = pauseBtn.background as? GradientDrawable
-                val isActive = st == Status.RUNNING || st == Status.PAUSED || st == Status.AWAITING_APPROVAL || st == Status.WAITING_FOR_REPLY
+                val isActive = st in setOf(Status.RUNNING, Status.PROVISIONING_KEY) || st == Status.PAUSED || st == Status.AWAITING_APPROVAL || st == Status.WAITING_FOR_REPLY
                 rootBg.setStroke(dp(1), if (isActive) pal.primary else pal.outlineVariant)
                 when (st) {
                     Status.AWAITING_APPROVAL -> {
@@ -514,7 +514,7 @@ class OverlayService : Service() {
                         undoBtn.visibility = View.GONE
                         stopBtn.visibility = View.VISIBLE
                     }
-                    Status.RUNNING -> {
+                    Status.RUNNING, Status.PROVISIONING_KEY -> {
                         dotDrawable?.setColor(Color.parseColor("#A8C7FA"))
                         previewTv.visibility = View.GONE
                         btnRow.visibility = View.VISIBLE

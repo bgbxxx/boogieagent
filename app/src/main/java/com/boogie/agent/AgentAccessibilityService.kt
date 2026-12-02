@@ -554,6 +554,79 @@ class AgentAccessibilityService : AccessibilityService() {
         return items
     }
 
+    private var keyProvisionJob: kotlinx.coroutines.Job? = null
+    private val keyProvisionScope = kotlinx.coroutines.CoroutineScope(
+        kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default
+    )
+
+    fun startKeyProvisioning() {
+        keyProvisionJob?.cancel()
+        if (android.provider.Settings.canDrawOverlays(this)) {
+            try {
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) startForegroundService(android.content.Intent(this, OverlayService::class.java)) else startService(android.content.Intent(this, OverlayService::class.java))
+            } catch (_: Exception) {}
+        }
+        val existing = PrefsManager(this).getApiKeysList().toSet()
+        val provisioner = ApiKeyProvisioner(
+            getActiveRoot = { getActiveRootWindow() },
+            isBrowserPackage = { pkg -> isBrowserPackage(pkg) },
+            openUrl = { url ->
+                try {
+                    val intent = android.content.Intent(
+                        android.content.Intent.ACTION_VIEW,
+                        android.net.Uri.parse(url)
+                    ).apply {
+                        addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    startActivity(intent)
+                    true
+                } catch (_: Exception) {
+                    false
+                }
+            },
+            clickNode = { node -> clickNodeOrBounds(node) },
+            returnToKeysScreen = { capturedKey, readClipboard ->
+                keyProvisionJob = null
+                AgentState.setStatus(Status.IDLE, "Готов к работе")
+                try {
+                    val backIntent = android.content.Intent(
+                        this@AgentAccessibilityService,
+                        ApiKeysActivity::class.java
+                    ).apply {
+                        addFlags(
+                            android.content.Intent.FLAG_ACTIVITY_NEW_TASK or
+                                android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                                android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP
+                        )
+                        if (!capturedKey.isNullOrBlank()) {
+                            putExtra(ApiKeysActivity.EXTRA_CAPTURED_KEY, capturedKey)
+                        }
+                        if (readClipboard) {
+                            putExtra(ApiKeysActivity.EXTRA_READ_CLIPBOARD, true)
+                        }
+                    }
+                    startActivity(backIntent)
+                } catch (_: Exception) {}
+            }
+        )
+        keyProvisionJob = keyProvisionScope.launch {
+            try {
+                provisioner.run(existing)
+            } finally {
+                keyProvisionJob = null
+            }
+        }
+    }
+
+    fun stopKeyProvisioning() {
+        keyProvisionJob?.cancel()
+        keyProvisionJob = null
+        AgentState.awaitingClipboardKey = false
+        if (AgentState.status.value == Status.PROVISIONING_KEY) {
+            AgentState.setStatus(Status.IDLE, "Автополучение остановлено")
+        }
+    }
+
     private fun isBrowserPackage(pkg: String): Boolean {
         val low = pkg.lowercase()
         return low.contains("browser") || low.contains("chrome") || low.contains("firefox") ||
@@ -1141,6 +1214,10 @@ class AgentAccessibilityService : AccessibilityService() {
     }
 
     fun stopAgent(reason: String) {
+        if (keyProvisionJob != null) {
+            stopKeyProvisioning()
+            return
+        }
         stopUiDiffWatch(clearLog = false)
         loopJob?.cancel()
         nodeMap.clear()

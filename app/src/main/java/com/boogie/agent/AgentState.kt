@@ -22,7 +22,8 @@ enum class Status {
     AWAITING_APPROVAL,
     WAITING_FOR_REPLY,
     COMPLETED,
-    ABORTED
+    ABORTED,
+    PROVISIONING_KEY
 }
 
 data class TaskReport(
@@ -80,6 +81,8 @@ object AgentState {
     @Volatile var expectedSender: String = ""
     @Volatile var expectedPackage: String = ""
     @Volatile var taskScratchpad: String = ""
+    @Volatile var awaitingClipboardKey: Boolean = false
+    @Volatile var pendingCapturedKey: String = ""
     val actionLog = mutableListOf<String>()
     val detailedActionLog = mutableListOf<String>()
     @Volatile var lastExecutedAction: AgentAction? = null
