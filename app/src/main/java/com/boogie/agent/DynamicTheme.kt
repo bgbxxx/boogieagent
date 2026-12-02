@@ -15,7 +15,9 @@ data class ExpressivePalette(
     val onSecondaryContainer: Int,
     val onSurface: Int,
     val onSurfaceVariant: Int,
-    val outlineVariant: Int
+    val outlineVariant: Int,
+    val errorContainer: Int = Color.parseColor("#5C1919"),
+    val onErrorContainer: Int = Color.parseColor("#FFDAD6")
 )
 
 object DynamicTheme {
@@ -32,7 +34,9 @@ object DynamicTheme {
                     onSecondaryContainer = ContextCompat.getColor(context, android.R.color.system_accent2_100),
                     onSurface = ContextCompat.getColor(context, android.R.color.system_neutral1_100),
                     onSurfaceVariant = ContextCompat.getColor(context, android.R.color.system_neutral2_200),
-                    outlineVariant = ContextCompat.getColor(context, android.R.color.system_neutral2_600)
+                    outlineVariant = ContextCompat.getColor(context, android.R.color.system_neutral2_600),
+                    errorContainer = Color.parseColor("#5C1919"),
+                    onErrorContainer = Color.parseColor("#FFDAD6")
                 )
             } catch (_: Exception) {}
         }
@@ -46,7 +50,9 @@ object DynamicTheme {
             onSecondaryContainer = Color.parseColor("#E8DEF8"),
             onSurface = Color.parseColor("#E6E0E9"),
             onSurfaceVariant = Color.parseColor("#CAC4D0"),
-            outlineVariant = Color.parseColor("#49454F")
+            outlineVariant = Color.parseColor("#49454F"),
+            errorContainer = Color.parseColor("#5C1919"),
+            onErrorContainer = Color.parseColor("#FFDAD6")
         )
     }
 }

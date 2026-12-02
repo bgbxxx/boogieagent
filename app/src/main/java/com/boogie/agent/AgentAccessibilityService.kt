@@ -87,7 +87,6 @@ class AgentAccessibilityService : AccessibilityService() {
         if (mode == WindowMode.FULLSCREEN) {
             lastMiniWindowBounds = Rect()
             pendingMiniWindowApply = false
-            lastScreenDumpMs = 0L
         } else {
             if (mode == WindowMode.FREEFORM) {
                 lastMiniWindowBounds = getMiniWindowBounds()
@@ -408,12 +407,20 @@ class AgentAccessibilityService : AccessibilityService() {
 
         if (smallBtn == null) {
             val headerLimitY = (dm.heightPixels * 0.52f).toInt()
+            fun isAppInfoButton(n: AccessibilityNodeInfo): Boolean {
+                val idLow = (n.viewIdResourceName ?: "").lowercase()
+                val descLow = (n.contentDescription?.toString() ?: "").lowercase()
+                return idLow.contains("miui.home:id/icon") ||
+                    descLow.contains("сведения о приложении") ||
+                    descLow.contains("app info")
+            }
+
             val menuBtn = nodes.firstOrNull { n ->
-                if (!isSmallCandidate(n)) return@firstOrNull false
+                if (!isSmallCandidate(n) || isAppInfoButton(n)) return@firstOrNull false
                 val idLow = (n.viewIdResourceName ?: "").lowercase()
                 rom.recentsHeaderIds.any { idLow.contains(it) }
             } ?: nodes.firstOrNull { n ->
-                if (!isSmallCandidate(n)) return@firstOrNull false
+                if (!isSmallCandidate(n) || isAppInfoButton(n)) return@firstOrNull false
                 val r = Rect().also { n.getBoundsInScreen(it) }
                 if (r.top !in 50..headerLimitY) return@firstOrNull false
                 val idLow = (n.viewIdResourceName ?: "").lowercase()
@@ -424,7 +431,7 @@ class AgentAccessibilityService : AccessibilityService() {
                 val combined = "$txtLow $descLow $idLow"
                 menuKeys.any { combined.contains(it) }
             } ?: nodes.firstOrNull { n ->
-                if (!isSmallCandidate(n) || appLabel.isEmpty()) return@firstOrNull false
+                if (!isSmallCandidate(n) || isAppInfoButton(n) || appLabel.isEmpty()) return@firstOrNull false
                 val r = Rect().also { n.getBoundsInScreen(it) }
                 if (r.top !in 50..headerLimitY) return@firstOrNull false
                 val txtLow = (n.text?.toString() ?: "").lowercase().trim()
@@ -441,12 +448,25 @@ class AgentAccessibilityService : AccessibilityService() {
                 nodes = scanAllRecents()
                 smallBtn = findSmallWindowBtn(nodes)
             } else if (rom.tryCardLongPressInRecents) {
-                val cx = (dm.widthPixels * 0.50f).toInt()
-                val cy = (dm.heightPixels * 0.48f).toInt()
-                AgentState.addDetailedOnly("[MINI] Долгое нажатие карточки Recents (${rom.displayName}) в ($cx,$cy)")
-                performGestureSwipeWithHold(cx, cy, cx + 1, cy, 50L, 650L)
+                val cardAnchor = nodes.firstOrNull { n ->
+                    val idLow = (n.viewIdResourceName ?: "").lowercase()
+                    val txtLow = (n.text?.toString() ?: "").lowercase().trim()
+                    val descLow = (n.contentDescription?.toString() ?: "").lowercase().trim()
+                    (idLow.contains("miui.home:id/icon") || idLow.contains("title")) &&
+                        (appLabel.isEmpty() || txtLow.contains(appLabel) || descLow.contains(appLabel))
+                }
+                val (cx, cy) = if (cardAnchor != null) {
+                    val ir = Rect().also { cardAnchor.getBoundsInScreen(it) }
+                    val px = (ir.left + dm.widthPixels * 0.18f).toInt().coerceIn(80, dm.widthPixels - 80)
+                    val py = (ir.bottom + dm.heightPixels * 0.14f).toInt().coerceIn(220, dm.heightPixels - 240)
+                    Pair(px, py)
+                } else {
+                    Pair((dm.widthPixels * 0.28f).toInt(), (dm.heightPixels * 0.45f).toInt())
+                }
+                AgentState.addDetailedOnly("[MINI] Долгое нажатие карточки Recents (${rom.displayName}) в ($cx,$cy) anchor=${cardAnchor != null}")
+                performGestureSwipeWithHold(cx, cy, cx + 1, cy, 50L, 700L)
                 openedSubMenu = true
-                delay(550L)
+                delay(650L)
                 nodes = scanAllRecents()
                 smallBtn = findSmallWindowBtn(nodes)
             }
@@ -621,8 +641,9 @@ class AgentAccessibilityService : AccessibilityService() {
     fun stopKeyProvisioning() {
         keyProvisionJob?.cancel()
         keyProvisionJob = null
+        AgentState.isKeyProvisioningActive = false
         AgentState.awaitingClipboardKey = false
-        if (AgentState.status.value == Status.PROVISIONING_KEY) {
+        if (AgentState.status.value == Status.PROVISIONING_KEY || AgentState.status.value == Status.PAUSED) {
             AgentState.setStatus(Status.IDLE, "Автополучение остановлено")
         }
     }
@@ -631,7 +652,7 @@ class AgentAccessibilityService : AccessibilityService() {
         val low = pkg.lowercase()
         return low.contains("browser") || low.contains("chrome") || low.contains("firefox") ||
             low.contains("opera") || low.contains("edge") || low.contains("yandex") ||
-            low.contains("duckduckgo") || low.contains("vivaldi") || low.contains("kiwibrowser")
+            low.contains("duckduckgo") || low.contains("vivaldi") || low.contains("kiwibrowser") || low.contains("fenix") || low.contains("ucmobile") || low.contains("arc.android")
     }
 
     private fun isCurrentWindowMessenger(): Boolean {
@@ -1065,6 +1086,7 @@ class AgentAccessibilityService : AccessibilityService() {
         stopUiDiffWatch(clearLog = true)
         instance = null
         nodeMap.clear()
+        keyProvisionScope.cancel()
         serviceScope.cancel()
         agentDispatcher.close()
         super.onDestroy()
@@ -1080,6 +1102,7 @@ class AgentAccessibilityService : AccessibilityService() {
             hasSentMessageInTask = false
             blockedPrematureDoneCount = 0
             pendingMiniWindowApply = false
+            lastScreenDumpMs = 0L
             AgentState.currentGoal = goal
             AgentState.addLog("Принял задачу: $goal")
             logSessionDiagnostics()
@@ -1129,19 +1152,35 @@ class AgentAccessibilityService : AccessibilityService() {
                 AgentState.addLog("Пауза: выполнение приостановлено пользователем")
                 AgentState.setStatus(Status.PAUSED, "На паузе (шаг ${AgentState.stepCount})")
             }
+            Status.PROVISIONING_KEY -> {
+                AgentState.addDetailedOnly("[KEYBOT] Пауза пользователем")
+                AgentState.setStatus(Status.PAUSED, "Автополучение на паузе")
+            }
             Status.PAUSED -> {
-                refreshDiffBaselineAfterPause()
-                AgentState.addLog("Продолжаю выполнение с шага ${AgentState.stepCount}")
-                AgentState.setStatus(Status.RUNNING, "Продолжаю работу...")
+                if (AgentState.isKeyProvisioningActive) {
+                    AgentState.addDetailedOnly("[KEYBOT] Продолжаю автополучение")
+                    AgentState.setStatus(Status.PROVISIONING_KEY, "Продолжаю автополучение ключа...")
+                } else {
+                    refreshDiffBaselineAfterPause()
+                    AgentState.addLog("Продолжаю выполнение с шага ${AgentState.stepCount}")
+                    AgentState.setStatus(Status.RUNNING, "Продолжаю работу...")
+                }
             }
             else -> {}
         }
     }
 
     fun pauseAgent() {
-        if (AgentState.status.value == Status.RUNNING) {
-            AgentState.addLog("Пауза: выполнение приостановлено пользователем")
-            AgentState.setStatus(Status.PAUSED, "На паузе (шаг ${AgentState.stepCount})")
+        when (AgentState.status.value) {
+            Status.RUNNING -> {
+                AgentState.addLog("Пауза: выполнение приостановлено пользователем")
+                AgentState.setStatus(Status.PAUSED, "На паузе (шаг ${AgentState.stepCount})")
+            }
+            Status.PROVISIONING_KEY -> {
+                AgentState.addDetailedOnly("[KEYBOT] Пауза пользователем")
+                AgentState.setStatus(Status.PAUSED, "Автополучение на паузе")
+            }
+            else -> {}
         }
     }
 
@@ -1149,9 +1188,14 @@ class AgentAccessibilityService : AccessibilityService() {
         when (AgentState.status.value) {
             Status.AWAITING_APPROVAL -> approvePendingAction()
             Status.PAUSED -> {
-                refreshDiffBaselineAfterPause()
-                AgentState.addLog("Продолжаю выполнение с шага ${AgentState.stepCount}")
-                AgentState.setStatus(Status.RUNNING, "Продолжаю работу...")
+                if (AgentState.isKeyProvisioningActive) {
+                    AgentState.addDetailedOnly("[KEYBOT] Продолжаю автополучение")
+                    AgentState.setStatus(Status.PROVISIONING_KEY, "Продолжаю автополучение ключа...")
+                } else {
+                    refreshDiffBaselineAfterPause()
+                    AgentState.addLog("Продолжаю выполнение с шага ${AgentState.stepCount}")
+                    AgentState.setStatus(Status.RUNNING, "Продолжаю работу...")
+                }
             }
             Status.RUNNING -> {
                 userMiniWindowPauseUntilMs = 0L
@@ -1164,6 +1208,11 @@ class AgentAccessibilityService : AccessibilityService() {
     }
 
     fun undoLastAction() {
+        if (AgentState.isKeyProvisioningActive) {
+            performGlobalAction(GLOBAL_ACTION_BACK)
+            AgentState.addDetailedOnly("[KEYBOT] Нажата кнопка Назад на пульте")
+            return
+        }
         val last = AgentState.lastExecutedAction
         if (last == null) {
             AgentState.addLog("Нет действия для отката")

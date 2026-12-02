@@ -164,7 +164,7 @@ class ApiKeysActivity : AppCompatActivity() {
         secondaryRow.addView(checkAllBtn)
         actionsCard.addView(secondaryRow)
 
-        purgeInvalidBtn = makePill("Удалить невалидные", Color.parseColor("#F2B8B5"), Color.parseColor("#601410")).apply {
+        purgeInvalidBtn = makePill("Удалить невалидные", pal.errorContainer, pal.onErrorContainer).apply {
             gravity = Gravity.CENTER
             visibility = View.GONE
             layoutParams = LinearLayout.LayoutParams(
@@ -288,7 +288,8 @@ class ApiKeysActivity : AppCompatActivity() {
         if (captured.isEmpty()) return
         AgentState.pendingCapturedKey = ""
         AgentState.awaitingClipboardKey = false
-        if (AgentState.status.value == Status.PROVISIONING_KEY) {
+        AgentState.isKeyProvisioningActive = false
+        if (AgentState.status.value == Status.PROVISIONING_KEY || AgentState.status.value == Status.PAUSED) {
             AgentState.setStatus(Status.IDLE, "Готов к работе")
         }
         addKeysAndValidate(listOf(captured), sourceLabel = "Автополучение")
@@ -320,7 +321,7 @@ class ApiKeysActivity : AppCompatActivity() {
     }
 
     private fun onAutoProvisionClick() {
-        if (AgentState.status.value == Status.PROVISIONING_KEY) {
+        if (AgentState.isKeyProvisioningActive || AgentState.status.value == Status.PROVISIONING_KEY) {
             AgentAccessibilityService.instance?.stopKeyProvisioning()
             AgentState.awaitingClipboardKey = false
             Toast.makeText(this, "Автополучение остановлено", Toast.LENGTH_SHORT).show()
@@ -353,13 +354,18 @@ class ApiKeysActivity : AppCompatActivity() {
 
     private fun updateAutoButtonState() {
         if (!::autoBtn.isInitialized) return
-        val provisioning = AgentState.status.value == Status.PROVISIONING_KEY
+        val provisioning = AgentState.isKeyProvisioningActive || AgentState.status.value == Status.PROVISIONING_KEY
+        val isPaused = provisioning && AgentState.status.value == Status.PAUSED
         val hasAcc = AgentAccessibilityService.instance != null
         if (provisioning) {
-            autoBtn.text = "Остановить автополучение"
-            autoBtn.setTextColor(Color.parseColor("#601410"))
-            (autoBtn.background as? GradientDrawable)?.setColor(Color.parseColor("#F2B8B5"))
-            autoHintTv.text = "Автопилот активен в браузере. Если нужен вход в Google — войди вручную, дальше он продолжит сам."
+            autoBtn.text = if (isPaused) "Остановить автополучение (на паузе)" else "Остановить автополучение"
+            autoBtn.setTextColor(pal.onErrorContainer)
+            (autoBtn.background as? GradientDrawable)?.setColor(pal.errorContainer)
+            autoHintTv.text = if (isPaused) {
+                "Автополучение на паузе — нажми «Дальше» на плавающем пульте, чтобы продолжить."
+            } else {
+                "Автопилот активен в браузере. На плавающем пульте доступны «Пауза», «Назад» и «Стоп»."
+            }
         } else {
             autoBtn.text = if (hasAcc) "Получить ключ через Google (Авто)" else "Открыть Google AI Studio (Автоподхват)"
             autoBtn.setTextColor(pal.onPrimary)

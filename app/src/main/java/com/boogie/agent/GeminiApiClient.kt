@@ -13,6 +13,11 @@ import java.util.concurrent.TimeUnit
 
 class GeminiApiClient(private val prefs: PrefsManager) {
 
+    companion object {
+        private val overloadedUntilMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
+        private const val OVERLOAD_COOLDOWN_MS = 180_000L
+    }
+
     private val client = OkHttpClient.Builder()
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(22, TimeUnit.SECONDS)
@@ -141,11 +146,14 @@ $chatStyleRule
         }
 
         var lastError: Exception = Exception("Неизвестная ошибка API")
-        val modelsToTry = listOf(prefs.modelName, "gemini-3.5-flash-lite", "gemini-3.8-flash")
+        val nowMs = System.currentTimeMillis()
+        val rawModels = listOf(prefs.modelName, "gemini-3.5-flash-lite", "gemini-3.8-flash")
             .map { it.trim() }
             .filter { it.isNotEmpty() }
             .distinct()
-            .toMutableList()
+        val healthyModels = rawModels.filter { (overloadedUntilMs[it] ?: 0L) <= nowMs }
+        val coolingModels = rawModels.filter { (overloadedUntilMs[it] ?: 0L) > nowMs }
+        val modelsToTry = (healthyModels + coolingModels).toMutableList()
 
         val apiBase = "https:" + "//generativelanguage.googleapis.com/v1beta/models"
         var discovered = false
@@ -228,6 +236,7 @@ $chatStyleRule
                             return@use
                         }
 
+                        overloadedUntilMs.remove(model)
                         if (model != prefs.modelName) {
                             AgentState.addDetailedOnly("[API] временный фоллбэк: $model (основная ${prefs.modelName} сохранена)")
                         }
@@ -323,6 +332,7 @@ $chatStyleRule
                     overloadErrors++
                     AgentState.addDetailedOnly("[API] EXC (${durMs}ms) ; $model ; ${e.javaClass.simpleName}: ${e.message}")
                 }
+                if (overloadErrors >= 2) overloadedUntilMs[model] = System.currentTimeMillis() + OVERLOAD_COOLDOWN_MS
                 if (modelNotFound || overloadErrors >= 2 || (model != prefs.modelName && rateLimitErrors >= 3)) break
                 if (shouldDelay) {
                     delay(350)

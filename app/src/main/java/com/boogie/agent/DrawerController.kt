@@ -371,7 +371,7 @@ class DrawerController(
             ).apply { marginEnd = dp(8) }
             setOnClickListener { dialog?.dismiss() }
         })
-        row.addView(makePill("Удалить", Color.parseColor("#F2B8B5"), Color.parseColor("#601410")).apply {
+        row.addView(makePill("Удалить", pal.errorContainer, pal.onErrorContainer).apply {
             setOnClickListener {
                 onDeleteSession(session.id)
                 dialog?.dismiss()

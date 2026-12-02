@@ -112,9 +112,17 @@ object RomAdapter {
         "com.nothing.launcher",
         "com.motorola.launcher3",
         "com.transsion.hilauncher",
-        "com.transsion.XOSLauncher",
+        "com.transsion.xoslauncher",
         "com.asus.launcher",
-        "com.sonymobile.home"
+        "com.sonymobile.home",
+        "ginlemon.flowerfree",
+        "ginlemon.flowerpro",
+        "com.teslacoilsw.launcher",
+        "ch.deletescape.lawnchair.plah",
+        "app.lawnchair",
+        "bitpit.launcher",
+        "com.microsoft.launcher",
+        "com.actionlauncher.playstore"
     )
 
     val current: RomProfile by lazy { detectRom() }
@@ -150,7 +158,6 @@ object RomAdapter {
         val emuiVer = getSysProp("ro.build.version.emui")
         val nothingVer = getSysProp("ro.nothing.version.id")
 
-        // 1. Vivo / iQOO (OriginOS / FuntouchOS)
         if (vivoOs.isNotEmpty() || manu.contains("vivo") || brand.contains("vivo") || brand.contains("iqoo")) {
             val isOrigin = vivoOs.contains("origin", ignoreCase = true) ||
                 getSysProp("ro.vivo.os.build.display.id").contains("OriginOS", ignoreCase = true)
@@ -172,7 +179,6 @@ object RomAdapter {
             )
         }
 
-        // 2. Xiaomi / Redmi / POCO (HyperOS / MIUI)
         if (hyperVer.isNotEmpty() || miuiVer.isNotEmpty() || manu.contains("xiaomi") || brand.contains("redmi") || brand.contains("poco")) {
             val isHyper = hyperVer.isNotEmpty() || miuiVer.startsWith("V816", ignoreCase = true)
             val name = if (isHyper) "HyperOS" else "MIUI"
@@ -182,7 +188,7 @@ object RomAdapter {
                 displayName = name,
                 romVersion = ver,
                 recommendedWindowMode = WindowMode.NATIVE_RECENTS,
-                recentsHeaderIds = listOf("menu_item_small_window", "floating_window", "small_window", "miui.home:id/icon"),
+                recentsHeaderIds = listOf("menu_item_small_window", "floating_window", "small_window"),
                 smallWindowKeywords = commonSmallWinKeys,
                 supportsRecentsMiniWindow = true,
                 tryCardLongPressInRecents = true,
@@ -193,7 +199,6 @@ object RomAdapter {
             )
         }
 
-        // 3. Samsung (One UI)
         if (oneUiVer.isNotEmpty() || manu.contains("samsung") || brand.contains("samsung")) {
             val formattedVer = oneUiVer.toIntOrNull()?.let { v ->
                 val major = v / 10000
@@ -216,7 +221,6 @@ object RomAdapter {
             )
         }
 
-        // 4. OPPO / Realme / OnePlus (ColorOS / RealmeUI / OxygenOS)
         if (oplusVer.isNotEmpty() || manu.contains("oppo") || manu.contains("realme") || manu.contains("oneplus") ||
             brand.contains("oppo") || brand.contains("realme") || brand.contains("oneplus")
         ) {
@@ -242,7 +246,6 @@ object RomAdapter {
             )
         }
 
-        // 5. Honor / Huawei (MagicOS / EMUI)
         if (magicVer.isNotEmpty() || emuiVer.isNotEmpty() || manu.contains("honor") || manu.contains("huawei")) {
             val isMagic = magicVer.isNotEmpty() || manu.contains("honor") || brand.contains("honor")
             return RomProfile(
@@ -261,7 +264,6 @@ object RomAdapter {
             )
         }
 
-        // 6. Nothing OS
         if (nothingVer.isNotEmpty() || manu.contains("nothing") || brand.contains("nothing")) {
             return RomProfile(
                 shell = AndroidShell.NOTHING_OS,
@@ -276,7 +278,6 @@ object RomAdapter {
             )
         }
 
-        // 7. Google Pixel / Stock AOSP / Motorola
         if (manu.contains("google") || brand.contains("google")) {
             return RomProfile(
                 shell = AndroidShell.PIXEL_AOSP,
@@ -291,7 +292,6 @@ object RomAdapter {
             )
         }
 
-        // 8. Прочие Android-устройства
         return RomProfile(
             shell = AndroidShell.OTHER,
             displayName = "Android ${Build.VERSION.RELEASE}",

@@ -321,7 +321,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        val ctrlStopBtn = makeCtrlBtn("Стоп", Color.parseColor("#F2B8B5"), Color.parseColor("#601410")) {
+        val ctrlStopBtn = makeCtrlBtn("Стоп", pal.errorContainer, pal.onErrorContainer) {
             AgentAccessibilityService.instance?.stopAgent("Нажата кнопка СТОП в приложении")
         }
         val ctrlPauseBtn = makeCtrlBtn("Пауза", pal.secondaryContainer, pal.onSecondaryContainer) {

@@ -472,7 +472,7 @@ class OverlayService : Service() {
         val undoBtn = makeActionPill("Назад", pal.surfaceContainerHigh, pal.onSurface) {
             AgentAccessibilityService.instance?.undoLastAction()
         }
-        val stopBtn = makeActionPill("Стоп", Color.parseColor("#F2B8B5"), Color.parseColor("#601410"), endMargin = 0) {
+        val stopBtn = makeActionPill("Стоп", pal.errorContainer, pal.onErrorContainer, endMargin = 0) {
             AgentAccessibilityService.instance?.stopAgent("Нажата кнопка СТОП на пульте")
         }
 
@@ -504,7 +504,7 @@ class OverlayService : Service() {
                 rootBg.setStroke(dp(1), if (isActive) pal.primary else pal.outlineVariant)
                 when (st) {
                     Status.AWAITING_APPROVAL -> {
-                        dotDrawable?.setColor(Color.parseColor("#F2B8B5"))
+                        dotDrawable?.setColor(pal.onErrorContainer)
                         val msg = AgentState.pendingAction.value?.text ?: ""
                         previewTv.text = "Подтверди отправку:\n«$msg»"
                         previewTv.visibility = View.VISIBLE
@@ -515,7 +515,7 @@ class OverlayService : Service() {
                         stopBtn.visibility = View.VISIBLE
                     }
                     Status.RUNNING, Status.PROVISIONING_KEY -> {
-                        dotDrawable?.setColor(Color.parseColor("#A8C7FA"))
+                        dotDrawable?.setColor(pal.primary)
                         previewTv.visibility = View.GONE
                         btnRow.visibility = View.VISIBLE
                         approveBtn.visibility = View.GONE
@@ -523,7 +523,7 @@ class OverlayService : Service() {
                         pauseBtn.setTextColor(pal.onSecondaryContainer)
                         pauseBg?.setColor(pal.secondaryContainer)
                         pauseBtn.visibility = View.VISIBLE
-                        undoBtn.visibility = if (AgentState.lastExecutedAction != null) View.VISIBLE else View.GONE
+                        undoBtn.visibility = if (AgentState.lastExecutedAction != null || AgentState.isKeyProvisioningActive) View.VISIBLE else View.GONE
                         stopBtn.visibility = View.VISIBLE
                     }
                     Status.PAUSED -> {
@@ -535,7 +535,7 @@ class OverlayService : Service() {
                         pauseBtn.setTextColor(pal.onPrimary)
                         pauseBg?.setColor(pal.primary)
                         pauseBtn.visibility = View.VISIBLE
-                        undoBtn.visibility = if (AgentState.lastExecutedAction != null) View.VISIBLE else View.GONE
+                        undoBtn.visibility = if (AgentState.lastExecutedAction != null || AgentState.isKeyProvisioningActive) View.VISIBLE else View.GONE
                         stopBtn.visibility = View.VISIBLE
                     }
                     Status.WAITING_FOR_REPLY -> {

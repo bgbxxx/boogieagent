@@ -83,6 +83,7 @@ object AgentState {
     @Volatile var taskScratchpad: String = ""
     @Volatile var awaitingClipboardKey: Boolean = false
     @Volatile var pendingCapturedKey: String = ""
+    @Volatile var isKeyProvisioningActive: Boolean = false
     val actionLog = mutableListOf<String>()
     val detailedActionLog = mutableListOf<String>()
     @Volatile var lastExecutedAction: AgentAction? = null
