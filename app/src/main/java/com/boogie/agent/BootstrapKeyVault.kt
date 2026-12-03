@@ -139,6 +139,7 @@ object BootstrapKeyVault {
                 .url(url)
                 .post(bodyJson.toRequestBody("application/json; charset=utf-8".toMediaType()))
                 .build()
+            var stopPrimary = false
             try {
                 client.newCall(req).execute().use { resp ->
                     val code = resp.code
@@ -150,12 +151,13 @@ object BootstrapKeyVault {
                         return null
                     } else if (code == 401 || code == 403) {
                         if (apiKey.startsWith("AQ.")) tryVertexFallback = true
-                        break
+                        stopPrimary = true
                     }
                 }
             } catch (_: Exception) {
                 break
             }
+            if (stopPrimary) break
         }
 
         // 2. Резерв Vertex AI Express — только если AI Studio отклонил AQ.-ключ по 401/403
