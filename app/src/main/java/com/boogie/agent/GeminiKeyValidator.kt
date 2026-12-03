@@ -16,6 +16,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 enum class KeyCheckStatus(val badgeText: String) {
@@ -40,13 +41,14 @@ object GeminiKeyValidator {
     private const val VERTEX_MODELS_URL = "https://aiplatform.googleapis.com/v1/publishers/google/models"
 
     private val keyRegex = Regex("""(AIza[0-9A-Za-z_\-]{30,50}|AQ\.[0-9A-Za-z_.\-]{30,85})""")
+    private val vertexOnlyKeys = ConcurrentHashMap.newKeySet<String>()
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
         .build()
 
-    fun isVertexExpressKey(apiKey: String): Boolean = apiKey.trim().startsWith("AQ.")
+    fun isVertexOnlyKey(apiKey: String): Boolean = apiKey.trim() in vertexOnlyKeys
 
     fun mapModelForVertex(model: String): String {
         val clean = model.trim().removePrefix("models/")
@@ -61,7 +63,7 @@ object GeminiKeyValidator {
     fun buildGenerateUrl(model: String, apiKey: String, stream: Boolean = false): String {
         val cleanKey = apiKey.trim()
         val method = if (stream) "streamGenerateContent?alt=sse&key=$cleanKey" else "generateContent?key=$cleanKey"
-        return if (isVertexExpressKey(cleanKey)) {
+        return if (isVertexOnlyKey(cleanKey)) {
             val vModel = mapModelForVertex(model)
             "$VERTEX_MODELS_URL/$vModel:$method"
         } else {
@@ -131,20 +133,21 @@ object GeminiKeyValidator {
         if (clean.length < 20) {
             return@withContext KeyValidationResult(clean, KeyCheckStatus.INVALID, "Слишком короткий ключ")
         }
-        if (isVertexExpressKey(clean)) {
-            return@withContext validateVertexExpressKey(clean)
-        }
+
         val req = Request.Builder()
             .url("$MODELS_URL?key=$clean")
             .get()
             .build()
-        try {
+
+        var fallbackToVertex = false
+        val primaryResult: KeyValidationResult = try {
             client.newCall(req).execute().use { resp ->
                 val code = resp.code
                 val body = resp.body?.string().orEmpty()
                 val lowBody = body.lowercase()
                 when {
                     resp.isSuccessful -> {
+                        vertexOnlyKeys.remove(clean)
                         val modelsCount = try {
                             JSONObject(body).optJSONArray("models")?.length() ?: 0
                         } catch (_: Exception) { 0 }
@@ -154,11 +157,14 @@ object GeminiKeyValidator {
                             if (modelsCount > 0) "AI Studio OK • моделей: $modelsCount" else "HTTP 200 OK"
                         )
                     }
-                    code == 429 -> KeyValidationResult(
-                        clean,
-                        KeyCheckStatus.RATE_LIMITED,
-                        "Ключ живой, но временно достигнут лимит (429)"
-                    )
+                    code == 429 -> {
+                        vertexOnlyKeys.remove(clean)
+                        KeyValidationResult(
+                            clean,
+                            KeyCheckStatus.RATE_LIMITED,
+                            "Ключ живой, но временно достигнут лимит (429)"
+                        )
+                    }
                     lowBody.contains("location is not supported") ||
                         lowBody.contains("not available in your country") ||
                         lowBody.contains("user location") -> KeyValidationResult(
@@ -168,6 +174,9 @@ object GeminiKeyValidator {
                     )
                     code == 400 || code == 401 || code == 403 -> {
                         val msg = extractApiErrorMessage(body)
+                        if (clean.startsWith("AQ.") && (code == 401 || code == 403)) {
+                            fallbackToVertex = true
+                        }
                         KeyValidationResult(
                             clean,
                             KeyCheckStatus.INVALID,
@@ -188,6 +197,15 @@ object GeminiKeyValidator {
                 e.message?.take(60) ?: "Ошибка соединения"
             )
         }
+
+        if (fallbackToVertex) {
+            val vertexRes = validateVertexExpressKey(clean)
+            if (vertexRes.status == KeyCheckStatus.VALID || vertexRes.status == KeyCheckStatus.RATE_LIMITED) {
+                vertexOnlyKeys.add(clean)
+                return@withContext vertexRes
+            }
+        }
+        primaryResult
     }
 
     private fun validateVertexExpressKey(clean: String): KeyValidationResult {
@@ -227,24 +245,13 @@ object GeminiKeyValidator {
                             KeyCheckStatus.GEO_BLOCKED,
                             "Геоблокировка региона — включи VPN/прокси"
                         )
-                        code == 401 || code == 403 -> {
+                        code == 400 || code == 401 || code == 403 -> {
                             val msg = extractApiErrorMessage(body)
                             return KeyValidationResult(
                                 clean,
                                 KeyCheckStatus.INVALID,
                                 msg.ifBlank { "Отклонён Vertex AI (HTTP $code)" }
                             )
-                        }
-                        code == 400 -> {
-                            val msg = extractApiErrorMessage(body)
-                            if (lowBody.contains("api key") || lowBody.contains("invalid_argument") && lowBody.contains("key")) {
-                                return KeyValidationResult(
-                                    clean,
-                                    KeyCheckStatus.INVALID,
-                                    msg.ifBlank { "Невалидный ключ Vertex AI (HTTP 400)" }
-                                )
-                            }
-                            lastResult = KeyValidationResult(clean, KeyCheckStatus.INVALID, msg.ifBlank { "HTTP 400" })
                         }
                         else -> {
                             lastResult = KeyValidationResult(clean, KeyCheckStatus.NETWORK_ERROR, "Vertex HTTP $code")

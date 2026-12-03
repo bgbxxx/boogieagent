@@ -150,7 +150,7 @@ $chatStyleRule
 
         var lastError: Exception = Exception("Неизвестная ошибка API")
         val nowMs = System.currentTimeMillis()
-        val hasVertexKeys = keys.any { GeminiKeyValidator.isVertexExpressKey(it) }
+        val hasVertexKeys = keys.any { GeminiKeyValidator.isVertexOnlyKey(it) }
         val baseModels = mutableListOf(prefs.modelName, "gemini-3.5-flash-lite", "gemini-3.8-flash")
         if (hasVertexKeys) {
             baseModels.add("gemini-2.5-flash-lite")
@@ -174,11 +174,11 @@ $chatStyleRule
             var notFoundErrors = 0
             var overloadErrors = 0
             var rateLimitErrors = 0
-            val allVertexKeys = keys.all { GeminiKeyValidator.isVertexExpressKey(it) }
+            val allVertexKeys = keys.all { GeminiKeyValidator.isVertexOnlyKey(it) }
 
             for (attempt in keys.indices) {
                 val apiKey = prefs.getNextApiKey() ?: break
-                val isVertex = GeminiKeyValidator.isVertexExpressKey(apiKey)
+                val isVertex = GeminiKeyValidator.isVertexOnlyKey(apiKey)
                 val effectiveModel = if (isVertex) GeminiKeyValidator.mapModelForVertex(model) else model
                 val providerTag = if (isVertex) " [vertex]" else ""
                 val url = GeminiKeyValidator.buildGenerateUrl(model, apiKey, stream = false)
@@ -359,7 +359,7 @@ $chatStyleRule
 
             if (modelIdx == modelsToTry.size && !discovered) {
                 discovered = true
-                val probeKey = keys.firstOrNull { !GeminiKeyValidator.isVertexExpressKey(it) }
+                val probeKey = keys.firstOrNull { !GeminiKeyValidator.isVertexOnlyKey(it) }
                 if (probeKey != null) {
                     val extra = discoverFlashModels(apiBase, probeKey)
                     if (extra.isNotEmpty()) {

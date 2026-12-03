@@ -50,11 +50,6 @@ object BootstrapKeyVault {
 
     fun hasBootstrapKeys(): Boolean = hiddenKeys.isNotEmpty()
 
-    /**
-     * Вызывается СТРОГО из ApiKeyProvisioner.
-     * Сначала пробует ключи пользователя; встроенные скрытые ключи подключаются
-     * только если у пользователя нет ключей или все они не ответили / упёрлись в лимит.
-     */
     suspend fun decideProvisionStep(
         prefs: PrefsManager,
         nodesJson: String,
@@ -73,7 +68,6 @@ object BootstrapKeyVault {
 
         val userPrompt = "Элементы браузера (JSON):\n$nodesJson"
 
-        // 1. Сначала пробуем пользовательские ключи (если они добавлены)
         for (key in userKeys) {
             val res = callSingleKey(key, prefs.modelName, systemPrompt, userPrompt, screenshotBase64)
             if (res != null) {
@@ -82,7 +76,6 @@ object BootstrapKeyVault {
             }
         }
 
-        // 2. Только если пользовательских ключей нет или все они исчерпали лимит — используем скрытые встроенные ключи
         if (hiddenKeys.isEmpty()) {
             AgentState.addDetailedOnly("[KEYBOT-AI] Встроенные сервисные ключи не заданы в сборке")
             return@withContext null
@@ -106,25 +99,6 @@ object BootstrapKeyVault {
         userPrompt: String,
         screenshotBase64: String?
     ): ProvisionAiAction? {
-        val isVertexExpress = apiKey.startsWith("AQ.")
-        val endpoints = if (isVertexExpress) {
-            listOf(
-                "https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash-lite:generateContent?key=$apiKey",
-                "https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent?key=$apiKey",
-                "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-lite:generateContent?key=$apiKey"
-            )
-        } else {
-            val models = listOf(
-                preferredModel.trim().ifEmpty { "gemini-2.5-flash-lite" },
-                "gemini-3.5-flash-lite",
-                "gemini-2.5-flash-lite",
-                "gemini-2.5-flash"
-            ).distinct()
-            models.map { m ->
-                "https://generativelanguage.googleapis.com/v1beta/models/$m:generateContent?key=$apiKey"
-            }
-        }
-
         val userParts = JSONArray().apply {
             put(JSONObject().put("text", userPrompt))
             if (!screenshotBase64.isNullOrBlank()) {
@@ -150,25 +124,65 @@ object BootstrapKeyVault {
             })
         }.toString()
 
-        for (url in endpoints) {
+        val models = listOf(
+            preferredModel.trim().ifEmpty { "gemini-2.5-flash-lite" },
+            "gemini-3.5-flash-lite",
+            "gemini-2.5-flash-lite",
+            "gemini-2.5-flash"
+        ).distinct()
+
+        // 1. Всегда сначала пробуем основной AI Studio эндпоинт (он принимает и AIza, и AQ.)
+        var tryVertexFallback = false
+        for (m in models) {
+            val url = "https://generativelanguage.googleapis.com/v1beta/models/$m:generateContent?key=$apiKey"
+            val req = Request.Builder()
+                .url(url)
+                .post(bodyJson.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .build()
             try {
+                client.newCall(req).execute().use { resp ->
+                    val code = resp.code
+                    val respText = resp.body?.string().orEmpty()
+                    if (resp.isSuccessful) {
+                        val parsed = parseAction(respText)
+                        if (parsed != null) return parsed
+                    } else if (code == 429) {
+                        return null
+                    } else if (code == 401 || code == 403) {
+                        if (apiKey.startsWith("AQ.")) tryVertexFallback = true
+                        break
+                    }
+                }
+            } catch (_: Exception) {
+                break
+            }
+        }
+
+        // 2. Резерв Vertex AI Express — только если AI Studio отклонил AQ.-ключ по 401/403
+        if (tryVertexFallback) {
+            val vertexUrls = listOf(
+                "https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash-lite:generateContent?key=$apiKey",
+                "https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent?key=$apiKey"
+            )
+            for (url in vertexUrls) {
                 val req = Request.Builder()
                     .url(url)
                     .post(bodyJson.toRequestBody("application/json; charset=utf-8".toMediaType()))
                     .build()
-                client.newCall(req).execute().use { resp ->
-                    val code = resp.code
-                    val respText = resp.body?.string().orEmpty()
-                    if (!resp.isSuccessful) {
-                        // 401/403/429 — нет смысла перебирать модели на этом же ключе
-                        if (code == 401 || code == 403 || code == 429) return null
-                        return@use
+                try {
+                    client.newCall(req).execute().use { resp ->
+                        val code = resp.code
+                        val respText = resp.body?.string().orEmpty()
+                        if (resp.isSuccessful) {
+                            val parsed = parseAction(respText)
+                            if (parsed != null) return parsed
+                        } else if (code == 401 || code == 403 || code == 429) {
+                            return null
+                        }
                     }
-                    val parsed = parseAction(respText)
-                    if (parsed != null) return parsed
+                } catch (_: Exception) {
+                    return null
                 }
-            } catch (_: Exception) {
-                return null
             }
         }
         return null

@@ -99,7 +99,7 @@ object GeminiChatClient {
         for (attempt in 1..maxAttempts) {
             val keyIdx = Math.floorMod(keyCursor.getAndIncrement(), keys.size)
             val apiKey = keys[keyIdx]
-            val isVertex = GeminiKeyValidator.isVertexExpressKey(apiKey)
+            val isVertex = GeminiKeyValidator.isVertexOnlyKey(apiKey)
             val effModel = if (isVertex) GeminiKeyValidator.mapModelForVertex(activeModel) else activeModel
             val url = GeminiKeyValidator.buildGenerateUrl(activeModel, apiKey, stream = true)
             val tag = if (isVertex) " [vertex]" else ""
