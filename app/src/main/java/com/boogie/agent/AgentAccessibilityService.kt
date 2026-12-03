@@ -1638,11 +1638,7 @@ while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMi
                     val rawPayload = AgentState.attachedPayload
                     val safePayload = if (rawPayload.length > 3900) {
                         val cut = rawPayload.length - 3600
-                        rawPayload.take(1800) + "
-...
-[сокращено $cut симв.]
-...
-" + rawPayload.takeLast(1800)
+                        rawPayload.take(1800) + "\n...\n[сокращено $cut симв.]\n...\n" + rawPayload.takeLast(1800)
                     } else {
                         rawPayload
                     }
