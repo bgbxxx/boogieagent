@@ -331,7 +331,34 @@ class ApiKeysActivity : AppCompatActivity() {
 
         val svc = AgentAccessibilityService.instance
         if (svc != null) {
-            svc.startKeyProvisioning()
+            var openedFromUi = false
+            val aiStudioUri = android.net.Uri.parse(ApiKeyProvisioner.AI_STUDIO_KEY_URL)
+            val browserPkgs = listOf(
+                null,
+                "com.brave.browser",
+                "com.android.chrome",
+                "com.yandex.browser",
+                "org.mozilla.firefox",
+                "com.microsoft.emmx",
+                "com.opera.browser",
+                "com.vivo.browser"
+            )
+            for (pkg in browserPkgs) {
+                try {
+                    val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, aiStudioUri).apply {
+                        addCategory(android.content.Intent.CATEGORY_BROWSABLE)
+                        addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                        if (!pkg.isNullOrBlank()) setPackage(pkg)
+                    }
+                    this@ApiKeysActivity.startActivity(intent)
+                    AgentState.addDetailedOnly("[KEYBOT] Браузер открыт из UI (pkg=${pkg ?: "default"})")
+                    openedFromUi = true
+                    break
+                } catch (e: Exception) {
+                    AgentState.addDetailedOnly("[KEYBOT] UI startActivity(${pkg ?: "default"}) err: ${e.javaClass.simpleName}: ${e.message}")
+                }
+            }
+            svc.startKeyProvisioning(browserAlreadyOpened = openedFromUi)
         } else {
             // Полуавтомат без Accessibility: открываем AI Studio в браузере и перехватываем буфер при возврате
             AgentState.awaitingClipboardKey = true

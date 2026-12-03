@@ -56,6 +56,7 @@ class AgentAccessibilityService : AccessibilityService() {
     @Volatile private var pendingMiniWindowApply: Boolean = false
     @Volatile private var goalEditedWhilePaused: Boolean = false
     @Volatile private var forceNextVision: Boolean = false
+    @Volatile private var prevStepUiJson: String = ""
     @Volatile private var modeChangedAtMs: Long = 0L
     @Volatile private var userMiniWindowPauseUntilMs: Long = 0L
     @Volatile private var isAgentPerformingAction: Boolean = false
@@ -659,7 +660,7 @@ class AgentAccessibilityService : AccessibilityService() {
         kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default
     )
 
-    fun startKeyProvisioning() {
+    fun startKeyProvisioning(browserAlreadyOpened: Boolean = false) {
         keyProvisionJob?.cancel()
         if (android.provider.Settings.canDrawOverlays(this)) {
             try {
@@ -668,21 +669,73 @@ class AgentAccessibilityService : AccessibilityService() {
         }
         val localPrefs = PrefsManager(this)
         val existing = localPrefs.getApiKeysList().toSet()
-        val provisioner = ApiKeyProvisioner(
+        var skipFirstOpen = browserAlreadyOpened
+            val provisioner = ApiKeyProvisioner(
             getActiveRoot = { getActiveRootWindow() },
             isBrowserPackage = { pkg -> isBrowserPackage(pkg) },
             openUrl = { url ->
-                try {
-                    val intent = android.content.Intent(
-                        android.content.Intent.ACTION_VIEW,
-                        android.net.Uri.parse(url)
-                    ).apply {
-                        addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-                    }
-                    startActivity(intent)
+                if (skipFirstOpen) {
+                    skipFirstOpen = false
+                    AgentState.addDetailedOnly("[KEYBOT] Браузер уже открыт из UI: $url")
                     true
-                } catch (_: Exception) {
-                    false
+                } else {
+                    val uri = android.net.Uri.parse(url)
+                    fun makeIntent(pkg: String? = null) = android.content.Intent(
+                        android.content.Intent.ACTION_VIEW,
+                        uri
+                    ).apply {
+                        addCategory(android.content.Intent.CATEGORY_BROWSABLE)
+                        addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                        if (!pkg.isNullOrBlank()) setPackage(pkg)
+                    }
+                    fun tryLaunch(intent: android.content.Intent): Boolean {
+                        try {
+                            startActivity(intent)
+                            return true
+                        } catch (e: Exception) {
+                            AgentState.addDetailedOnly("[KEYBOT] startActivity(${intent.`package` ?: "default"}) err: ${e.javaClass.simpleName}: ${e.message}")
+                        }
+                        return try {
+                            val pi = android.app.PendingIntent.getActivity(
+                                this@AgentAccessibilityService,
+                                4041,
+                                intent,
+                                android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
+                            )
+                            if (android.os.Build.VERSION.SDK_INT >= 34) {
+                                val opts = android.app.ActivityOptions.makeBasic()
+                                    .setPendingIntentBackgroundActivityStartMode(
+                                        android.app.ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
+                                    )
+                                pi.send(this@AgentAccessibilityService, 0, null, null, null, null, opts.toBundle())
+                            } else {
+                                pi.send()
+                            }
+                            true
+                        } catch (e: Exception) {
+                            AgentState.addDetailedOnly("[KEYBOT] PendingIntent(${intent.`package` ?: "default"}) err: ${e.javaClass.simpleName}: ${e.message}")
+                            false
+                        }
+                    }
+                    val candidates = listOf(
+                        null,
+                        "com.brave.browser",
+                        "com.android.chrome",
+                        "com.yandex.browser",
+                        "org.mozilla.firefox",
+                        "com.microsoft.emmx",
+                        "com.opera.browser",
+                        "com.vivo.browser"
+                    )
+                    var launched = false
+                    for (pkg in candidates) {
+                        if (tryLaunch(makeIntent(pkg))) {
+                            AgentState.addDetailedOnly("[KEYBOT] openUrl OK (pkg=${pkg ?: "default"}): $url")
+                            launched = true
+                            break
+                        }
+                    }
+                    launched
                 }
             },
             clickNode = { node -> clickNodeOrBounds(node) },
@@ -1176,6 +1229,7 @@ class AgentAccessibilityService : AccessibilityService() {
 
     override fun onDestroy() {
         stopUiDiffWatch(clearLog = true)
+        forceNextVision = true
         instance = null
         nodeMap.clear()
         keyProvisionScope.cancel()
@@ -1246,6 +1300,7 @@ class AgentAccessibilityService : AccessibilityService() {
             blockedPrematureDoneCount = 0
             goalEditedWhilePaused = false
             forceNextVision = false
+            prevStepUiJson = ""
             pendingMiniWindowApply = false
             lastScreenDumpMs = 0L
             val (cleanGoal, payload) = extractAttachedPayload(goal)
@@ -1491,7 +1546,9 @@ class AgentAccessibilityService : AccessibilityService() {
             }
 
             // Подключаем Vision, если дерево UI пустое, есть слепые строки списка или браузер не отдал текст страницы
-            val needVision = forceNextVision || nodeCount < 2 || hasBlindListRows || (isBrowser && informativeTextCount < 4)
+            val uiUnchanged = uiJson.isNotEmpty() && uiJson == prevStepUiJson
+            prevStepUiJson = uiJson
+            val needVision = forceNextVision || uiUnchanged || nodeCount < 2 || hasBlindListRows || (isBrowser && informativeTextCount < 4)
             forceNextVision = false
             if (needVision && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 AgentState.setStatus(Status.RUNNING, "Шаг ${AgentState.stepCount}: Vision-анализ...")
@@ -1562,7 +1619,7 @@ class AgentAccessibilityService : AccessibilityService() {
                 if (repeatCount >= maxRepeats) {
                     if (action.action == "click") {
                         forceNextVision = true
-                        AgentState.addLog("СИСТЕМА: Клик по (${action.x},${action.y}) уже повторялся и ничего не меняет! Эта вкладка/кнопка уже активна или не срабатывает — выбери другой элемент, проскролль экран или используй web_search.")
+                        AgentState.addLog("СИСТЕМА: Клик по (${action.x},${action.y}) уже повторялся и ничего не меняет! Эта вкладка/кнопка уже активна или не срабатывает — выбери другой элемент, или проскролль экран.")
                     } else {
                         AgentState.addLog("СИСТЕМА: Действие '${action.action}' уже выполнено дважды! Переходи к следующему этапу или вызови done.")
                     }

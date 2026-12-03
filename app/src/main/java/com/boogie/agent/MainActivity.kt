@@ -892,12 +892,8 @@ class MainActivity : AppCompatActivity() {
                     LinearLayout.LayoutParams.WRAP_CONTENT
                 ).apply { topMargin = dp(10) }
                 setOnClickListener {
-                    val raw = frozenLogsSnapshot?.takeIf { it.isNotBlank() }
-                        ?: AgentState.getDetailedLogSnapshot().ifBlank { bodyTv.text.toString() }
-                    val cm = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                    cm.setPrimaryClip(android.content.ClipData.newPlainText("Niobi Logs", raw))
-                    Toast.makeText(this@MainActivity, "Подробные логи скопированы", Toast.LENGTH_SHORT).show()
-                }
+                        copyOrExportLogs(raw)
+                    }
             }
             applySpringTouch(copyBtn)
             card.addView(copyBtn)
@@ -1046,4 +1042,57 @@ class MainActivity : AppCompatActivity() {
         dialog.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
         dialog.show()
     }
+
+    private fun copyOrExportLogs(rawLogs: String) {
+        val text = rawLogs.trim()
+        if (text.isEmpty()) {
+            android.widget.Toast.makeText(this, "Логи пустые", android.widget.Toast.LENGTH_SHORT).show()
+            return
+        }
+        val threshold = 4000
+        if (text.length <= threshold) {
+            val cm = getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+            cm.setPrimaryClip(android.content.ClipData.newPlainText("Niobi Logs", text))
+            android.widget.Toast.makeText(this, "Логи скопированы (${text.length} симв.)", android.widget.Toast.LENGTH_SHORT).show()
+            return
+        }
+        try {
+            val stamp = java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.US).format(java.util.Date())
+            val fileName = "niobi_log_$stamp.txt"
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                val values = android.content.ContentValues().apply {
+                    put(android.provider.MediaStore.Downloads.DISPLAY_NAME, fileName)
+                    put(android.provider.MediaStore.Downloads.MIME_TYPE, "text/plain")
+                    put(android.provider.MediaStore.Downloads.IS_PENDING, 1)
+                }
+                val uri = contentResolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                if (uri != null) {
+                    contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(text.toByteArray(Charsets.UTF_8))
+                    }
+                    values.clear()
+                    values.put(android.provider.MediaStore.Downloads.IS_PENDING, 0)
+                    contentResolver.update(uri, values, null, null)
+                    android.widget.Toast.makeText(this, "Файл сохранён в Загрузки: $fileName", android.widget.Toast.LENGTH_LONG).show()
+                    try {
+                        val share = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(android.content.Intent.EXTRA_STREAM, uri)
+                            putExtra(android.content.Intent.EXTRA_SUBJECT, fileName)
+                            addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        startActivity(android.content.Intent.createChooser(share, "Отправить логи ($fileName)"))
+                    } catch (_: Exception) {}
+                    return
+                }
+            }
+            val dir = getExternalFilesDir(android.os.Environment.DIRECTORY_DOCUMENTS) ?: cacheDir
+            val file = java.io.File(dir, fileName)
+            file.writeText(text, Charsets.UTF_8)
+            android.widget.Toast.makeText(this, "Логи сохранены: ${file.absolutePath}", android.widget.Toast.LENGTH_LONG).show()
+        } catch (e: Exception) {
+            android.widget.Toast.makeText(this, "Ошибка сохранения логов: ${e.message}", android.widget.Toast.LENGTH_LONG).show()
+        }
+    }
+
 }
