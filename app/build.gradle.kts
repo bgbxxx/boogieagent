@@ -1,3 +1,5 @@
+import java.util.Base64
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -22,7 +24,7 @@ fun encodeBootstrapKeys(): String {
     val mask = byteArrayOf(0x4E, 0x69, 0x6F, 0x62, 0x69, 0x31, 0x36)
     val bytes = raw.toByteArray(Charsets.UTF_8)
     val out = ByteArray(bytes.size) { i -> (bytes[i].toInt() xor mask[i % mask.size].toInt()).toByte() }
-    return java.util.Base64.getEncoder().encodeToString(out)
+    return Base64.getEncoder().encodeToString(out)
 }
 
 android {
