@@ -652,7 +652,8 @@ class AgentAccessibilityService : AccessibilityService() {
                 if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) startForegroundService(android.content.Intent(this, OverlayService::class.java)) else startService(android.content.Intent(this, OverlayService::class.java))
             } catch (_: Exception) {}
         }
-        val existing = PrefsManager(this).getApiKeysList().toSet()
+        val localPrefs = PrefsManager(this)
+        val existing = localPrefs.getApiKeysList().toSet()
         val provisioner = ApiKeyProvisioner(
             getActiveRoot = { getActiveRootWindow() },
             isBrowserPackage = { pkg -> isBrowserPackage(pkg) },
@@ -671,6 +672,13 @@ class AgentAccessibilityService : AccessibilityService() {
                 }
             },
             clickNode = { node -> clickNodeOrBounds(node) },
+            clickCoords = { x, y -> dispatchGestureTapSuspend(x, y) },
+            scrollDown = {
+                val (sw, sh) = getRealScreenSize()
+                performSwipe(sw / 2, (sh * 0.72f).toInt(), sw / 2, (sh * 0.28f).toInt())
+            },
+            captureScreenshot = { captureScreenshotBase64() },
+            askAiStep = { uiDump, shot -> BootstrapKeyVault.decideProvisionStep(localPrefs, uiDump, shot) },
             returnToKeysScreen = { capturedKey, readClipboard ->
                 keyProvisionJob = null
                 AgentState.setStatus(Status.IDLE, "Готов к работе")

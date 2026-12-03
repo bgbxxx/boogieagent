@@ -5,18 +5,27 @@ import android.view.accessibility.AccessibilityNodeInfo
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import org.json.JSONArray
+import org.json.JSONObject
 
 class ApiKeyProvisioner(
     private val getActiveRoot: () -> AccessibilityNodeInfo?,
     private val isBrowserPackage: (String) -> Boolean,
     private val openUrl: (String) -> Boolean,
     private val clickNode: suspend (AccessibilityNodeInfo) -> Boolean,
-    private val returnToKeysScreen: (capturedKey: String?, readClipboard: Boolean) -> Unit
+    private val returnToKeysScreen: (capturedKey: String?, readClipboard: Boolean) -> Unit,
+    private val clickCoords: suspend (Int, Int) -> Boolean = { _, _ -> false },
+    private val scrollDown: suspend () -> Unit = {},
+    private val captureScreenshot: suspend () -> String? = { null },
+    private val askAiStep: suspend (String, String?) -> ProvisionAiAction? = { _, _ -> null }
 ) {
     companion object {
-        const val AI_STUDIO_KEY_URL = "https://aistudio.google.com/apikey"
+        const val AI_STUDIO_KEY_URL = "[https://aistudio.google.com/apikey](https://aistudio.google.com/apikey)"
         private const val MAX_DURATION_MS = 180_000L
         private const val CLICK_COOLDOWN_MS = 2200L
+        private const val AI_ASSIST_AFTER_MS = 5500L
+        private const val AI_CALL_COOLDOWN_MS = 4500L
+        private const val MAX_AI_ATTEMPTS = 8
     }
 
     private data class FlatNode(
@@ -36,7 +45,7 @@ class ApiKeyProvisioner(
         AgentState.awaitingClipboardKey = true
         AgentState.pendingCapturedKey = ""
         AgentState.setStatus(Status.PROVISIONING_KEY, "Открываю Google AI Studio...")
-        AgentState.addDetailedOnly("[KEYBOT] Старт автополучения ключа (уже есть: ${existingKeys.size})")
+        AgentState.addDetailedOnly("[KEYBOT] Старт автополучения ключа (уже есть: ${existingKeys.size}, bootstrap=${BootstrapKeyVault.hasBootstrapKeys()})")
 
         try {
             if (!openUrl(AI_STUDIO_KEY_URL)) {
@@ -53,6 +62,8 @@ class ApiKeyProvisioner(
             var sameClickRepeats = 0
             var clickedCreateAt = 0L
             var lastProgressAt = System.currentTimeMillis()
+            var lastAiCallAt = 0L
+            var aiAttempts = 0
             var loggedStuckDump = false
             var manualFallbackAnnounced = false
 
@@ -246,6 +257,65 @@ class ApiKeyProvisioner(
                     clickedCreateAt = System.currentTimeMillis()
                     delay(900L)
                     continue
+                }
+
+                // ИИ-резерв (#*): если статичные селекторы не нашли кнопку, просим помощи у модели
+                if ((now - lastProgressAt) > AI_ASSIST_AFTER_MS &&
+                    (now - lastAiCallAt) > AI_CALL_COOLDOWN_MS &&
+                    aiAttempts < MAX_AI_ATTEMPTS
+                ) {
+                    aiAttempts++
+                    lastAiCallAt = now
+                    AgentState.setStatus(Status.PROVISIONING_KEY, "Анализирую страницу AI Studio...")
+                    val compactNodes = nodes.take(45)
+                    val uiArr = JSONArray()
+                    compactNodes.forEachIndexed { idx, n ->
+                        uiArr.put(JSONObject().apply {
+                            put("idx", idx)
+                            if (n.text.isNotEmpty()) put("t", n.text.take(60))
+                            if (n.desc.isNotEmpty()) put("d", n.desc.take(50))
+                            if (n.clickable) put("c", 1)
+                            put("x", n.rect.centerX())
+                            put("y", n.rect.centerY())
+                        })
+                    }
+                    val shot = captureScreenshot()
+                    val aiAct = askAiStep(uiArr.toString(), shot)
+                    if (aiAct != null && AgentState.status.value != Status.PAUSED) {
+                        when (aiAct.action) {
+                            "click" -> {
+                                val target = compactNodes.getOrNull(aiAct.nodeIndex)
+                                val msg = aiAct.reason.ifBlank { "Выполняю шаг в AI Studio..." }
+                                AgentState.setStatus(Status.PROVISIONING_KEY, msg)
+                                if (target != null) {
+                                    clickNode(target.node)
+                                    val lowT = target.combinedLower
+                                    if (lowT.contains("copy") || lowT.contains("копир")) {
+                                        delay(550L)
+                                        returnToKeysScreen(null, true)
+                                        return
+                                    }
+                                    if (lowT.contains("create") || lowT.contains("создат")) {
+                                        clickedCreateAt = System.currentTimeMillis()
+                                    }
+                                } else if (aiAct.x > 0 && aiAct.y > 0) {
+                                    clickCoords(aiAct.x, aiAct.y)
+                                }
+                                lastClickAt = System.currentTimeMillis()
+                                lastProgressAt = lastClickAt
+                                delay(900L)
+                                continue
+                            }
+                            "scroll" -> {
+                                AgentState.setStatus(Status.PROVISIONING_KEY, aiAct.reason.ifBlank { "Прокручиваю страницу..." })
+                                scrollDown()
+                                lastClickAt = System.currentTimeMillis()
+                                lastProgressAt = lastClickAt
+                                delay(800L)
+                                continue
+                            }
+                        }
+                    }
                 }
 
                 if ((now - lastProgressAt) > 15_000L) {

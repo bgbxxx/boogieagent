@@ -150,7 +150,13 @@ $chatStyleRule
 
         var lastError: Exception = Exception("Неизвестная ошибка API")
         val nowMs = System.currentTimeMillis()
-        val rawModels = listOf(prefs.modelName, "gemini-3.5-flash-lite", "gemini-3.8-flash")
+        val hasVertexKeys = keys.any { GeminiKeyValidator.isVertexExpressKey(it) }
+        val baseModels = mutableListOf(prefs.modelName, "gemini-3.5-flash-lite", "gemini-3.8-flash")
+        if (hasVertexKeys) {
+            baseModels.add("gemini-2.5-flash-lite")
+            baseModels.add("gemini-2.5-flash")
+        }
+        val rawModels = baseModels
             .map { it.trim() }
             .filter { it.isNotEmpty() }
             .distinct()
@@ -165,12 +171,17 @@ $chatStyleRule
         while (modelIdx < modelsToTry.size) {
             val model = modelsToTry[modelIdx++]
             var modelNotFound = false
+            var notFoundErrors = 0
             var overloadErrors = 0
             var rateLimitErrors = 0
+            val allVertexKeys = keys.all { GeminiKeyValidator.isVertexExpressKey(it) }
 
             for (attempt in keys.indices) {
                 val apiKey = prefs.getNextApiKey() ?: break
-                val url = "$apiBase/$model:generateContent?key=$apiKey"
+                val isVertex = GeminiKeyValidator.isVertexExpressKey(apiKey)
+                val effectiveModel = if (isVertex) GeminiKeyValidator.mapModelForVertex(model) else model
+                val providerTag = if (isVertex) " [vertex]" else ""
+                val url = GeminiKeyValidator.buildGenerateUrl(model, apiKey, stream = false)
 
                 val userParts = JSONArray().apply {
                     put(JSONObject().put("text", userMessage))
@@ -193,7 +204,7 @@ $chatStyleRule
                     put("generationConfig", JSONObject().apply {
                         put("temperature", 0.1)
                         put("maxOutputTokens", 640)
-                        if (!model.contains("lite")) {
+                        if (!effectiveModel.contains("lite") && !effectiveModel.contains("2.0")) {
                             put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
                         }
                         put("responseMimeType", "application/json")
@@ -204,7 +215,7 @@ $chatStyleRule
                 val reqStartMs = System.currentTimeMillis()
                 val imgLen = screenshotBase64?.length ?: 0
                 AgentState.addDetailedOnly(
-                    "[API] -> $model ; key=${attempt + 1}/${keys.size} ; prompt=${userMessage.length}ch ; img=${imgLen}ch"
+                    "[API] -> $effectiveModel$providerTag ; key=${attempt + 1}/${keys.size} ; prompt=${userMessage.length}ch ; img=${imgLen}ch"
                 )
                 try {
                     val request = Request.Builder()
@@ -234,7 +245,10 @@ $chatStyleRule
                             lastError = Exception("HTTP ${response.code} ($model):$errSnippet")
                             AgentState.addDetailedOnly("[API] <- HTTP ${response.code} (${durMs}ms) ; $model ; $errSnippet")
                             if (response.code == 404) {
-                                modelNotFound = true
+                                notFoundErrors++
+                                if (!isVertex || allVertexKeys || notFoundErrors >= keys.size) {
+                                    modelNotFound = true
+                                }
                             }
                             return@use
                         }
@@ -345,7 +359,7 @@ $chatStyleRule
 
             if (modelIdx == modelsToTry.size && !discovered) {
                 discovered = true
-                val probeKey = keys.firstOrNull()
+                val probeKey = keys.firstOrNull { !GeminiKeyValidator.isVertexExpressKey(it) }
                 if (probeKey != null) {
                     val extra = discoverFlashModels(apiBase, probeKey)
                     if (extra.isNotEmpty()) {

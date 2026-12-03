@@ -16,6 +16,15 @@ fun getShortCommitHash(): String {
     }
 }
 
+fun encodeBootstrapKeys(): String {
+    val raw = System.getenv("NIOBI_BOOTSTRAP_KEYS")?.trim().orEmpty()
+    if (raw.isEmpty()) return ""
+    val mask = byteArrayOf(0x4E, 0x69, 0x6F, 0x62, 0x69, 0x31, 0x36)
+    val bytes = raw.toByteArray(Charsets.UTF_8)
+    val out = ByteArray(bytes.size) { i -> (bytes[i].toInt() xor mask[i % mask.size].toInt()).toByte() }
+    return java.util.Base64.getEncoder().encodeToString(out)
+}
+
 android {
     namespace = "com.boogie.agent"
     compileSdk = 34
@@ -26,6 +35,7 @@ android {
         targetSdk = 34
         versionCode = (System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1)
         versionName = "1.6.${getShortCommitHash()}-beta"
+        buildConfigField("String", "BOOTSTRAP_KEYS_ENC", "\"${encodeBootstrapKeys()}\"")
     }
 
     signingConfigs {
@@ -35,6 +45,9 @@ android {
             keyAlias = "androiddebugkey"
             keyPassword = "android"
         }
+    }
+    buildFeatures {
+        buildConfig = true
     }
     buildTypes {
         release {

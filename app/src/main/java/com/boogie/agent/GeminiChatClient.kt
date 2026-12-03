@@ -25,7 +25,6 @@ data class DirectChatResult(
 
 object GeminiChatClient {
 
-    private const val API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
     private val keyCursor = AtomicInteger(0)
 
     private val client = OkHttpClient.Builder()
@@ -100,8 +99,11 @@ object GeminiChatClient {
         for (attempt in 1..maxAttempts) {
             val keyIdx = Math.floorMod(keyCursor.getAndIncrement(), keys.size)
             val apiKey = keys[keyIdx]
-            val url = "$API_BASE/$activeModel:streamGenerateContent?alt=sse&key=$apiKey"
-            log("[CHAT-API] -> $activeModel ; key=${keyIdx + 1}/${keys.size} ; history=${recent.size}")
+            val isVertex = GeminiKeyValidator.isVertexExpressKey(apiKey)
+            val effModel = if (isVertex) GeminiKeyValidator.mapModelForVertex(activeModel) else activeModel
+            val url = GeminiKeyValidator.buildGenerateUrl(activeModel, apiKey, stream = true)
+            val tag = if (isVertex) " [vertex]" else ""
+            log("[CHAT-API] -> $effModel$tag ; key=${keyIdx + 1}/${keys.size} ; history=${recent.size}")
 
             val req = Request.Builder()
                 .url(url)
@@ -117,12 +119,14 @@ object GeminiChatClient {
                         val errSnippet = body?.string()?.take(260)?.replace("\n", " ") ?: ""
                         log("[CHAT-API] <- HTTP $code (${System.currentTimeMillis() - startMs}ms) ; $errSnippet")
                         lastError = "HTTP $code: $errSnippet"
-                        if ((code == 503 || code == 404) && activeModel != "gemini-flash-lite-latest") {
-                            activeModel = "gemini-flash-lite-latest"
+                        if (code == 503 || code == 404) {
+                            activeModel = when {
+                                isVertex && effModel != "gemini-2.5-flash-lite" -> "gemini-2.5-flash-lite"
+                                isVertex -> "gemini-2.5-flash"
+                                activeModel != "gemini-flash-lite-latest" -> "gemini-flash-lite-latest"
+                                else -> "gemini-2.5-flash"
+                            }
                             log("[CHAT-FALLBACK] Переключаю на $activeModel из-за HTTP $code")
-                        } else if (code == 404 && activeModel == "gemini-flash-lite-latest") {
-                            activeModel = "gemini-2.5-flash"
-                            log("[CHAT-FALLBACK] Переключаю на $activeModel из-за HTTP 404")
                         }
                         delay(300L)
                         return@use
