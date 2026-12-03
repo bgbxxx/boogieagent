@@ -54,6 +54,7 @@ class AgentAccessibilityService : AccessibilityService() {
     private var agentTargetPackage: String = ""
     private var lastMiniWindowBounds: Rect = Rect()
     @Volatile private var pendingMiniWindowApply: Boolean = false
+    @Volatile private var goalEditedWhilePaused: Boolean = false
     @Volatile private var modeChangedAtMs: Long = 0L
     @Volatile private var userMiniWindowPauseUntilMs: Long = 0L
     @Volatile private var isAgentPerformingAction: Boolean = false
@@ -1013,6 +1014,10 @@ class AgentAccessibilityService : AccessibilityService() {
             }
             if (!currentCoroutineContext().isActive) return
             applyPendingMiniWindowIfReady(fromPauseResume = wasPaused)
+            if (goalEditedWhilePaused) {
+                AgentState.addDetailedOnly("[WAIT] Прерываю ожидание — условия задачи изменены на паузе")
+                break
+            }
 
             if (wakeOnIncoming && lastIncomingMessageMs > baselineIncomingMs) {
                 wokeByMessage = true
@@ -1217,6 +1222,7 @@ class AgentAccessibilityService : AccessibilityService() {
             AgentState.reset()
             hasSentMessageInTask = false
             blockedPrematureDoneCount = 0
+            goalEditedWhilePaused = false
             pendingMiniWindowApply = false
             lastScreenDumpMs = 0L
             val (cleanGoal, payload) = extractAttachedPayload(goal)
@@ -1303,6 +1309,27 @@ class AgentAccessibilityService : AccessibilityService() {
                 AgentState.setStatus(Status.PAUSED, "Автополучение на паузе")
             }
             else -> {}
+        }
+    }
+
+    fun updateGoalDuringPause(newRawGoal: String, resumeImmediately: Boolean = false) {
+        val raw = newRawGoal.trim()
+        if (raw.isEmpty()) return
+        val (cleanGoal, newPayload) = extractAttachedPayload(raw)
+        if (newPayload.isNotBlank()) {
+            AgentState.attachedPayload = newPayload
+        }
+        AgentState.currentGoal = cleanGoal
+        blockedPrematureDoneCount = 0
+        lastActionSig = ""
+        repeatCount = 0
+        goalEditedWhilePaused = true
+        incomingMessageSignal?.complete(Unit)
+        AgentState.addLog("Условия задачи изменены пользователем: «$cleanGoal». Учти новые условия и продолжай с текущего экрана.")
+        if (resumeImmediately) {
+            resumeOrStepForward()
+        } else if (AgentState.status.value == Status.PAUSED) {
+            AgentState.setStatus(Status.PAUSED, "Задача обновлена (на паузе)")
         }
     }
 
@@ -1416,6 +1443,10 @@ class AgentAccessibilityService : AccessibilityService() {
             }
             if (!currentCoroutineContext().isActive) return
             applyPendingMiniWindowIfReady(fromPauseResume = wasPaused)
+            if (goalEditedWhilePaused) {
+                goalEditedWhilePaused = false
+                AgentState.addDetailedOnly("[GOAL] Продолжаю с обновлёнными условиями задачи")
+            }
             AgentState.stepCount++
             val activeRoot = getActiveRootWindow()
             val activePkg = activeRoot?.packageName?.toString() ?: "null"
@@ -1511,6 +1542,10 @@ class AgentAccessibilityService : AccessibilityService() {
                     delay(250L)
                 }
                 applyPendingMiniWindowIfReady(fromPauseResume = wasPausedBeforeAct)
+                if (goalEditedWhilePaused) {
+                    AgentState.addDetailedOnly("[GOAL] Пропускаю устаревший шаг пакета после изменения задачи")
+                    break
+                }
 while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMiniWindowPauseUntilMs) {
                 delay(150L)
             }

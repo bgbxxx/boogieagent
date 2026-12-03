@@ -28,6 +28,9 @@ import android.view.animation.DecelerateInterpolator
 import android.view.animation.OvershootInterpolator
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.view.KeyEvent
+import android.view.inputmethod.InputMethodManager
+import android.widget.EditText
 import android.widget.TextView
 import androidx.core.app.NotificationCompat
 import kotlinx.coroutines.*
@@ -49,6 +52,9 @@ class OverlayService : Service() {
     private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
 
     @Volatile private var isDragging: Boolean = false
+    @Volatile private var isEditingGoal: Boolean = false
+    private var goalEditBoxRef: View? = null
+    private var closeGoalEditorFn: (() -> Unit)? = null
     @Volatile private var cachedOverlayRect: Rect? = null
     private var pendingUiRefresh: Boolean = false
     private var applyUiStateFn: (() -> Unit)? = null
@@ -230,7 +236,27 @@ class OverlayService : Service() {
             }
         }
 
+        override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+            if (isEditingGoal && event.keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) {
+                closeGoalEditorFn?.invoke()
+                return true
+            }
+            return super.dispatchKeyEvent(event)
+        }
+
         override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+            if (isEditingGoal) {
+                val box = goalEditBoxRef
+                if (box != null && box.visibility == View.VISIBLE) {
+                    val loc = IntArray(2)
+                    box.getLocationOnScreen(loc)
+                    val rx = ev.rawX.toInt()
+                    val ry = ev.rawY.toInt()
+                    if (rx in loc[0]..(loc[0] + box.width) && ry in loc[1]..(loc[1] + box.height)) {
+                        return false
+                    }
+                }
+            }
             when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     beginTouch(ev)
@@ -442,13 +468,13 @@ class OverlayService : Service() {
             visibility = View.GONE
         }
 
-        fun makeActionPill(label: String, bg: Int, fg: Int, endMargin: Int = 8, onClick: () -> Unit): TextView {
+        fun makeActionPill(label: String, bg: Int, fg: Int, endMargin: Int = 6, onClick: () -> Unit): TextView {
             return TextView(this).apply {
                 text = label
-                textSize = 12.5f
+                textSize = 12f
                 typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
                 setTextColor(fg)
-                setPadding(dp(15), dp(8), dp(15), dp(8))
+                setPadding(dp(11), dp(8), dp(11), dp(8))
                 visibility = View.GONE
                 background = GradientDrawable().apply {
                     setColor(bg)
@@ -463,8 +489,119 @@ class OverlayService : Service() {
             }
         }
 
+        val goalEditBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            setPadding(dp(10), dp(9), dp(10), dp(9))
+            background = GradientDrawable().apply {
+                setColor(pal.surfaceContainerHigh)
+                cornerRadius = dp(18).toFloat()
+                setStroke(dp(1), pal.outlineVariant)
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+        }
+        goalEditBoxRef = goalEditBox
+
+        goalEditBox.addView(TextView(this).apply {
+            text = "Условия текущей задачи"
+            textSize = 11.5f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setTextColor(pal.primary)
+            setPadding(dp(2), 0, dp(2), dp(6))
+        })
+
+        val goalEditInput = EditText(this).apply {
+            hint = "Измени или дополни задачу..."
+            setTextColor(pal.onSurface)
+            setHintTextColor(pal.onSurfaceVariant)
+            textSize = 13.5f
+            minLines = 2
+            maxLines = 4
+            gravity = Gravity.TOP or Gravity.START
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            background = GradientDrawable().apply {
+                setColor(pal.bgSurface)
+                cornerRadius = dp(14).toFloat()
+                setStroke(dp(1), pal.outlineVariant)
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(8) }
+        }
+        goalEditBox.addView(goalEditInput)
+
+        val editActionsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+        }
+
+        fun closeGoalEditor(triggerRefresh: Boolean = true) {
+            val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+            imm?.hideSoftInputFromWindow(goalEditInput.windowToken, 0)
+            goalEditInput.clearFocus()
+            isEditingGoal = false
+            goalEditBox.visibility = View.GONE
+            setOverlayFocusable(false)
+            if (triggerRefresh) {
+                applyUiStateFn?.invoke()
+            }
+        }
+        closeGoalEditorFn = { closeGoalEditor(triggerRefresh = true) }
+
+        fun openGoalEditor() {
+            if (AgentState.status.value != Status.PAUSED || AgentState.isKeyProvisioningActive) return
+            isEditingGoal = true
+            val curGoal = AgentState.currentGoal
+            goalEditInput.setText(curGoal)
+            goalEditInput.setSelection(curGoal.length)
+            goalEditBox.visibility = View.VISIBLE
+            btnRow.visibility = View.GONE
+            setOverlayFocusable(true)
+            goalEditInput.post {
+                goalEditInput.requestFocus()
+                val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                imm?.showSoftInput(goalEditInput, InputMethodManager.SHOW_IMPLICIT)
+            }
+        }
+
+        val editCancelBtn = makeActionPill("Отмена", pal.surfaceContainer, pal.onSurfaceVariant, endMargin = 6) {
+            closeGoalEditor(triggerRefresh = true)
+        }.apply { visibility = View.VISIBLE }
+
+        val editSaveBtn = makeActionPill("Сохранить", pal.secondaryContainer, pal.onSecondaryContainer, endMargin = 6) {
+            val updated = goalEditInput.text.toString().trim()
+            closeGoalEditor(triggerRefresh = false)
+            if (updated.isNotEmpty()) {
+                AgentAccessibilityService.instance?.updateGoalDuringPause(updated, resumeImmediately = false)
+            }
+            applyUiStateFn?.invoke()
+        }.apply { visibility = View.VISIBLE }
+
+        val editSaveResumeBtn = makeActionPill("И дальше", pal.primary, pal.onPrimary, endMargin = 0) {
+            val updated = goalEditInput.text.toString().trim()
+            closeGoalEditor(triggerRefresh = false)
+            if (updated.isNotEmpty()) {
+                AgentAccessibilityService.instance?.updateGoalDuringPause(updated, resumeImmediately = true)
+            } else {
+                AgentAccessibilityService.instance?.resumeOrStepForward()
+            }
+            applyUiStateFn?.invoke()
+        }.apply { visibility = View.VISIBLE }
+
+        editActionsRow.addView(editCancelBtn)
+        editActionsRow.addView(editSaveBtn)
+        editActionsRow.addView(editSaveResumeBtn)
+        goalEditBox.addView(editActionsRow)
+
         val approveBtn = makeActionPill("Отправить", pal.primary, pal.onPrimary) {
             AgentAccessibilityService.instance?.approvePendingAction()
+        }
+        val editGoalBtn = makeActionPill("Править", pal.surfaceContainerHigh, pal.primary) {
+            openGoalEditor()
         }
         val pauseBtn = makeActionPill("Пауза", pal.secondaryContainer, pal.onSecondaryContainer) {
             AgentAccessibilityService.instance?.togglePause()
@@ -473,15 +610,18 @@ class OverlayService : Service() {
             AgentAccessibilityService.instance?.undoLastAction()
         }
         val stopBtn = makeActionPill("Стоп", pal.errorContainer, pal.onErrorContainer, endMargin = 0) {
+            closeGoalEditor(triggerRefresh = false)
             AgentAccessibilityService.instance?.stopAgent("Нажата кнопка СТОП на пульте")
         }
 
         btnRow.addView(approveBtn)
+        btnRow.addView(editGoalBtn)
         btnRow.addView(pauseBtn)
         btnRow.addView(undoBtn)
         btnRow.addView(stopBtn)
         root.addView(headerRow)
         root.addView(previewTv)
+        root.addView(goalEditBox)
         root.addView(btnRow)
 
         overlayView = root
@@ -497,6 +637,9 @@ class OverlayService : Service() {
                 pendingUiRefresh = true
             } else {
                 val st = AgentState.status.value
+                if (st != Status.PAUSED && isEditingGoal) {
+                    closeGoalEditor(triggerRefresh = false)
+                }
                 statusTv.text = AgentState.currentStepText.value
                 val dotDrawable = statusDot.background as? GradientDrawable
                 val pauseBg = pauseBtn.background as? GradientDrawable
@@ -511,6 +654,7 @@ class OverlayService : Service() {
                         previewTv.visibility = View.VISIBLE
                         btnRow.visibility = View.VISIBLE
                         approveBtn.visibility = View.VISIBLE
+                        editGoalBtn.visibility = View.GONE
                         pauseBtn.visibility = View.GONE
                         undoBtn.visibility = View.GONE
                         stopBtn.visibility = View.VISIBLE
@@ -520,6 +664,7 @@ class OverlayService : Service() {
                         previewTv.visibility = View.GONE
                         btnRow.visibility = View.VISIBLE
                         approveBtn.visibility = View.GONE
+                        editGoalBtn.visibility = View.GONE
                         pauseBtn.text = "Пауза"
                         pauseBtn.setTextColor(pal.onSecondaryContainer)
                         pauseBg?.setColor(pal.secondaryContainer)
@@ -530,20 +675,28 @@ class OverlayService : Service() {
                     Status.PAUSED -> {
                         dotDrawable?.setColor(Color.parseColor("#FFD580"))
                         previewTv.visibility = View.GONE
-                        btnRow.visibility = View.VISIBLE
-                        approveBtn.visibility = View.GONE
-                        pauseBtn.text = "Дальше"
-                        pauseBtn.setTextColor(pal.onPrimary)
-                        pauseBg?.setColor(pal.primary)
-                        pauseBtn.visibility = View.VISIBLE
-                        undoBtn.visibility = if (AgentState.lastExecutedAction != null || AgentState.isKeyProvisioningActive) View.VISIBLE else View.GONE
-                        stopBtn.visibility = View.VISIBLE
+                        if (isEditingGoal) {
+                            goalEditBox.visibility = View.VISIBLE
+                            btnRow.visibility = View.GONE
+                        } else {
+                            goalEditBox.visibility = View.GONE
+                            btnRow.visibility = View.VISIBLE
+                            approveBtn.visibility = View.GONE
+                            editGoalBtn.visibility = if (!AgentState.isKeyProvisioningActive) View.VISIBLE else View.GONE
+                            pauseBtn.text = "Дальше"
+                            pauseBtn.setTextColor(pal.onPrimary)
+                            pauseBg?.setColor(pal.primary)
+                            pauseBtn.visibility = View.VISIBLE
+                            undoBtn.visibility = if (AgentState.lastExecutedAction != null || AgentState.isKeyProvisioningActive) View.VISIBLE else View.GONE
+                            stopBtn.visibility = View.VISIBLE
+                        }
                     }
                     Status.WAITING_FOR_REPLY -> {
                         dotDrawable?.setColor(Color.parseColor("#C8E6C9"))
                         previewTv.visibility = View.GONE
                         btnRow.visibility = View.VISIBLE
                         approveBtn.visibility = View.GONE
+                        editGoalBtn.visibility = View.GONE
                         pauseBtn.visibility = View.GONE
                         undoBtn.visibility = View.GONE
                         stopBtn.visibility = View.VISIBLE
@@ -553,6 +706,7 @@ class OverlayService : Service() {
                         previewTv.visibility = View.GONE
                         btnRow.visibility = View.GONE
                         approveBtn.visibility = View.GONE
+                        editGoalBtn.visibility = View.GONE
                         pauseBtn.visibility = View.GONE
                         undoBtn.visibility = View.GONE
                         stopBtn.visibility = View.GONE
@@ -562,6 +716,7 @@ class OverlayService : Service() {
                         previewTv.visibility = View.GONE
                         btnRow.visibility = View.GONE
                         approveBtn.visibility = View.GONE
+                        editGoalBtn.visibility = View.GONE
                         pauseBtn.visibility = View.GONE
                         undoBtn.visibility = View.GONE
                         stopBtn.visibility = View.GONE
@@ -609,7 +764,7 @@ class OverlayService : Service() {
             val view = overlayView ?: return@Runnable
             val lp = overlayParams ?: return@Runnable
             if (!view.isAttachedToWindow) return@Runnable
-            if (passThrough && isDragging) return@Runnable
+            if (passThrough && (isDragging || isEditingGoal)) return@Runnable
             val currentlyPass = (lp.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) != 0
             if (currentlyPass == passThrough) return@Runnable
             try {
@@ -624,7 +779,38 @@ class OverlayService : Service() {
         if (Looper.myLooper() == Looper.getMainLooper()) apply.run() else mainHandler.post(apply)
     }
 
+    private fun setOverlayFocusable(focusable: Boolean) {
+        val view = overlayView ?: return
+        val lp = overlayParams ?: return
+        if (!view.isAttachedToWindow) return
+        val currentlyNotFocusable = (lp.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) != 0
+        if (currentlyNotFocusable == !focusable) return
+        try {
+            lp.flags = if (focusable) {
+                (lp.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()) and
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+            } else {
+                lp.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+            }
+            lp.softInputMode = if (focusable) {
+                WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE
+            } else {
+                WindowManager.LayoutParams.SOFT_INPUT_STATE_UNCHANGED
+            }
+            if (focusable) {
+                val (_, sh) = getScreenBounds()
+                if (lp.y > sh / 3) {
+                    lp.y = dp(56)
+                    pendingWinY = lp.y
+                }
+            }
+            windowManager.updateViewLayout(view, lp)
+            updateCachedOverlayRect(lp.x, lp.y, view.width, view.height)
+        } catch (_: Exception) {}
+    }
+
     override fun onDestroy() {
+        closeGoalEditorFn?.invoke()
         instance = null
         settleAnimator?.cancel()
         Choreographer.getInstance().removeFrameCallback(frameCallback)
