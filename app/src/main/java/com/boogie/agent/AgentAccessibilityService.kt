@@ -55,6 +55,7 @@ class AgentAccessibilityService : AccessibilityService() {
     private var lastMiniWindowBounds: Rect = Rect()
     @Volatile private var pendingMiniWindowApply: Boolean = false
     @Volatile private var goalEditedWhilePaused: Boolean = false
+    @Volatile private var forceNextVision: Boolean = false
     @Volatile private var modeChangedAtMs: Long = 0L
     @Volatile private var userMiniWindowPauseUntilMs: Long = 0L
     @Volatile private var isAgentPerformingAction: Boolean = false
@@ -170,7 +171,20 @@ class AgentAccessibilityService : AccessibilityService() {
                 targetWin.root?.let { return it }
             }
         }
-        return rootInActiveWindow
+        val raw = rootInActiveWindow
+        if (raw != null) {
+            val winType = raw.window?.type
+            val isOverlayWin = winType == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY ||
+                winType == AccessibilityWindowInfo.TYPE_SPLIT_SCREEN_DIVIDER
+            if (!isOverlayWin) return raw
+        }
+        val appWin = (windows ?: emptyList())
+            .filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+            .firstOrNull { w ->
+                val p = w.root?.packageName?.toString() ?: ""
+                p.isNotEmpty() && p != packageName && !RomAdapter.isLauncherPackage(p)
+            }
+        return appWin?.root ?: raw
     }
 
     private fun collectRecentsNodes(
@@ -1231,6 +1245,7 @@ class AgentAccessibilityService : AccessibilityService() {
             hasSentMessageInTask = false
             blockedPrematureDoneCount = 0
             goalEditedWhilePaused = false
+            forceNextVision = false
             pendingMiniWindowApply = false
             lastScreenDumpMs = 0L
             val (cleanGoal, payload) = extractAttachedPayload(goal)
@@ -1332,6 +1347,8 @@ class AgentAccessibilityService : AccessibilityService() {
         lastActionSig = ""
         repeatCount = 0
         goalEditedWhilePaused = true
+        lastTypedText = ""
+        stopUiDiffWatch(clearLog = true)
         incomingMessageSignal?.complete(Unit)
         AgentState.addLog("Условия задачи изменены пользователем: «$cleanGoal». Учти новые условия и продолжай с текущего экрана.")
         if (resumeImmediately) {
@@ -1474,7 +1491,8 @@ class AgentAccessibilityService : AccessibilityService() {
             }
 
             // Подключаем Vision, если дерево UI пустое, есть слепые строки списка или браузер не отдал текст страницы
-            val needVision = nodeCount < 2 || hasBlindListRows || (isBrowser && informativeTextCount < 4)
+            val needVision = forceNextVision || nodeCount < 2 || hasBlindListRows || (isBrowser && informativeTextCount < 4)
+            forceNextVision = false
             if (needVision && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 AgentState.setStatus(Status.RUNNING, "Шаг ${AgentState.stepCount}: Vision-анализ...")
                 val t0 = System.currentTimeMillis()
@@ -1524,7 +1542,11 @@ class AgentAccessibilityService : AccessibilityService() {
                     return
                 }
 
-                val sig = "${action.action}:${action.nodeId}:${action.x}:${action.y}:${action.text}:${action.seconds}"
+                val sig = if (action.action == "click") {
+                    "click:${action.x / 24}:${action.y / 24}"
+                } else {
+                    "${action.action}:${action.nodeId}:${action.x}:${action.y}:${action.text}:${action.seconds}"
+                }
                 if (sig == lastActionSig) {
                     repeatCount++
                 } else {
@@ -1534,11 +1556,16 @@ class AgentAccessibilityService : AccessibilityService() {
 
                 val maxRepeats = when (action.action) {
                     "wait", "done" -> 9999
-                    "click" -> 4
+                    "click" -> 2
                     else -> 2
                 }
                 if (repeatCount >= maxRepeats) {
-                    AgentState.addLog("СИСТЕМА: Действие '${action.action}' уже выполнено дважды! Переходи к следующему этапу или вызови done.")
+                    if (action.action == "click") {
+                        forceNextVision = true
+                        AgentState.addLog("СИСТЕМА: Клик по (${action.x},${action.y}) уже повторялся и ничего не меняет! Эта вкладка/кнопка уже активна или не срабатывает — выбери другой элемент, проскролль экран или используй web_search.")
+                    } else {
+                        AgentState.addLog("СИСТЕМА: Действие '${action.action}' уже выполнено дважды! Переходи к следующему этапу или вызови done.")
+                    }
                     lastActionSig = ""
                     repeatCount = 0
                     break
@@ -1658,7 +1685,7 @@ while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMi
                 return true
             }
             "click" -> {
-                val wasSend = lastTypedText.isNotEmpty()
+                val wasSend = lastTypedText.isNotEmpty() && isCurrentWindowMessenger()
                 if (wasSend) startUiDiffWatch(reset = true)
                 performSmartClick(action.nodeId, action.x, action.y)
                 if (bypassedApproval) {
@@ -1694,7 +1721,7 @@ while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMi
                     AgentState.addLog("Не удалось вставить текст в поле, пробую заново")
                     return true
                 }
-                lastTypedText = resolvedText
+                lastTypedText = if (isCurrentWindowMessenger()) resolvedText else ""
                 val logPreview = if (resolvedText.length > 120) resolvedText.take(120) + "… (${resolvedText.length} симв.)" else resolvedText
                 AgentState.addLog("Набрал текст: «$logPreview»")
                 if (prefs.autoSendMessages) {
@@ -2009,8 +2036,12 @@ while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMi
         } else {
             Uri.parse("https://www.google.com/search?q=" + Uri.encode(q))
         }
+        val isWeb = uri.scheme.equals("http", ignoreCase = true) || uri.scheme.equals("https", ignoreCase = true)
         val intent = Intent(Intent.ACTION_VIEW, uri).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (isWeb) {
+                putExtra("create_new_tab", true)
+            }
         }
         val opts = buildLaunchOptionsBundle(); if (opts != null) startActivity(intent, opts) else startActivity(intent)
         true

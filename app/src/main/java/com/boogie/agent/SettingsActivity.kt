@@ -598,6 +598,100 @@ class SettingsActivity : AppCompatActivity() {
             }
         }
 
+
+        // Карточка «О приложении»: версия и ссылка на автора
+        val aboutPal = DynamicTheme.getPalette(this)
+        val aboutDp: (Int) -> Int = { v -> (v * resources.displayMetrics.density).toInt() }
+        val currentVersionName = try {
+            packageManager.getPackageInfo(packageName, 0).versionName ?: "?"
+        } catch (_: Exception) {
+            "?"
+        }
+        val aboutCard = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            setPadding(aboutDp(16), aboutDp(14), aboutDp(16), aboutDp(14))
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(aboutPal.surfaceContainer)
+                cornerRadius = aboutDp(24).toFloat()
+                setStroke(aboutDp(1), aboutPal.outlineVariant)
+            }
+            layoutParams = android.widget.LinearLayout.LayoutParams(
+                android.widget.LinearLayout.LayoutParams.MATCH_PARENT,
+                android.widget.LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = aboutDp(6)
+                bottomMargin = aboutDp(12)
+            }
+        }
+        val versionField = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            setPadding(aboutDp(14), aboutDp(10), aboutDp(14), aboutDp(10))
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(aboutPal.surfaceContainerHigh)
+                cornerRadius = aboutDp(16).toFloat()
+                setStroke(aboutDp(1), aboutPal.outlineVariant)
+            }
+            layoutParams = android.widget.LinearLayout.LayoutParams(
+                android.widget.LinearLayout.LayoutParams.MATCH_PARENT,
+                android.widget.LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = aboutDp(10) }
+        }
+        versionField.addView(android.widget.TextView(this).apply {
+            text = "Текущая версия"
+            textSize = 13f
+            setTextColor(aboutPal.onSurfaceVariant)
+            layoutParams = android.widget.LinearLayout.LayoutParams(
+                0,
+                android.widget.LinearLayout.LayoutParams.WRAP_CONTENT,
+                1f
+            )
+        })
+        versionField.addView(android.widget.TextView(this).apply {
+            text = "v$currentVersionName"
+            textSize = 13f
+            typeface = android.graphics.Typeface.MONOSPACE
+            setTextColor(aboutPal.onSurface)
+        })
+        aboutCard.addView(versionField)
+        val authorBtn = android.widget.TextView(this).apply {
+            text = "Автор — boogiebeexxx ↗"
+            textSize = 13.5f
+            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.BOLD)
+            setTextColor(aboutPal.onSecondaryContainer)
+            gravity = android.view.Gravity.CENTER
+            setPadding(aboutDp(16), aboutDp(11), aboutDp(16), aboutDp(11))
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(aboutPal.secondaryContainer)
+                cornerRadius = aboutDp(22).toFloat()
+            }
+            layoutParams = android.widget.LinearLayout.LayoutParams(
+                android.widget.LinearLayout.LayoutParams.MATCH_PARENT,
+                android.widget.LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+            setOnClickListener {
+                try {
+                    startActivity(
+                        android.content.Intent(
+                            android.content.Intent.ACTION_VIEW,
+                            android.net.Uri.parse("https://t.me/wybio")
+                        ).apply {
+                            addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                    )
+                } catch (_: Exception) {
+                    android.widget.Toast.makeText(
+                        this@SettingsActivity,
+                        "Не удалось открыть ссылку",
+                        android.widget.Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+        }
+        applySpringTouch(authorBtn)
+        aboutCard.addView(authorBtn)
+        content.addView(aboutCard)
+
         scroll.addView(content)
         root.addView(scroll)
         setContentView(root)

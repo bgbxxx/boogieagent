@@ -87,6 +87,19 @@ object GeminiChatClient {
                 put("parts", JSONArray().put(JSONObject().put("text", sysPrompt)))
             })
             put("contents", contents)
+            put("safetySettings", JSONArray().apply {
+                listOf(
+                    "HARM_CATEGORY_HARASSMENT",
+                    "HARM_CATEGORY_HATE_SPEECH",
+                    "HARM_CATEGORY_SEXUALLY_EXPLICIT",
+                    "HARM_CATEGORY_DANGEROUS_CONTENT"
+                ).forEach { cat ->
+                    put(JSONObject().apply {
+                        put("category", cat)
+                        put("threshold", "BLOCK_NONE")
+                    })
+                }
+            })
             put("generationConfig", JSONObject().apply {
                 put("temperature", 0.7)
             })
