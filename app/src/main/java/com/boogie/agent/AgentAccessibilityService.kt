@@ -2013,18 +2013,18 @@ while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMi
                                         isAntiAlias = false
                                     }
                                     val bgPaint = android.graphics.Paint().apply {
-                                        color = android.graphics.Color.argb(175, 0, 0, 0)
+                                        color = android.graphics.Color.argb(220, 0, 0, 0)
                                         style = android.graphics.Paint.Style.FILL
                                     }
                                     val txtPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-                                        color = android.graphics.Color.WHITE
-                                        textSize = 18f
+                                        color = android.graphics.Color.YELLOW
+                                        textSize = 24f
                                         typeface = android.graphics.Typeface.DEFAULT_BOLD
                                     }
                                     fun drawTag(label: String, x: Float, y: Float) {
                                         val tw = txtPaint.measureText(label)
                                         val pad = 4f
-                                        val rect = android.graphics.RectF(x - pad, y - 16f, x + tw + pad, y + 4f)
+                                        val rect = android.graphics.RectF(x - pad, y - 22f, x + tw + pad, y + 6f)
                                         canvas.drawRoundRect(rect, 4f, 4f, bgPaint)
                                         canvas.drawText(label, x, y, txtPaint)
                                     }
@@ -2032,10 +2032,10 @@ while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMi
                                     while (gx < origW) {
                                         val sx = gx * scale
                                         canvas.drawLine(sx, 0f, sx, targetH.toFloat(), linePaint)
-                                        val lbl = gx.toString()
+                                        val lbl = "x$gx"
                                         val tw = txtPaint.measureText(lbl)
                                         val lx = (sx - tw / 2f).coerceIn(6f, targetW - tw - 6f)
-                                        drawTag(lbl, lx, 22f)
+                                        drawTag(lbl, lx, 28f)
                                         drawTag(lbl, lx, targetH - 8f)
                                         gx += 200
                                     }
@@ -2043,9 +2043,9 @@ while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMi
                                     while (gy < origH) {
                                         val sy = gy * scale
                                         canvas.drawLine(0f, sy, targetW.toFloat(), sy, linePaint)
-                                        val lbl = gy.toString()
+                                        val lbl = "y$gy"
                                         val tw = txtPaint.measureText(lbl)
-                                        val ty = (sy + 6f).coerceIn(24f, targetH - 10f)
+                                        val ty = (sy + 8f).coerceIn(30f, targetH - 10f)
                                         drawTag(lbl, 6f, ty)
                                         drawTag(lbl, targetW - tw - 6f, ty)
                                         gy += 200
@@ -2333,6 +2333,7 @@ while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMi
 
         // 3. Фоллбэк по координатам (в том числе для Vision-режима)
         AgentState.addDetailedOnly("[CLICK] gesture-raw ($x,$y) nodeId=$nodeId")
+        forceNextVision = true
         dispatchGestureTapSuspend(x, y)
     }
 
