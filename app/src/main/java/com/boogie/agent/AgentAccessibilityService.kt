@@ -1857,9 +1857,20 @@ while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMi
                     goalL.contains("пока я тебя не остановлю") || goalL.contains("пообщ") ||
                     thoughtL.contains("жду ответ") || thoughtL.contains("жду сообщ")
                 val wakeOnIncoming = !isFixedWatch && hasChatInput && wantsChatWait
-                val rawSec = if (action.seconds > 0) action.seconds else if (wakeOnIncoming) 60 else 10
-                val effectiveSec = if (wakeOnIncoming) maxOf(rawSec, 240).coerceIn(60, 300) else rawSec.coerceIn(1, 180)
+                val isTurnWait = !inMessenger && !isFixedWatch && (
+                    pkgNow.contains("chess") ||
+                    thoughtL.contains("ход") || thoughtL.contains("соперник") ||
+                    thoughtL.contains("противник") || thoughtL.contains("бот") ||
+                    goalL.contains("шахмат") || goalL.contains("парти")
+                )
+                val rawSec = if (action.seconds > 0) action.seconds else if (wakeOnIncoming) 60 else if (isTurnWait) 3 else 10
+                val effectiveSec = when {
+                    wakeOnIncoming -> maxOf(rawSec, 240).coerceIn(60, 300)
+                    isTurnWait -> rawSec.coerceIn(1, 4)
+                    else -> rawSec.coerceIn(1, 180)
+                }
                 performSmartWait(effectiveSec, wakeOnIncoming = wakeOnIncoming)
+                if (!inMessenger) forceNextVision = true
                 return true
             }
             "wait_reply" -> {
@@ -2028,27 +2039,36 @@ while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMi
                                         canvas.drawRoundRect(rect, 4f, 4f, bgPaint)
                                         canvas.drawText(label, x, y, txtPaint)
                                     }
-                                    var gx = 200
+                                    val minorPaint = android.graphics.Paint().apply {
+                                        color = android.graphics.Color.argb(55, 255, 55, 95)
+                                        strokeWidth = 1.0f
+                                        isAntiAlias = false
+                                    }
+                                    var gx = 100
                                     while (gx < origW) {
                                         val sx = gx * scale
-                                        canvas.drawLine(sx, 0f, sx, targetH.toFloat(), linePaint)
-                                        val lbl = "x$gx"
-                                        val tw = txtPaint.measureText(lbl)
-                                        val lx = (sx - tw / 2f).coerceIn(6f, targetW - tw - 6f)
-                                        drawTag(lbl, lx, 28f)
-                                        drawTag(lbl, lx, targetH - 8f)
-                                        gx += 200
+                                        val major = (gx % 200 == 0)
+                                        canvas.drawLine(sx, 0f, sx, targetH.toFloat(), if (major) linePaint else minorPaint)
+                                        if (major) {
+                                            val lbl = "x$gx"
+                                            val tw = txtPaint.measureText(lbl)
+                                            val lx = (sx - tw / 2f).coerceIn(6f, targetW - tw - 6f)
+                                            drawTag(lbl, lx, 28f)
+                                            drawTag(lbl, lx, targetH - 8f)
+                                        }
+                                        gx += 100
                                     }
-                                    var gy = 200
+                                    var gy = 100
                                     while (gy < origH) {
                                         val sy = gy * scale
-                                        canvas.drawLine(0f, sy, targetW.toFloat(), sy, linePaint)
+                                        val major = (gy % 200 == 0)
+                                        canvas.drawLine(0f, sy, targetW.toFloat(), sy, if (major) linePaint else minorPaint)
                                         val lbl = "y$gy"
                                         val tw = txtPaint.measureText(lbl)
                                         val ty = (sy + 8f).coerceIn(30f, targetH - 10f)
                                         drawTag(lbl, 6f, ty)
                                         drawTag(lbl, targetW - tw - 6f, ty)
-                                        gy += 200
+                                        gy += 100
                                     }
 
                                     val baos = ByteArrayOutputStream()
