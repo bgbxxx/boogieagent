@@ -892,8 +892,10 @@ class MainActivity : AppCompatActivity() {
                     LinearLayout.LayoutParams.WRAP_CONTENT
                 ).apply { topMargin = dp(10) }
                 setOnClickListener {
-                        copyOrExportLogs(raw)
-                    }
+                    val raw = frozenLogsSnapshot?.takeIf { it.isNotBlank() }
+                        ?: AgentState.getDetailedLogSnapshot().ifBlank { bodyTv.text.toString() }
+                    copyOrExportLogs(raw)
+                }
             }
             applySpringTouch(copyBtn)
             card.addView(copyBtn)
