@@ -20,17 +20,18 @@ import android.provider.Settings
 import android.text.TextUtils
 import android.view.Choreographer
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.OvershootInterpolator
-import android.widget.ImageView
-import android.widget.LinearLayout
-import android.view.KeyEvent
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.app.NotificationCompat
 import kotlinx.coroutines.*
@@ -39,6 +40,8 @@ import kotlin.math.hypot
 class OverlayService : Service() {
 
     companion object {
+        const val ACTION_HIDE = "com.boogie.agent.action.HIDE_OVERLAY"
+
         @Volatile
         var instance: OverlayService? = null
     }
@@ -58,6 +61,9 @@ class OverlayService : Service() {
     @Volatile private var cachedOverlayRect: Rect? = null
     private var pendingUiRefresh: Boolean = false
     private var applyUiStateFn: (() -> Unit)? = null
+
+    private var sawActiveTask: Boolean = false
+    private var autoStopJob: Job? = null
 
     private var frameUpdateScheduled: Boolean = false
     private var pendingWinX: Int = 0
@@ -93,6 +99,28 @@ class OverlayService : Service() {
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    private fun isActiveStatus(st: Status): Boolean {
+        return st == Status.RUNNING ||
+            st == Status.PROVISIONING_KEY ||
+            st == Status.PAUSED ||
+            st == Status.AWAITING_APPROVAL ||
+            st == Status.WAITING_FOR_REPLY
+    }
+
+    private fun openMainApp() {
+        if (isEditingGoal) closeGoalEditorFn?.invoke()
+        try {
+            val intent = Intent(this, MainActivity::class.java).apply {
+                addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                        Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+                )
+            }
+            startActivity(intent)
+        } catch (_: Exception) {}
+    }
 
     private fun getScreenBounds(): Pair<Int, Int> {
         return try {
@@ -303,7 +331,7 @@ class OverlayService : Service() {
     private fun applySpringTouch(view: View) {
         view.setOnTouchListener { v, event ->
             when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> v.animate().scaleX(0.93f).scaleY(0.93f).setDuration(80).start()
+                MotionEvent.ACTION_DOWN -> v.animate().scaleX(0.92f).scaleY(0.92f).setDuration(80).start()
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> v.animate().scaleX(1f).scaleY(1f)
                     .setInterpolator(OvershootInterpolator(2.0f))
                     .setDuration(200).start()
@@ -371,13 +399,21 @@ class OverlayService : Service() {
             gravity = Gravity.CENTER_VERTICAL
         }
 
+        val brandBtn = FrameLayout(this).apply {
+            contentDescription = "Открыть Niobi"
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) tooltipText = "Открыть Niobi"
+            layoutParams = LinearLayout.LayoutParams(dp(30), dp(30)).apply { marginEnd = dp(4) }
+            applySpringTouch(this)
+            setOnClickListener { openMainApp() }
+        }
         val brandIcon = ImageView(this).apply {
             setImageResource(R.drawable.ic_launcher_monochrome)
             setColorFilter(pal.primary)
             scaleX = 1.25f
             scaleY = 1.25f
-            layoutParams = LinearLayout.LayoutParams(dp(24), dp(24)).apply { marginEnd = dp(6) }
+            layoutParams = FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER)
         }
+        brandBtn.addView(brandIcon)
 
         val statusDot = View(this).apply {
             layoutParams = LinearLayout.LayoutParams(dp(7), dp(7)).apply { marginEnd = dp(8) }
@@ -425,12 +461,13 @@ class OverlayService : Service() {
         }
         modeBtnTv = bgModeBtn
 
-        val closeBtn = TextView(this).apply {
-            text = "✕"
-            textSize = 12f
-            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            setTextColor(pal.onSurfaceVariant)
-            gravity = Gravity.CENTER
+        val closeBtn = ImageView(this).apply {
+            setImageResource(R.drawable.ic_close)
+            setColorFilter(pal.onSurfaceVariant)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            contentDescription = "Скрыть пульт"
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) tooltipText = "Скрыть пульт"
+            setPadding(dp(6), dp(6), dp(6), dp(6))
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
                 setColor(pal.surfaceContainerHigh)
@@ -440,7 +477,7 @@ class OverlayService : Service() {
             setOnClickListener { stopSelf() }
         }
 
-        headerRow.addView(brandIcon)
+        headerRow.addView(brandBtn)
         headerRow.addView(statusDot)
         headerRow.addView(statusTv)
         headerRow.addView(bgModeBtn)
@@ -468,22 +505,29 @@ class OverlayService : Service() {
             visibility = View.GONE
         }
 
-        fun makeActionPill(label: String, bg: Int, fg: Int, endMargin: Int = 6, onClick: () -> Unit): TextView {
-            return TextView(this).apply {
-                text = label
-                textSize = 12f
-                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-                setTextColor(fg)
-                setPadding(dp(11), dp(8), dp(11), dp(8))
+        fun makeIconPill(
+            iconRes: Int,
+            bg: Int,
+            fg: Int,
+            desc: String,
+            endMargin: Int = 8,
+            onClick: () -> Unit
+        ): ImageView {
+            return ImageView(this).apply {
+                setImageResource(iconRes)
+                setColorFilter(fg)
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                contentDescription = desc
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) tooltipText = desc
+                setPadding(dp(9), dp(7), dp(9), dp(7))
                 visibility = View.GONE
                 background = GradientDrawable().apply {
                     setColor(bg)
-                    cornerRadius = dp(20).toFloat()
+                    cornerRadius = dp(18).toFloat()
                 }
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { marginEnd = dp(endMargin) }
+                layoutParams = LinearLayout.LayoutParams(dp(42), dp(34)).apply {
+                    marginEnd = dp(endMargin)
+                }
                 applySpringTouch(this)
                 setOnClickListener { onClick() }
             }
@@ -568,11 +612,11 @@ class OverlayService : Service() {
             }
         }
 
-        val editCancelBtn = makeActionPill("Отмена", pal.surfaceContainer, pal.onSurfaceVariant, endMargin = 6) {
+        val editCancelBtn = makeIconPill(R.drawable.ic_close, pal.surfaceContainer, pal.onSurfaceVariant, "Отмена", endMargin = 8) {
             closeGoalEditor(triggerRefresh = true)
         }.apply { visibility = View.VISIBLE }
 
-        val editSaveBtn = makeActionPill("Сохранить", pal.secondaryContainer, pal.onSecondaryContainer, endMargin = 6) {
+        val editSaveBtn = makeIconPill(R.drawable.ic_check, pal.secondaryContainer, pal.onSecondaryContainer, "Сохранить", endMargin = 8) {
             val updated = goalEditInput.text.toString().trim()
             closeGoalEditor(triggerRefresh = false)
             if (updated.isNotEmpty()) {
@@ -581,7 +625,7 @@ class OverlayService : Service() {
             applyUiStateFn?.invoke()
         }.apply { visibility = View.VISIBLE }
 
-        val editSaveResumeBtn = makeActionPill("И дальше", pal.primary, pal.onPrimary, endMargin = 0) {
+        val editSaveResumeBtn = makeIconPill(R.drawable.ic_play, pal.primary, pal.onPrimary, "Сохранить и продолжить", endMargin = 0) {
             val updated = goalEditInput.text.toString().trim()
             closeGoalEditor(triggerRefresh = false)
             if (updated.isNotEmpty()) {
@@ -597,19 +641,19 @@ class OverlayService : Service() {
         editActionsRow.addView(editSaveResumeBtn)
         goalEditBox.addView(editActionsRow)
 
-        val approveBtn = makeActionPill("Отправить", pal.primary, pal.onPrimary) {
+        val approveBtn = makeIconPill(R.drawable.ic_send, pal.primary, pal.onPrimary, "Отправить") {
             AgentAccessibilityService.instance?.approvePendingAction()
         }
-        val editGoalBtn = makeActionPill("Править", pal.surfaceContainerHigh, pal.primary) {
+        val editGoalBtn = makeIconPill(R.drawable.ic_edit, pal.surfaceContainerHigh, pal.primary, "Править задачу") {
             openGoalEditor()
         }
-        val pauseBtn = makeActionPill("Пауза", pal.secondaryContainer, pal.onSecondaryContainer) {
+        val pauseBtn = makeIconPill(R.drawable.ic_pause, pal.secondaryContainer, pal.onSecondaryContainer, "Пауза") {
             AgentAccessibilityService.instance?.togglePause()
         }
-        val undoBtn = makeActionPill("Назад", pal.surfaceContainerHigh, pal.onSurface) {
+        val undoBtn = makeIconPill(R.drawable.ic_undo, pal.surfaceContainerHigh, pal.onSurface, "Откатить шаг") {
             AgentAccessibilityService.instance?.undoLastAction()
         }
-        val stopBtn = makeActionPill("Стоп", pal.errorContainer, pal.onErrorContainer, endMargin = 0) {
+        val stopBtn = makeIconPill(R.drawable.ic_stop, pal.errorContainer, pal.onErrorContainer, "Стоп", endMargin = 0) {
             closeGoalEditor(triggerRefresh = false)
             AgentAccessibilityService.instance?.stopAgent("Нажата кнопка СТОП на пульте")
         }
@@ -643,8 +687,31 @@ class OverlayService : Service() {
                 statusTv.text = AgentState.currentStepText.value
                 val dotDrawable = statusDot.background as? GradientDrawable
                 val pauseBg = pauseBtn.background as? GradientDrawable
-                val isActive = st in setOf(Status.RUNNING, Status.PROVISIONING_KEY) || st == Status.PAUSED || st == Status.AWAITING_APPROVAL || st == Status.WAITING_FOR_REPLY
+                val isActive = isActiveStatus(st)
                 rootBg.setStroke(dp(1), if (isActive) pal.primary else pal.outlineVariant)
+
+                if (isActive) {
+                    sawActiveTask = true
+                    autoStopJob?.cancel()
+                    autoStopJob = null
+                } else if (sawActiveTask) {
+                    if (autoStopJob == null) {
+                        autoStopJob = scope.launch {
+                            delay(500L)
+                            if (!isActiveStatus(AgentState.status.value)) {
+                                stopSelf()
+                            }
+                        }
+                    }
+                } else if (autoStopJob == null) {
+                    autoStopJob = scope.launch {
+                        delay(3500L)
+                        if (!isActiveStatus(AgentState.status.value)) {
+                            stopSelf()
+                        }
+                    }
+                }
+
                 when (st) {
                     Status.AWAITING_APPROVAL -> {
                         dotDrawable?.setColor(pal.onErrorContainer)
@@ -665,8 +732,10 @@ class OverlayService : Service() {
                         btnRow.visibility = View.VISIBLE
                         approveBtn.visibility = View.GONE
                         editGoalBtn.visibility = View.GONE
-                        pauseBtn.text = "Пауза"
-                        pauseBtn.setTextColor(pal.onSecondaryContainer)
+                        pauseBtn.setImageResource(R.drawable.ic_pause)
+                        pauseBtn.setColorFilter(pal.onSecondaryContainer)
+                        pauseBtn.contentDescription = "Пауза"
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) pauseBtn.tooltipText = "Пауза"
                         pauseBg?.setColor(pal.secondaryContainer)
                         pauseBtn.visibility = View.VISIBLE
                         undoBtn.visibility = if (AgentState.lastExecutedAction != null || AgentState.isKeyProvisioningActive) View.VISIBLE else View.GONE
@@ -683,8 +752,10 @@ class OverlayService : Service() {
                             btnRow.visibility = View.VISIBLE
                             approveBtn.visibility = View.GONE
                             editGoalBtn.visibility = if (!AgentState.isKeyProvisioningActive) View.VISIBLE else View.GONE
-                            pauseBtn.text = "Дальше"
-                            pauseBtn.setTextColor(pal.onPrimary)
+                            pauseBtn.setImageResource(R.drawable.ic_play)
+                            pauseBtn.setColorFilter(pal.onPrimary)
+                            pauseBtn.contentDescription = "Дальше"
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) pauseBtn.tooltipText = "Дальше"
                             pauseBg?.setColor(pal.primary)
                             pauseBtn.visibility = View.VISIBLE
                             undoBtn.visibility = if (AgentState.lastExecutedAction != null || AgentState.isKeyProvisioningActive) View.VISIBLE else View.GONE
@@ -810,6 +881,7 @@ class OverlayService : Service() {
     }
 
     override fun onDestroy() {
+        autoStopJob?.cancel()
         closeGoalEditorFn?.invoke()
         instance = null
         settleAnimator?.cancel()
@@ -823,7 +895,16 @@ class OverlayService : Service() {
         super.onDestroy()
     }
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_NOT_STICKY
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_HIDE) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        autoStopJob?.cancel()
+        autoStopJob = null
+        applyUiStateFn?.invoke()
+        return START_NOT_STICKY
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 }

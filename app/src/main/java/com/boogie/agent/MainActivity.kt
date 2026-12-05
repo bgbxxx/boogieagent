@@ -388,8 +388,6 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        startOverlayIfPermitted()
-
         lifecycleScope.launch {
             AgentState.logs.collect { stepList ->
                 val bodyTv = activeLiveBodyTv
