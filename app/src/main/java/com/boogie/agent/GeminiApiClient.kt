@@ -16,6 +16,7 @@ class GeminiApiClient(private val prefs: PrefsManager) {
     companion object {
         private val overloadedUntilMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
         private const val OVERLOAD_COOLDOWN_MS = 35_000L
+        private const val MODEL_429_COOLDOWN_MS = 60_000L
         private val keyRateLimitedUntilMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
         private const val KEY_429_COOLDOWN_MS = 65_000L
         private const val KEY_DAILY_429_COOLDOWN_MS = 600_000L
@@ -135,7 +136,11 @@ $chatStyleRule
     }
   ]
 }
-        """.trimIndent()
+        
+- Чтобы открыть шторку уведомлений (посмотреть плеер/музыку, уведомления или быстрые настройки), используй действие {"action":"notifications"} — не пытайся открывать шторку свайпом от верхнего края. После просмотра закрой её действием {"action":"back"}.
+- После открытия чата или канала в Telegram через web_search ("tg://resolve?domain=...") заголовок на экране может отображать название канала или имя контакта и НЕ совпадать с @username. Если экран обновился — ты уже внутри нужного диалога/канала: читай сообщения прямо здесь, не открывай тот же диплинк повторно и не нажимай "Назад".
+- ПЕРЕД вызовом "done" сверься со всеми пунктами исходной задачи: категорически запрещено завершать задачу или выдумывать данные для приложений и экранов (включая шторку уведомлений), которые ты реально не открывал. Сначала проверь каждый пункт по очереди, запиши факты в scratchpad и только потом вызывай "done".
+""".trimIndent()
 
         val nowFormatted = java.text.SimpleDateFormat("EEEE, dd.MM.yyyy, HH:mm", java.util.Locale("ru")).format(java.util.Date())
         val userMessage = buildString {
@@ -420,7 +425,10 @@ $chatStyleRule
                 }
                 val overloadLimit = minOf(2, keys.size)
                 if (overloadErrors >= overloadLimit) overloadedUntilMs[model] = System.currentTimeMillis() + OVERLOAD_COOLDOWN_MS
-                if (modelNotFound || overloadErrors >= overloadLimit || (model != prefs.modelName && rateLimitErrors >= 3)) break
+                if (modelNotFound || overloadErrors >= overloadLimit || (model != prefs.modelName && rateLimitErrors >= 3)) {
+                    overloadedUntilMs[model] = System.currentTimeMillis() + MODEL_429_COOLDOWN_MS
+                    break
+                }
                 if (shouldDelay) {
                     delay(350)
                 }

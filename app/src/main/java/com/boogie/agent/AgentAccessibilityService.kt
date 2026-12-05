@@ -2051,6 +2051,13 @@ while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMi
                 returnToAgentApp()
                 return false
             }
+            "notifications", "open_notifications" -> {
+                val ok = performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS)
+                forceNextVision = true
+                AgentState.addLog(if (ok) "Открыл шторку уведомлений" else "Не удалось открыть шторку уведомлений")
+                delay(550L)
+                return true
+            }
             "done" -> {
                 val goalL = AgentState.currentGoal.lowercase()
                 val curRootDone = getActiveRootWindow()

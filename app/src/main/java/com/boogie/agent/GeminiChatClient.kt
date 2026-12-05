@@ -262,7 +262,8 @@ object GeminiChatClient {
                     break
                 }
                 if (model != primaryModel && rateLimitErrors >= 3) {
-                    log("[CHAT-FALLBACK] У $model 3x429 подряд, пробую следующую")
+                    modelOverloadedUntilMs[model] = System.currentTimeMillis() + KEY_429_COOLDOWN_MS
+                    log("[CHAT-FALLBACK] У $model 3x429 подряд, ставлю модель на кулдаун и пробую следующую")
                     break
                 }
                 if (shouldDelay) {
