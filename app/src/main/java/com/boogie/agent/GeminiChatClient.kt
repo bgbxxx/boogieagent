@@ -26,6 +26,11 @@ data class DirectChatResult(
 object GeminiChatClient {
 
     private val keyCursor = AtomicInteger(0)
+    private val keyRateLimitedUntilMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val modelOverloadedUntilMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private const val KEY_429_COOLDOWN_MS = 65_000L
+    private const val KEY_DAILY_429_COOLDOWN_MS = 600_000L
+    private const val MODEL_503_COOLDOWN_MS = 35_000L
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
@@ -105,90 +110,164 @@ object GeminiChatClient {
             })
         }.toString()
 
-        var activeModel = prefs.modelName.trim().ifEmpty { "gemini-flash-lite-latest" }
-        val maxAttempts = (keys.size * 2).coerceIn(3, 10)
+        val primaryModel = prefs.modelName.trim().ifEmpty { "gemini-flash-lite-latest" }
+        val nowMs = System.currentTimeMillis()
+        val allVertexKeys = keys.all { GeminiKeyValidator.isVertexOnlyKey(it) }
+        val rawModels = listOf(
+            primaryModel,
+            "gemini-flash-latest",
+            "gemini-3.8-flash",
+            "gemini-3.7-flash",
+            "gemini-3.6-flash",
+            "gemini-3.5-flash-lite",
+            "gemini-flash-lite-latest",
+            "gemini-2.5-flash-lite",
+            "gemini-2.5-flash"
+        ).filter { it.isNotEmpty() }.distinct()
+        val healthyModels = rawModels.filter { (modelOverloadedUntilMs[it] ?: 0L) <= nowMs }
+        val coolingModels = rawModels.filter { (modelOverloadedUntilMs[it] ?: 0L) > nowMs }
+        val modelsToTry = healthyModels + coolingModels
+
         var lastError = "Неизвестная ошибка сети"
 
-        for (attempt in 1..maxAttempts) {
-            val keyIdx = Math.floorMod(keyCursor.getAndIncrement(), keys.size)
-            val apiKey = keys[keyIdx]
-            val isVertex = GeminiKeyValidator.isVertexOnlyKey(apiKey)
-            val effModel = if (isVertex) GeminiKeyValidator.mapModelForVertex(activeModel) else activeModel
-            val url = GeminiKeyValidator.buildGenerateUrl(activeModel, apiKey, stream = true)
-            val tag = if (isVertex) " [vertex]" else ""
-            log("[CHAT-API] -> $effModel$tag ; key=${keyIdx + 1}/${keys.size} ; history=${recent.size}")
+        for (model in modelsToTry) {
+            var rateLimitErrors = 0
+            var overloadErrors = 0
+            var notFoundErrors = 0
+            var modelNotFound = false
+            var timedOut = false
+            var gotReply: DirectChatResult? = null
 
-            val req = Request.Builder()
-                .url(url)
-                .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
-                .build()
+            for (attempt in keys.indices) {
+                val keyIdx = Math.floorMod(keyCursor.getAndIncrement(), keys.size)
+                val apiKey = keys[keyIdx]
+                val keySlot = "$model|$apiKey"
+                if ((keyRateLimitedUntilMs[keySlot] ?: 0L) > System.currentTimeMillis()) {
+                    lastError = "HTTP 429 ($model, ключ #${keyIdx + 1} на кулдауне)"
+                    continue
+                }
 
-            try {
-                val startMs = System.currentTimeMillis()
-                client.newCall(req).execute().use { resp ->
-                    val code = resp.code
-                    val body = resp.body
-                    if (!resp.isSuccessful || body == null) {
-                        val errSnippet = body?.string()?.take(260)?.replace("\n", " ") ?: ""
-                        log("[CHAT-API] <- HTTP $code (${System.currentTimeMillis() - startMs}ms) ; $errSnippet")
-                        lastError = "HTTP $code: $errSnippet"
-                        if (code == 503 || code == 404) {
-                            activeModel = when {
-                                isVertex && effModel != "gemini-2.5-flash-lite" -> "gemini-2.5-flash-lite"
-                                isVertex -> "gemini-2.5-flash"
-                                activeModel != "gemini-flash-lite-latest" -> "gemini-flash-lite-latest"
-                                else -> "gemini-2.5-flash"
+                val isVertex = GeminiKeyValidator.isVertexOnlyKey(apiKey)
+                val effModel = if (isVertex) GeminiKeyValidator.mapModelForVertex(model) else model
+                val url = GeminiKeyValidator.buildGenerateUrl(model, apiKey, stream = true)
+                val tag = if (isVertex) " [vertex]" else ""
+                log("[CHAT-API] -> $effModel$tag ; key=${keyIdx + 1}/${keys.size} ; history=${recent.size}")
+
+                val req = Request.Builder()
+                    .url(url)
+                    .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                    .build()
+
+                var shouldDelay = false
+                try {
+                    val startMs = System.currentTimeMillis()
+                    client.newCall(req).execute().use { resp ->
+                        val code = resp.code
+                        val body = resp.body
+                        if (!resp.isSuccessful || body == null) {
+                            val errBody = body?.string().orEmpty()
+                            val errSnippet = errBody.take(260).replace("\n", " ")
+                            log("[CHAT-API] <- HTTP $code (${System.currentTimeMillis() - startMs}ms) ; $effModel ; $errSnippet")
+                            lastError = "HTTP $code ($effModel): $errSnippet"
+                            when (code) {
+                                429 -> {
+                                    rateLimitErrors++
+                                    val isDaily429 = errBody.contains("PerDay", ignoreCase = true) ||
+                                        errBody.contains("daily", ignoreCase = true)
+                                    keyRateLimitedUntilMs[keySlot] = System.currentTimeMillis() +
+                                        if (isDaily429) KEY_DAILY_429_COOLDOWN_MS else KEY_429_COOLDOWN_MS
+                                    shouldDelay = true
+                                }
+                                503, 500 -> {
+                                    overloadErrors++
+                                    shouldDelay = true
+                                }
+                                404 -> {
+                                    notFoundErrors++
+                                    if (!isVertex || allVertexKeys || notFoundErrors >= keys.size) {
+                                        modelNotFound = true
+                                    }
+                                }
                             }
-                            log("[CHAT-FALLBACK] Переключаю на $activeModel из-за HTTP $code")
+                            return@use
                         }
-                        delay(300L)
-                        return@use
-                    }
 
-                    val acc = StringBuilder()
-                    val rawFallback = StringBuilder()
-                    var gotSse = false
-                    val reader = BufferedReader(InputStreamReader(body.byteStream(), Charsets.UTF_8))
+                        modelOverloadedUntilMs.remove(model)
+                        if (model != primaryModel) {
+                            log("[CHAT-FALLBACK] Ответ от $effModel (основная $primaryModel сохранена)")
+                        }
 
-                    while (true) {
-                        val line = reader.readLine() ?: break
-                        if (line.startsWith("data:")) {
-                            val dataStr = line.removePrefix("data:").trim()
-                            if (dataStr.isEmpty() || dataStr == "[DONE]") continue
-                            gotSse = true
-                            val chunkText = extractTextFromChunk(dataStr)
-                            if (chunkText.isNotEmpty()) {
-                                acc.append(chunkText)
+                        val acc = StringBuilder()
+                        val rawFallback = StringBuilder()
+                        var gotSse = false
+                        val reader = BufferedReader(InputStreamReader(body.byteStream(), Charsets.UTF_8))
+
+                        while (true) {
+                            val line = reader.readLine() ?: break
+                            if (line.startsWith("data:")) {
+                                val dataStr = line.removePrefix("data:").trim()
+                                if (dataStr.isEmpty() || dataStr == "[DONE]") continue
+                                gotSse = true
+                                val chunkText = extractTextFromChunk(dataStr)
+                                if (chunkText.isNotEmpty()) {
+                                    acc.append(chunkText)
+                                    val snapshot = acc.toString()
+                                    withContext(Dispatchers.Main) { onDelta(snapshot) }
+                                }
+                            } else if (!gotSse) {
+                                rawFallback.append(line)
+                            }
+                        }
+
+                        if (!gotSse && rawFallback.isNotEmpty()) {
+                            val singleText = extractTextFromChunk(rawFallback.toString())
+                            if (singleText.isNotEmpty()) {
+                                acc.append(singleText)
                                 val snapshot = acc.toString()
                                 withContext(Dispatchers.Main) { onDelta(snapshot) }
                             }
-                        } else if (!gotSse) {
-                            rawFallback.append(line)
+                        }
+
+                        val finalReply = acc.toString().trim()
+                        if (finalReply.isNotEmpty()) {
+                            log("[CHAT-API] <- HTTP 200 (${System.currentTimeMillis() - startMs}ms) ; $effModel ; chars=${finalReply.length}")
+                            gotReply = DirectChatResult(finalReply, logBuf.toString(), isError = false)
+                            return@use
+                        } else {
+                            lastError = "Пустой ответ от модели ($effModel)"
+                            log("[CHAT-WARN] HTTP 200, но текст ответа пуст")
                         }
                     }
-
-                    if (!gotSse && rawFallback.isNotEmpty()) {
-                        val singleText = extractTextFromChunk(rawFallback.toString())
-                        if (singleText.isNotEmpty()) {
-                            acc.append(singleText)
-                            val snapshot = acc.toString()
-                            withContext(Dispatchers.Main) { onDelta(snapshot) }
-                        }
-                    }
-
-                    val finalReply = acc.toString().trim()
-                    if (finalReply.isNotEmpty()) {
-                        log("[CHAT-API] <- HTTP 200 (${System.currentTimeMillis() - startMs}ms) ; chars=${finalReply.length}")
-                        return@withContext DirectChatResult(finalReply, logBuf.toString(), isError = false)
+                } catch (e: Exception) {
+                    lastError = e.message ?: "Ошибка соединения"
+                    log("[CHAT-EXC] $effModel ; ${e.javaClass.simpleName}: $lastError")
+                    if (e is java.net.SocketTimeoutException) {
+                        overloadErrors++
+                        timedOut = true
                     } else {
-                        lastError = "Пустой ответ от модели"
-                        log("[CHAT-WARN] HTTP 200, но текст ответа пуст")
+                        shouldDelay = true
                     }
                 }
-            } catch (e: Exception) {
-                lastError = e.message ?: "Ошибка соединения"
-                log("[CHAT-EXC] $lastError")
-                delay(250L)
+
+                gotReply?.let { return@withContext it }
+
+                val overloadLimit = minOf(2, keys.size)
+                if (timedOut || overloadErrors >= overloadLimit) {
+                    modelOverloadedUntilMs[model] = System.currentTimeMillis() + MODEL_503_COOLDOWN_MS
+                    log("[CHAT-FALLBACK] Переключаю с $model (перегруз/таймаут)")
+                    break
+                }
+                if (modelNotFound) {
+                    log("[CHAT-FALLBACK] Модель $model недоступна (404), пробую следующую")
+                    break
+                }
+                if (model != primaryModel && rateLimitErrors >= 3) {
+                    log("[CHAT-FALLBACK] У $model 3x429 подряд, пробую следующую")
+                    break
+                }
+                if (shouldDelay) {
+                    delay(250L)
+                }
             }
         }
 
