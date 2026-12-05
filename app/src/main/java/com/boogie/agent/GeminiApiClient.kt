@@ -16,6 +16,9 @@ class GeminiApiClient(private val prefs: PrefsManager) {
     companion object {
         private val overloadedUntilMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
         private const val OVERLOAD_COOLDOWN_MS = 35_000L
+        private val keyRateLimitedUntilMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
+        private const val KEY_429_COOLDOWN_MS = 65_000L
+        private const val KEY_DAILY_429_COOLDOWN_MS = 600_000L
     }
 
     private val client = OkHttpClient.Builder()
@@ -25,7 +28,7 @@ class GeminiApiClient(private val prefs: PrefsManager) {
         .build()
 
     private val thinkingClient = client.newBuilder()
-        .readTimeout(26, TimeUnit.SECONDS)
+        .readTimeout(35, TimeUnit.SECONDS)
         .build()
 
     suspend fun decideNextStep(
@@ -168,7 +171,7 @@ $chatStyleRule
         var lastError: Exception = Exception("Неизвестная ошибка API")
         val nowMs = System.currentTimeMillis()
         val hasVertexKeys = keys.any { GeminiKeyValidator.isVertexOnlyKey(it) }
-        val baseModels = mutableListOf(prefs.modelName, "gemini-flash-latest", "gemini-3.8-flash", "gemini-3.5-flash-lite")
+        val baseModels = mutableListOf(prefs.modelName, "gemini-flash-latest", "gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite")
         if (hasVertexKeys) {
             baseModels.add("gemini-2.5-flash-lite")
             baseModels.add("gemini-2.5-flash")
@@ -195,6 +198,11 @@ $chatStyleRule
 
             for (attempt in keys.indices) {
                 val apiKey = prefs.getNextApiKey() ?: break
+                val keySlot = "$model|$apiKey"
+                if ((keyRateLimitedUntilMs[keySlot] ?: 0L) > System.currentTimeMillis()) {
+                    lastError = Exception("HTTP 429 ($model, ключ на кулдауне)")
+                    continue
+                }
                 val isVertex = GeminiKeyValidator.isVertexOnlyKey(apiKey)
                 val effectiveModel = if (isVertex) GeminiKeyValidator.mapModelForVertex(model) else model
                 val providerTag = if (isVertex) " [vertex]" else ""
@@ -218,8 +226,8 @@ $chatStyleRule
                         "off" -> 0
                         "always" -> if (noEffectCount >= 2) 2048 else 1024
                         else -> when {
-                            noEffectCount >= 2 -> 2048
-                            screenshotBase64 != null || noEffectCount >= 1 -> 1024
+                            noEffectCount >= 2 -> 1024
+                            screenshotBase64 != null || noEffectCount >= 1 -> 512
                             else -> 0
                         }
                     }
@@ -273,6 +281,8 @@ $chatStyleRule
                         val bodyStr = response.body?.string() ?: ""
                         if (response.code == 429) {
                             rateLimitErrors++
+                            val isDaily429 = bodyStr.contains("PerDay", ignoreCase = true) || bodyStr.contains("daily", ignoreCase = true)
+                            keyRateLimitedUntilMs[keySlot] = System.currentTimeMillis() + if (isDaily429) KEY_DAILY_429_COOLDOWN_MS else KEY_429_COOLDOWN_MS
                             lastError = Exception("HTTP 429 ($model, ключ #${attempt + 1})")
                             AgentState.addDetailedOnly("[API] <- HTTP 429 (${durMs}ms) ;$model key#${attempt + 1} ;${bodyStr.take(140).replace("\n", " ")}")
                             shouldDelay = true

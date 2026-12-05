@@ -66,6 +66,7 @@ class AgentAccessibilityService : AccessibilityService() {
     private var lastExecutedSummary: String = ""
     private var lastStepFeedback: String = ""
     private var lastStepWasPassiveWait: Boolean = false
+    private var lastStepWasBlocked: Boolean = false
     @Volatile private var modeChangedAtMs: Long = 0L
     @Volatile private var userMiniWindowPauseUntilMs: Long = 0L
     @Volatile private var isAgentPerformingAction: Boolean = false
@@ -1318,6 +1319,7 @@ class AgentAccessibilityService : AccessibilityService() {
             lastExecutedSummary = ""
             lastStepFeedback = ""
             lastStepWasPassiveWait = false
+        lastStepWasBlocked = false
             pendingMiniWindowApply = false
             lastScreenDumpMs = 0L
             val (cleanGoal, payload) = extractAttachedPayload(goal)
@@ -1428,6 +1430,7 @@ class AgentAccessibilityService : AccessibilityService() {
         batchRepeatCount = 0
         lastStepFeedback = ""
         lastStepWasPassiveWait = false
+        lastStepWasBlocked = false
         incomingMessageSignal?.complete(Unit)
         AgentState.addLog("Условия задачи изменены пользователем: «$cleanGoal». Учти новые условия и продолжай с текущего экрана.")
         if (resumeImmediately) {
@@ -1544,6 +1547,7 @@ class AgentAccessibilityService : AccessibilityService() {
         consecutiveGameWaits = 0
         lastStepFeedback = ""
         lastStepWasPassiveWait = false
+        lastStepWasBlocked = false
         prevVisualSamples = null
         lastCapturedVisualSamples = null
         val (realW, realH) = getRealScreenSize()
@@ -1588,7 +1592,8 @@ class AgentAccessibilityService : AccessibilityService() {
                 lastScreenDumpMs = System.currentTimeMillis()
                 prevStepUiJson = uiJson
             }
-            val needVision = forceNextVision || uiUnchanged || nodeCount < 2 || hasBlindListRows || (isBrowser && informativeTextCount < 4)
+            val isCanvasGame = activePkg.lowercase().let { it.contains("chess") || it.contains("lichess") }
+            val needVision = forceNextVision || isCanvasGame || uiUnchanged || nodeCount < 2 || hasBlindListRows || (isBrowser && informativeTextCount < 4)
             forceNextVision = false
             lastCapturedVisualSamples = null
             if (needVision && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -1602,7 +1607,9 @@ class AgentAccessibilityService : AccessibilityService() {
             if (lastCapturedVisualSamples != null) {
                 prevVisualSamples = lastCapturedVisualSamples
             }
-            if (AgentState.stepCount > 1 && !lastStepWasPassiveWait) {
+            if (lastStepWasBlocked) {
+                lastStepWasBlocked = false
+            } else if (AgentState.stepCount > 1 && !lastStepWasPassiveWait) {
                 val screenChanged = !uiUnchanged || (screenshotB64 != null && visualChanged)
                 if (!screenChanged) {
                     consecutiveNoEffectSteps++
@@ -1615,6 +1622,7 @@ class AgentAccessibilityService : AccessibilityService() {
                 consecutiveGameWaits = 0
             }
             lastStepWasPassiveWait = false
+        lastStepWasBlocked = false
 
             val historyText = AgentState.getActionLogSnapshot().takeLast(12).joinToString("\n")
             AgentState.setStatus(Status.RUNNING, "Шаг ${AgentState.stepCount}: думаю...")
@@ -1656,6 +1664,7 @@ class AgentAccessibilityService : AccessibilityService() {
                     lastStepFeedback = "Ожидание (wait) повторялось подряд, экран не меняется — не жди, сделай ход или действие!"
                     AgentState.addLog("СИСТЕМА: Экран не меняется — прерываю серию wait, выбери действие.")
                     consecutiveGameWaits = 0
+                    lastStepWasBlocked = true
                     continue
                 }
             } else if (!isSingleWait) {
@@ -1684,6 +1693,7 @@ class AgentAccessibilityService : AccessibilityService() {
                     AgentState.addLog("СИСТЕМА: Пакет действий повторялся без эффекта и заблокирован — смени стратегию или сделай один клик.")
                     lastBatchSig = ""
                     batchRepeatCount = 0
+                    lastStepWasBlocked = true
                     continue
                 }
             }
@@ -1740,6 +1750,11 @@ class AgentAccessibilityService : AccessibilityService() {
                 applyPendingMiniWindowIfReady(fromPauseResume = wasPausedBeforeAct)
                 if (goalEditedWhilePaused) {
                     AgentState.addDetailedOnly("[GOAL] Пропускаю устаревший шаг пакета после изменения задачи")
+                    break
+                }
+                if (wasPausedBeforeAct) {
+                    forceNextVision = true
+                    AgentState.addDetailedOnly("[PAUSE] Пропускаю устаревший пакет после паузы — перечитываю свежий экран")
                     break
                 }
 while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMiniWindowPauseUntilMs) {
@@ -1964,7 +1979,7 @@ while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMi
                 findAllEditables(rootNow, editsNow)
                 val hasChatInput = inMessenger && editsNow.isNotEmpty()
                 val isFixedWatch = goalL.contains("следи") || goalL.contains("на протяжении") ||
-                    thoughtL.contains("видео") || thoughtL.contains("ролик") || thoughtL.contains("смотр")
+                    thoughtL.contains("видео") || thoughtL.contains("ролик") || thoughtL.contains("смотрю видео") || thoughtL.contains("смотрю ролик")
                 val wantsChatWait = goalL.contains("жди ответ") || goalL.contains("жди от") ||
                     goalL.contains("не выходи") || goalL.contains("пока не остановлю") ||
                     goalL.contains("пока я тебя не остановлю") || goalL.contains("пообщ") ||
@@ -2025,6 +2040,23 @@ while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMi
             }
             "done" -> {
                 val goalL = AgentState.currentGoal.lowercase()
+                val curRootDone = getActiveRootWindow()
+                val curPkgDone = (curRootDone?.packageName?.toString() ?: "").lowercase()
+                if (curPkgDone.contains("chess") && blockedPrematureDoneCount < 3) {
+                    val screenTxt = extractScreenTextItems(curRootDone).joinToString(" ") { it.first }.lowercase()
+                    val hasGameOver = listOf(
+                        "мат", "checkmate", "побед", "выиграл", "проиграл", "won", "winner",
+                        "ничья", "пат", "draw", "stalemate", "реванш", "rematch",
+                        "новая партия", "new game", "game review", "обзор партии"
+                    ).any { screenTxt.contains(it) }
+                    if (!hasGameOver) {
+                        blockedPrematureDoneCount++
+                        forceNextVision = true
+                        AgentState.addDetailedOnly("[GUARD] Заблокирован преждевременный done в шахматах ($blockedPrematureDoneCount/3)")
+                        AgentState.addLog("СИСТЕМА: Партия ещё НЕ закончена (на экране нет мата/победы/ничьей)! Продолжай играть до реального окна окончания партии.")
+                        return true
+                    }
+                }
                 val continuousMode = goalL.contains("пока не остановлю") ||
                     goalL.contains("пока я тебя не остановлю") ||
                     goalL.contains("пока не стопну") ||
@@ -2129,7 +2161,7 @@ while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMi
                                     val rawScaled = Bitmap.createScaledBitmap(softBmp, targetW, targetH, true)
                                     softBmp.recycle()
                                     val scaled = if (rawScaled.isMutable) rawScaled else rawScaled.copy(Bitmap.Config.ARGB_8888, true).also { rawScaled.recycle() }
-                                    lastCapturedVisualSamples = sampleVisualGrid(scaled)
+                                    lastCapturedVisualSamples = sampleVisualGrid(scaled, origW, origH)
 
                                     val canvas = android.graphics.Canvas(scaled)
                                     val linePaint = android.graphics.Paint().apply {
@@ -2208,7 +2240,7 @@ while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMi
         }
     }
 
-    private fun sampleVisualGrid(bmp: Bitmap): IntArray {
+    private fun sampleVisualGrid(bmp: Bitmap, origW: Int, origH: Int): IntArray {
         val cols = 24
         val rows = 36
         val out = IntArray(cols * rows)
@@ -2217,12 +2249,15 @@ while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMi
         val yStart = (h * 0.06f).toInt()
         val yEnd = (h * 0.96f).toInt().coerceAtLeast(yStart + 1)
         val spanY = (yEnd - yStart).coerceAtLeast(1)
+        val overlay = OverlayService.instance
         var idx = 0
         for (r in 0 until rows) {
             val py = (yStart + ((r + 0.5f) * spanY / rows).toInt()).coerceIn(0, h - 1)
+            val realY = ((py.toFloat() / h) * origH).toInt()
             for (c in 0 until cols) {
                 val px = (((c + 0.5f) * w) / cols).toInt().coerceIn(0, w - 1)
-                out[idx++] = bmp.getPixel(px, py)
+                val realX = ((px.toFloat() / w) * origW).toInt()
+                out[idx++] = if (overlay?.intersectsPoint(realX, realY) == true) 0 else bmp.getPixel(px, py)
             }
         }
         return out
@@ -2234,6 +2269,7 @@ while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMi
         for (i in a.indices) {
             val c1 = a[i]
             val c2 = b[i]
+            if (c1 == 0 || c2 == 0) continue
             val dr = kotlin.math.abs(((c1 shr 16) and 0xFF) - ((c2 shr 16) and 0xFF))
             val dg = kotlin.math.abs(((c1 shr 8) and 0xFF) - ((c2 shr 8) and 0xFF))
             val db = kotlin.math.abs((c1 and 0xFF) - (c2 and 0xFF))
