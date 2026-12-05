@@ -67,6 +67,7 @@ class AgentAccessibilityService : AccessibilityService() {
     private var lastStepFeedback: String = ""
     private var lastStepWasPassiveWait: Boolean = false
     private var lastStepWasBlocked: Boolean = false
+    private var sameUiStreak: Int = 0
     @Volatile private var modeChangedAtMs: Long = 0L
     @Volatile private var userMiniWindowPauseUntilMs: Long = 0L
     @Volatile private var isAgentPerformingAction: Boolean = false
@@ -1318,8 +1319,18 @@ class AgentAccessibilityService : AccessibilityService() {
             batchRepeatCount = 0
             lastExecutedSummary = ""
             lastStepFeedback = ""
+            if (isCanvasGame && uiUnchanged && !lastStepWasPassiveWait) {
+                sameUiStreak++
+                if (sameUiStreak >= 4 && consecutiveNoEffectSteps == 0) {
+                    consecutiveNoEffectSteps = 2
+                    lastStepFeedback = "Уже $sameUiStreak шагов подряд в игре не зафиксирован ни один ход (только выделение или сброс фигуры). Не кликай по чужим/заблокированным фигурам — выбери другую свою фигуру ОДНИМ кликом и посмотри серые круги."
+                }
+            } else if (!uiUnchanged) {
+                sameUiStreak = 0
+            }
             lastStepWasPassiveWait = false
         lastStepWasBlocked = false
+        sameUiStreak = 0
             pendingMiniWindowApply = false
             lastScreenDumpMs = 0L
             val (cleanGoal, payload) = extractAttachedPayload(goal)
@@ -1431,6 +1442,7 @@ class AgentAccessibilityService : AccessibilityService() {
         lastStepFeedback = ""
         lastStepWasPassiveWait = false
         lastStepWasBlocked = false
+        sameUiStreak = 0
         incomingMessageSignal?.complete(Unit)
         AgentState.addLog("Условия задачи изменены пользователем: «$cleanGoal». Учти новые условия и продолжай с текущего экрана.")
         if (resumeImmediately) {
@@ -1548,6 +1560,7 @@ class AgentAccessibilityService : AccessibilityService() {
         lastStepFeedback = ""
         lastStepWasPassiveWait = false
         lastStepWasBlocked = false
+        sameUiStreak = 0
         prevVisualSamples = null
         lastCapturedVisualSamples = null
         val (realW, realH) = getRealScreenSize()
@@ -1609,6 +1622,7 @@ class AgentAccessibilityService : AccessibilityService() {
             }
             if (lastStepWasBlocked) {
                 lastStepWasBlocked = false
+        sameUiStreak = 0
             } else if (AgentState.stepCount > 1 && !lastStepWasPassiveWait) {
                 val screenChanged = !uiUnchanged || (screenshotB64 != null && visualChanged)
                 if (!screenChanged) {
@@ -1623,6 +1637,7 @@ class AgentAccessibilityService : AccessibilityService() {
             }
             lastStepWasPassiveWait = false
         lastStepWasBlocked = false
+        sameUiStreak = 0
 
             val historyText = AgentState.getActionLogSnapshot().takeLast(12).joinToString("\n")
             AgentState.setStatus(Status.RUNNING, "Шаг ${AgentState.stepCount}: думаю...")
@@ -1691,8 +1706,7 @@ class AgentAccessibilityService : AccessibilityService() {
                     consecutiveNoEffectSteps = maxOf(consecutiveNoEffectSteps, 2)
                     lastStepFeedback = "Заблокирован повтор пакета [$batchSig] без эффекта. Выбери другой элемент/фигуру или сделай ОДИН клик."
                     AgentState.addLog("СИСТЕМА: Пакет действий повторялся без эффекта и заблокирован — смени стратегию или сделай один клик.")
-                    lastBatchSig = ""
-                    batchRepeatCount = 0
+                    batchRepeatCount = 1
                     lastStepWasBlocked = true
                     continue
                 }

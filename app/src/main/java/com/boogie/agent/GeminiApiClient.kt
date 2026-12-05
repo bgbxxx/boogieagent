@@ -25,10 +25,12 @@ class GeminiApiClient(private val prefs: PrefsManager) {
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(14, TimeUnit.SECONDS)
         .writeTimeout(10, TimeUnit.SECONDS)
+        .callTimeout(22, TimeUnit.SECONDS)
         .build()
 
     private val thinkingClient = client.newBuilder()
         .readTimeout(35, TimeUnit.SECONDS)
+        .callTimeout(42, TimeUnit.SECONDS)
         .build()
 
     suspend fun decideNextStep(
@@ -255,7 +257,7 @@ $chatStyleRule
                     })
                     put("generationConfig", JSONObject().apply {
                         put("temperature", 0.1)
-                        put("maxOutputTokens", if (thinkingBudget > 0) 3072 else 1024)
+                        put("maxOutputTokens", if (thinkingBudget > 0) 4096 else 1024)
                         if (supportsThinking) {
                             put("thinkingConfig", JSONObject().put("thinkingBudget", thinkingBudget))
                         }
@@ -455,6 +457,8 @@ $chatStyleRule
         } catch (_: Exception) {
         }
         val repaired = slice
+            .replace(Regex("(\"action\"\\s*:\\s*\"[a-z_]+\")\\s*:\\s*(\"[A-Za-z0-9_]+\"\\s*:)"), "\$1, \$2")
+            .replace(Regex("(\"action\"\\s*:\\s*\"[a-z_]+\")\\s*:\\s*(?:\"[^\"]*\"|true|false|null|\\d+)"), "\$1")
             .replace(Regex("([,{])\\s*[^\"{}\\[\\]\\s][^\"{}\\[\\]]*?(\\s*\"[A-Za-z0-9_]+\"\\s*:)"), "\$1\n\$2")
             .replace(Regex(",\\s*([}\\]])"), "\$1")
         val obj = JSONObject(repaired)
