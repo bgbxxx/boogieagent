@@ -299,6 +299,7 @@ class SettingsActivity : AppCompatActivity() {
         val modelPresets = listOf(
             "Быстрая" to "gemini-3.5-flash-lite",
             "Умная" to "gemini-3.8-flash",
+            "Flash Latest" to "gemini-flash-latest",
             "Auto Lite" to "gemini-flash-lite-latest"
         )
         val presetScroll = HorizontalScrollView(this).apply {
@@ -376,6 +377,65 @@ class SettingsActivity : AppCompatActivity() {
         modelSec.addView(modelInput)
         content.addView(modelSec)
 
+        // 3.5. Режим размышлений (thinkingBudget)
+        val thinkSec = makeSection("Режим размышлений", "Внутренний анализ перед действиями на моделях с поддержкой Thinking")
+        var selectedThinkingMode = prefs.thinkingMode.takeIf { it in listOf("auto", "always", "off") } ?: "auto"
+        val thinkingModes = listOf(
+            "auto" to "Авто",
+            "always" to "Всегда",
+            "off" to "Выкл"
+        )
+        val thinkRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val thinkingDescTv = TextView(this).apply {
+            textSize = 12f
+            setTextColor(onSurfaceVariant)
+            setPadding(dp(2), dp(8), dp(2), 0)
+        }
+        val thinkingPills = mutableListOf<Pair<String, TextView>>()
+
+        fun refreshThinkingPills() {
+            thinkingPills.forEach { (id, tv) ->
+                val active = id == selectedThinkingMode
+                tv.setTextColor(if (active) onPrimaryColor else onSurface)
+                (tv.background as? GradientDrawable)?.setColor(if (active) primaryColor else surfaceContainerHigh)
+            }
+            thinkingDescTv.text = when (selectedThinkingMode) {
+                "always" -> "Думает на каждом шаге (1024–2048 ток.) — умнее, но ответы немного медленнее."
+                "off" -> "Без размышлений (thinkingBudget = 0) — максимальная скорость отклика."
+                else -> "Авто: думает (1024–2048 ток.) на Vision-экранах, в играх и при промахах; в простых меню — 0."
+            }
+        }
+
+        thinkingModes.forEachIndexed { idx, (modeId, label) ->
+            val pill = TextView(this).apply {
+                text = label
+                textSize = 13.5f
+                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                gravity = Gravity.CENTER
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(18).toFloat()
+                }
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    if (idx < thinkingModes.lastIndex) marginEnd = dp(8)
+                }
+                applySpringTouch(this)
+                setOnClickListener {
+                    selectedThinkingMode = modeId
+                    refreshThinkingPills()
+                }
+            }
+            thinkingPills.add(Pair(modeId, pill))
+            thinkRow.addView(pill)
+        }
+        refreshThinkingPills()
+        thinkSec.addView(thinkRow)
+        thinkSec.addView(thinkingDescTv)
+        content.addView(thinkSec)
+
         // 4. API-ключи
         val keysSec = makeSection(
             "API-ключи Gemini (${prefs.getApiKeysList().size} шт.)",
@@ -443,6 +503,7 @@ class SettingsActivity : AppCompatActivity() {
                     windowModeId = selectedWinMode.id,
                     autoSendMessages = autoSendSwitch.isChecked,
                     hideWaitsInReport = hideWaitsSwitch.isChecked,
+                    thinkingMode = selectedThinkingMode,
                     userMemory = memInput.text.toString(),
                     apiKeysRaw = keysInput.text.toString(),
                     includeApiKeys = includeKeysSwitch.isChecked
@@ -516,6 +577,8 @@ class SettingsActivity : AppCompatActivity() {
             refreshWinPills()
             modelInput.setText(prefs.modelName)
             refreshModelChips(prefs.modelName)
+            selectedThinkingMode = prefs.thinkingMode.takeIf { it in listOf("auto", "always", "off") } ?: "auto"
+            refreshThinkingPills()
             keysInput.setText(prefs.apiKeysRaw)
             (keysSec.getChildAt(0) as? TextView)?.text = "API-ключи Gemini (${prefs.getApiKeysList().size} шт.)"
             memInput.setText(prefs.userMemory)
@@ -524,6 +587,7 @@ class SettingsActivity : AppCompatActivity() {
         val saveAction = {
             val chosenModel = modelInput.text.toString().trim().ifEmpty { "gemini-3.5-flash-lite" }
             prefs.modelName = chosenModel
+            prefs.thinkingMode = selectedThinkingMode
             // ключи управляются через ApiKeysActivity: prefs.apiKeysRaw = keysInput.text.toString()
             prefs.userMemory = memInput.text.toString()
             prefs.autoSendMessages = autoSendSwitch.isChecked

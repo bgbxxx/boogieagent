@@ -20,7 +20,7 @@ class ApiKeyProvisioner(
     private val askAiStep: suspend (String, String?) -> ProvisionAiAction? = { _, _ -> null }
 ) {
     companion object {
-        const val AI_STUDIO_KEY_URL = "[https://aistudio.google.com/apikey](https://aistudio.google.com/apikey)"
+        const val AI_STUDIO_KEY_URL = "https://aistudio.google.com/apikey"
         private const val MAX_DURATION_MS = 180_000L
         private const val CLICK_COOLDOWN_MS = 2200L
         private const val AI_ASSIST_AFTER_MS = 5500L

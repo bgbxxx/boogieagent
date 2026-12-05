@@ -22,7 +22,8 @@ object BackupManager {
         hideWaitsInReport: Boolean,
         userMemory: String,
         apiKeysRaw: String,
-        includeApiKeys: Boolean
+        includeApiKeys: Boolean,
+        thinkingMode: String = "auto"
     ): String {
         val root = JSONObject().apply {
             put("app", "Niobi")
@@ -34,6 +35,7 @@ object BackupManager {
                 put("windowModeId", windowModeId)
                 put("autoSendMessages", autoSendMessages)
                 put("hideWaitsInReport", hideWaitsInReport)
+                put("thinkingMode", thinkingMode)
             })
             put("userMemory", userMemory)
             if (includeApiKeys) {
@@ -83,6 +85,8 @@ object BackupManager {
                 if (s.has("hideWaitsInReport")) {
                     prefs.hideWaitsInReport = s.optBoolean("hideWaitsInReport", prefs.hideWaitsInReport)
                 }
+                val tm = s.optString("thinkingMode", "").trim()
+                if (tm in listOf("auto", "always", "off")) prefs.thinkingMode = tm
                 parts.add("настройки")
             }
 

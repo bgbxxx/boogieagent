@@ -57,6 +57,15 @@ class AgentAccessibilityService : AccessibilityService() {
     @Volatile private var goalEditedWhilePaused: Boolean = false
     @Volatile private var forceNextVision: Boolean = false
     @Volatile private var prevStepUiJson: String = ""
+    private var prevVisualSamples: IntArray? = null
+    private var lastCapturedVisualSamples: IntArray? = null
+    private var consecutiveNoEffectSteps: Int = 0
+    private var consecutiveGameWaits: Int = 0
+    private var lastBatchSig: String = ""
+    private var batchRepeatCount: Int = 0
+    private var lastExecutedSummary: String = ""
+    private var lastStepFeedback: String = ""
+    private var lastStepWasPassiveWait: Boolean = false
     @Volatile private var modeChangedAtMs: Long = 0L
     @Volatile private var userMiniWindowPauseUntilMs: Long = 0L
     @Volatile private var isAgentPerformingAction: Boolean = false
@@ -590,7 +599,7 @@ class AgentAccessibilityService : AccessibilityService() {
             "[SYS] v=$ver | ${Build.MANUFACTURER} ${Build.MODEL} | Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT}) | ${dm.widthPixels}x${dm.heightPixels}@${dm.densityDpi}dpi | ${RomAdapter.current.shortTag}"
         )
         AgentState.addDetailedOnly(
-            "[CFG] windowMode=${AgentState.windowMode.id} | autoSend=${prefs.autoSendMessages} | model=${prefs.modelName} | keys=${prefs.getApiKeysList().size} | memLines=${prefs.userMemory.lines().count { it.isNotBlank() }}"
+            "[CFG] windowMode=${AgentState.windowMode.id} | autoSend=${prefs.autoSendMessages} | model=${prefs.modelName} | think=${prefs.thinkingMode} | keys=${prefs.getApiKeysList().size} | memLines=${prefs.userMemory.lines().count { it.isNotBlank() }}"
         )
     }
 
@@ -1229,7 +1238,6 @@ class AgentAccessibilityService : AccessibilityService() {
 
     override fun onDestroy() {
         stopUiDiffWatch(clearLog = true)
-        forceNextVision = true
         instance = null
         nodeMap.clear()
         keyProvisionScope.cancel()
@@ -1301,6 +1309,15 @@ class AgentAccessibilityService : AccessibilityService() {
             goalEditedWhilePaused = false
             forceNextVision = false
             prevStepUiJson = ""
+            prevVisualSamples = null
+            lastCapturedVisualSamples = null
+            consecutiveNoEffectSteps = 0
+            consecutiveGameWaits = 0
+            lastBatchSig = ""
+            batchRepeatCount = 0
+            lastExecutedSummary = ""
+            lastStepFeedback = ""
+            lastStepWasPassiveWait = false
             pendingMiniWindowApply = false
             lastScreenDumpMs = 0L
             val (cleanGoal, payload) = extractAttachedPayload(goal)
@@ -1404,6 +1421,13 @@ class AgentAccessibilityService : AccessibilityService() {
         goalEditedWhilePaused = true
         lastTypedText = ""
         stopUiDiffWatch(clearLog = true)
+        forceNextVision = true
+        consecutiveNoEffectSteps = 0
+        consecutiveGameWaits = 0
+        lastBatchSig = ""
+        batchRepeatCount = 0
+        lastStepFeedback = ""
+        lastStepWasPassiveWait = false
         incomingMessageSignal?.complete(Unit)
         AgentState.addLog("Условия задачи изменены пользователем: «$cleanGoal». Учти новые условия и продолжай с текущего экрана.")
         if (resumeImmediately) {
@@ -1514,7 +1538,15 @@ class AgentAccessibilityService : AccessibilityService() {
         var replyContext = initialReply
         lastActionSig = ""
         repeatCount = 0
-        val dm = resources.displayMetrics
+        lastBatchSig = ""
+        batchRepeatCount = 0
+        consecutiveNoEffectSteps = 0
+        consecutiveGameWaits = 0
+        lastStepFeedback = ""
+        lastStepWasPassiveWait = false
+        prevVisualSamples = null
+        lastCapturedVisualSamples = null
+        val (realW, realH) = getRealScreenSize()
         while (currentCoroutineContext().isActive && AgentState.stepCount < MAX_STEPS) {
             var wasPaused = false
             while (currentCoroutineContext().isActive && AgentState.status.value == Status.PAUSED) {
@@ -1550,18 +1582,37 @@ class AgentAccessibilityService : AccessibilityService() {
             prevStepUiJson = uiJson
             val needVision = forceNextVision || uiUnchanged || nodeCount < 2 || hasBlindListRows || (isBrowser && informativeTextCount < 4)
             forceNextVision = false
+            lastCapturedVisualSamples = null
             if (needVision && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 AgentState.setStatus(Status.RUNNING, "Шаг ${AgentState.stepCount}: Vision-анализ...")
                 val t0 = System.currentTimeMillis()
                 screenshotB64 = captureScreenshotBase64()
                 shotMs = System.currentTimeMillis() - t0
             }
+            val diffPts = if (screenshotB64 != null) countVisualDiffPoints(prevVisualSamples, lastCapturedVisualSamples) else -1
+            val visualChanged = diffPts < 0 || diffPts >= 3
+            if (lastCapturedVisualSamples != null) {
+                prevVisualSamples = lastCapturedVisualSamples
+            }
+            if (AgentState.stepCount > 1 && !lastStepWasPassiveWait) {
+                val screenChanged = !uiUnchanged || (screenshotB64 != null && visualChanged)
+                if (!screenChanged) {
+                    consecutiveNoEffectSteps++
+                    lastStepFeedback = "Прошлый шаг [$lastExecutedSummary] НЕ изменил экран (uiUnchanged=true, visDiff=$diffPts)."
+                } else {
+                    consecutiveNoEffectSteps = 0
+                    lastStepFeedback = ""
+                }
+            } else if (!uiUnchanged || (screenshotB64 != null && visualChanged)) {
+                consecutiveGameWaits = 0
+            }
+            lastStepWasPassiveWait = false
 
             val historyText = AgentState.getActionLogSnapshot().takeLast(12).joinToString("\n")
             AgentState.setStatus(Status.RUNNING, "Шаг ${AgentState.stepCount}: думаю...")
 
             AgentState.addDetailedOnly(
-                "[STEP #${AgentState.stepCount}] pkg=$activePkg | rect=${activeRect.left},${activeRect.top}-${activeRect.right},${activeRect.bottom} | nodes=$nodeCount | blind=$hasBlindListRows | json=${uiJson.length}ch | vision=${screenshotB64 != null}(${screenshotB64?.length ?: 0}ch, ${shotMs}ms)"
+                "[STEP #${AgentState.stepCount}] pkg=$activePkg | rect=${activeRect.left},${activeRect.top}-${activeRect.right},${activeRect.bottom} | nodes=$nodeCount | blind=$hasBlindListRows | json=${uiJson.length}ch | vision=${screenshotB64 != null}(${screenshotB64?.length ?: 0}ch, ${shotMs}ms) | visDiff=$diffPts | noEff=$consecutiveNoEffectSteps"
             )
             if (nodeCount == 0) {
                 AgentState.addDetailedOnly("[WINS] ${describeOpenWindows()}")
@@ -1572,11 +1623,14 @@ class AgentAccessibilityService : AccessibilityService() {
                 historySummary = historyText,
                 incomingReply = replyContext,
                 screenshotBase64 = screenshotB64,
-                screenWidth = dm.widthPixels,
-                screenHeight = dm.heightPixels,
+                screenWidth = realW,
+                screenHeight = realH,
                 uiDiffTimeline = formatUiDiffTimeline(),
                 isMessenger = isCurrentWindowMessenger(),
-                isGroupChat = isCurrentChatGroup(activeRoot)
+                isGroupChat = isCurrentChatGroup(activeRoot),
+                hasBlindListRows = hasBlindListRows,
+                noEffectCount = consecutiveNoEffectSteps,
+                lastStepFeedback = lastStepFeedback
             )
             replyContext = null
 
@@ -1585,6 +1639,48 @@ class AgentAccessibilityService : AccessibilityService() {
                 return
             }
 
+            val isSingleWait = actionsBatch.size == 1 && actionsBatch[0].action == "wait"
+            if (isSingleWait && !isCurrentWindowMessenger()) {
+                consecutiveGameWaits++
+                if (consecutiveGameWaits >= 3) {
+                    forceNextVision = true
+                    consecutiveNoEffectSteps = maxOf(consecutiveNoEffectSteps, 1)
+                    lastStepFeedback = "Ожидание (wait) повторялось подряд, экран не меняется — не жди, сделай ход или действие!"
+                    AgentState.addLog("СИСТЕМА: Экран не меняется — прерываю серию wait, выбери действие.")
+                    consecutiveGameWaits = 0
+                    continue
+                }
+            } else if (!isSingleWait) {
+                consecutiveGameWaits = 0
+            }
+
+            val isPassiveBatch = actionsBatch.all { it.action == "wait" || it.action == "done" || it.action == "wait_reply" }
+            val batchSig = actionsBatch.joinToString("|") { act ->
+                when (act.action) {
+                    "click" -> "click:${act.x / 28}:${act.y / 28}"
+                    "swipe" -> "swipe:${act.x / 28}:${act.y / 28}->${act.x2 / 28}:${act.y2 / 28}"
+                    else -> "${act.action}:${act.nodeId}:${act.text.take(20)}"
+                }
+            }
+            if (!isPassiveBatch) {
+                if (batchSig == lastBatchSig) {
+                    batchRepeatCount++
+                } else {
+                    lastBatchSig = batchSig
+                    batchRepeatCount = 0
+                }
+                if (batchRepeatCount >= 2 || (batchRepeatCount >= 1 && consecutiveNoEffectSteps >= 1)) {
+                    forceNextVision = true
+                    consecutiveNoEffectSteps = maxOf(consecutiveNoEffectSteps, 2)
+                    lastStepFeedback = "Заблокирован повтор пакета [$batchSig] без эффекта. Выбери другой элемент/фигуру или сделай ОДИН клик."
+                    AgentState.addLog("СИСТЕМА: Пакет действий повторялся без эффекта и заблокирован — смени стратегию или сделай один клик.")
+                    lastBatchSig = ""
+                    batchRepeatCount = 0
+                    continue
+                }
+            }
+
+            val executedDescs = mutableListOf<String>()
             for ((idx, action) in actionsBatch.withIndex()) {
                 if (!currentCoroutineContext().isActive) return
 
@@ -1654,6 +1750,15 @@ while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMi
                 AgentState.lastExecutedAction = action
             }
             AgentState.addDetailedOnly("Выполнено: ${action.action} (id=${action.nodeId}, x=${action.x}, y=${action.y}, text=${action.text.take(20)}) за ${actDurMs} мс")
+            executedDescs.add(
+                when (action.action) {
+                    "click" -> "click(${action.x},${action.y})"
+                    "swipe" -> "swipe(${action.x},${action.y}->${action.x2},${action.y2})"
+                    else -> action.action
+                }
+            )
+            lastExecutedSummary = executedDescs.joinToString(" -> ")
+            if (action.action == "wait") lastStepWasPassiveWait = true
                 if (!shouldContinue) return
                 if (action.action == "wait" || action.action == "wait_reply") {
                     AgentState.stepCount = (AgentState.stepCount - 1).coerceAtLeast(0)
@@ -2016,6 +2121,7 @@ while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMi
                                     val rawScaled = Bitmap.createScaledBitmap(softBmp, targetW, targetH, true)
                                     softBmp.recycle()
                                     val scaled = if (rawScaled.isMutable) rawScaled else rawScaled.copy(Bitmap.Config.ARGB_8888, true).also { rawScaled.recycle() }
+                                    lastCapturedVisualSamples = sampleVisualGrid(scaled)
 
                                     val canvas = android.graphics.Canvas(scaled)
                                     val linePaint = android.graphics.Paint().apply {
@@ -2092,6 +2198,40 @@ while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMi
                 }
             }
         }
+    }
+
+    private fun sampleVisualGrid(bmp: Bitmap): IntArray {
+        val cols = 24
+        val rows = 36
+        val out = IntArray(cols * rows)
+        val w = bmp.width.coerceAtLeast(1)
+        val h = bmp.height.coerceAtLeast(1)
+        val yStart = (h * 0.06f).toInt()
+        val yEnd = (h * 0.96f).toInt().coerceAtLeast(yStart + 1)
+        val spanY = (yEnd - yStart).coerceAtLeast(1)
+        var idx = 0
+        for (r in 0 until rows) {
+            val py = (yStart + ((r + 0.5f) * spanY / rows).toInt()).coerceIn(0, h - 1)
+            for (c in 0 until cols) {
+                val px = (((c + 0.5f) * w) / cols).toInt().coerceIn(0, w - 1)
+                out[idx++] = bmp.getPixel(px, py)
+            }
+        }
+        return out
+    }
+
+    private fun countVisualDiffPoints(a: IntArray?, b: IntArray?): Int {
+        if (a == null || b == null || a.size != b.size) return -1
+        var changed = 0
+        for (i in a.indices) {
+            val c1 = a[i]
+            val c2 = b[i]
+            val dr = kotlin.math.abs(((c1 shr 16) and 0xFF) - ((c2 shr 16) and 0xFF))
+            val dg = kotlin.math.abs(((c1 shr 8) and 0xFF) - ((c2 shr 8) and 0xFF))
+            val db = kotlin.math.abs((c1 and 0xFF) - (c2 and 0xFF))
+            if (dr + dg + db > 36) changed++
+        }
+        return changed
     }
 
     private fun launchAppSmart(query: String): Boolean {

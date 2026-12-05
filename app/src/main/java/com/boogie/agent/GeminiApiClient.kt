@@ -15,13 +15,17 @@ class GeminiApiClient(private val prefs: PrefsManager) {
 
     companion object {
         private val overloadedUntilMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
-        private const val OVERLOAD_COOLDOWN_MS = 180_000L
+        private const val OVERLOAD_COOLDOWN_MS = 35_000L
     }
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(14, TimeUnit.SECONDS)
         .writeTimeout(10, TimeUnit.SECONDS)
+        .build()
+
+    private val thinkingClient = client.newBuilder()
+        .readTimeout(26, TimeUnit.SECONDS)
         .build()
 
     suspend fun decideNextStep(
@@ -34,7 +38,10 @@ class GeminiApiClient(private val prefs: PrefsManager) {
         screenHeight: Int = 2400,
         uiDiffTimeline: String = "",
         isMessenger: Boolean = false,
-        isGroupChat: Boolean = false
+        isGroupChat: Boolean = false,
+        hasBlindListRows: Boolean = false,
+        noEffectCount: Int = 0,
+        lastStepFeedback: String = ""
     ): Result<List<AgentAction>> = withContext(Dispatchers.IO) {
         val keys = prefs.getApiKeysList()
         if (keys.isEmpty()) {
@@ -74,7 +81,7 @@ ${prefs.systemProfileSummary}
 
 ПРАВИЛА РАБОТЫ:
 1. Элементы экрана передаются в сжатом JSON: "i"=nodeId ("n1","n2"...), "t"=текст, "d"=описание, "c":1=кликабельно, "e":1=поле ввода, "k"=статус переключателя, "x","y"=центр. Для "click" и "type" ВСЕГДА указывай "nodeId" из поля "i" (например "n12") И координаты "x", "y"!
-2. Если приложен скриншот экрана (Vision-режим), на него нанесена координатная сетка с РЕАЛЬНЫМИ пикселями экрана (подписи x200..x${screenWidth} сверху/снизу и y200..y${screenHeight} слева/справа с шагом 200 px). ВСЕГДА бери "x" и "y" строго по этим жёлтым меткам (КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНО отдавать нормализованные числа 0..1000!). Для клика по объекту на скриншоте без узла в JSON оставляй "nodeId": "". В играх (шахматы и т.п.): ходи кликами (фигура -> целевая клетка), НЕ нажимай нижнюю панель истории ходов, стрелки прокрутки ходов, кнопки «Отменить» и «Сдаться». В "scratchpad" записывай ТОЛЬКО реально произошедшие и видимые на текущем скриншоте факты, а не запланированный ход. КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНО вызывать "done", пока экран явно не покажет завершение/победу/мат. Если ждёшь ход бота в игре — ставь wait не больше 3 секунд, а если на скриншоте уже виден ответ соперника — сразу ходи сам.
+2. Если приложен скриншот экрана (Vision-режим), на него нанесена координатная сетка с РЕАЛЬНЫМИ пикселями экрана (жёлтые подписи x200..x${screenWidth} сверху/снизу с тонкими линиями каждые 100 px и y100..y${screenHeight} слева/справа с шагом 100 px). ВСЕГДА считывай "x" и "y" строго по этой сетке (КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНО отдавать нормализованные числа 0..1000!). Для клика по объекту на скриншоте без узла в JSON оставляй "nodeId": "". В играх (шахматы и т.п.): ходи кликами (фигура -> целевая клетка), НЕ нажимай нижнюю панель истории ходов, стрелки прокрутки, «Отменить» и «Сдаться». Если ход из 2 кликов не сработал или на экране есть подсветка допустимых ходов (например, серые точки в шахматах) — сделай ОДИН click по выбранной фигуре, чтобы на следующем скриншоте увидеть доступные поля и не гадать вслепую! В "scratchpad" записывай ТОЛЬКО реально видимые на текущем скриншоте факты, а не задуманный ход. КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНО вызывать "done", пока экран явно не покажет завершение/победу/мат. Если ждёшь ход бота — ставь wait не больше 3 секунд, а если ответ соперника уже виден — сразу ходи сам.
 3. ПРОВЕРКА ЧАТА И ДИПЛИНКОВ: Если известен @username — открывай его напрямую через web_search с "text": "tg://resolve?domain=username" (без символа @). КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНО выдумывать или угадывать @username — используй диплинк ТОЛЬКО если точный @username явно есть в задаче или в памяти, иначе открывай ExteraGram через open_app и ищи по имени. АБСОЛЮТНЫЙ ЗАПРЕТ: если в истории уже есть "Открыл диалог по ссылке: tg://resolve?domain=...", ты УЖЕ внутри нужного чата (даже если в шапке написано совсем другое имя/никнейм, например "лён броуу")! КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНО нажимать "back" или выходить в поиск — сразу вводи сообщение через "type"! Если же ты открыл мессенджер без диплинка и в шапке открыт чужой чат или "Избранное", сначала нажми "back". После ввода имени в поиск кликай по строке найденного чата ниже в списке (без "e": 1).
 $chatStyleRule
 
@@ -142,8 +149,18 @@ $chatStyleRule
             if (uiDiffTimeline.isNotBlank()) {
                 appendLine("ХРОНОЛОГИЯ ИЗМЕНЕНИЙ ТЕКСТА НА ЭКРАНЕ (UI-DIFF В РЕАЛЬНОМ ВРЕМЕНИ):\n$uiDiffTimeline")
             }
+            if (lastStepFeedback.isNotBlank()) {
+                appendLine("ОБРАТНАЯ СВЯЗЬ ПО ПРОШЛОМУ ШАГУ: $lastStepFeedback")
+            }
+            if (noEffectCount >= 1) {
+                appendLine("ВНИМАНИЕ: Экран НЕ изменился уже $noEffectCount шаг(а/ов) подряд! Прошлое действие не дало эффекта (промах, нелегальный ход/связка/шах или неактивный элемент). КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНО повторять те же координаты! Проанализируй причину на скриншоте и смени подход (в играх сделай ОДИН клик по фигуре, чтобы увидеть доступные ходы).")
+            }
             if (screenshotBase64 != null) {
-                appendLine("ГИБРИДНЫЙ РЕЖИМ VISION + UI: На экране есть кастомные Canvas-строки без текста (помечены 'list_row'). Посмотри на прикреплённый скриншот (${screenWidth}x${screenHeight}), найди нужный чат/кнопку визуально и нажми по соответствующему 'list_row' (nodeId + точные x, y)!")
+                if (hasBlindListRows) {
+                    appendLine("ГИБРИДНЫЙ РЕЖИМ VISION + UI: На экране есть кастомные Canvas-строки без текста (помечены 'list_row'). Посмотри на прикреплённый скриншот (${screenWidth}x${screenHeight}), найди нужную строку визуально и нажми по соответствующему 'list_row' (nodeId + точные x, y)!")
+                } else {
+                    appendLine("VISION-РЕЖИМ: Прикреплён актуальный скриншот экрана (${screenWidth}x${screenHeight}) с сеткой реальных пикселей (шаг 100 px по Y, 200 px по X). Сверь текущую позицию на картинке и бери координаты строго по жёлтым меткам сетки.")
+                }
             }
             appendLine("ТЕКУЩИЕ ЭЛЕМЕНТЫ НА ЭКРАНЕ:\n$uiDumpJson")
         }
@@ -151,7 +168,7 @@ $chatStyleRule
         var lastError: Exception = Exception("Неизвестная ошибка API")
         val nowMs = System.currentTimeMillis()
         val hasVertexKeys = keys.any { GeminiKeyValidator.isVertexOnlyKey(it) }
-        val baseModels = mutableListOf(prefs.modelName, "gemini-3.5-flash-lite", "gemini-3.8-flash")
+        val baseModels = mutableListOf(prefs.modelName, "gemini-flash-latest", "gemini-3.8-flash", "gemini-3.5-flash-lite")
         if (hasVertexKeys) {
             baseModels.add("gemini-2.5-flash-lite")
             baseModels.add("gemini-2.5-flash")
@@ -193,6 +210,20 @@ $chatStyleRule
                     }
                 }
 
+                val supportsThinking = !effectiveModel.contains("lite") && !effectiveModel.contains("2.0")
+                val thinkingBudget = if (!supportsThinking) {
+                    0
+                } else {
+                    when (prefs.thinkingMode) {
+                        "off" -> 0
+                        "always" -> if (noEffectCount >= 2) 2048 else 1024
+                        else -> when {
+                            noEffectCount >= 2 -> 2048
+                            screenshotBase64 != null || noEffectCount >= 1 -> 1024
+                            else -> 0
+                        }
+                    }
+                }
                 val requestJson = JSONObject().apply {
                     put("systemInstruction", JSONObject().apply {
                         put("parts", JSONArray().put(JSONObject().put("text", systemPrompt)))
@@ -216,9 +247,9 @@ $chatStyleRule
                     })
                     put("generationConfig", JSONObject().apply {
                         put("temperature", 0.1)
-                        put("maxOutputTokens", 1024)
-                        if (!effectiveModel.contains("lite") && !effectiveModel.contains("2.0")) {
-                            put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
+                        put("maxOutputTokens", if (thinkingBudget > 0) 3072 else 1024)
+                        if (supportsThinking) {
+                            put("thinkingConfig", JSONObject().put("thinkingBudget", thinkingBudget))
                         }
                         put("responseMimeType", "application/json")
                     })
@@ -228,7 +259,7 @@ $chatStyleRule
                 val reqStartMs = System.currentTimeMillis()
                 val imgLen = screenshotBase64?.length ?: 0
                 AgentState.addDetailedOnly(
-                    "[API] -> $effectiveModel$providerTag ; key=${attempt + 1}/${keys.size} ; prompt=${userMessage.length}ch ; img=${imgLen}ch"
+                    "[API] -> $effectiveModel$providerTag ; key=${attempt + 1}/${keys.size} ; think=$thinkingBudget ; prompt=${userMessage.length}ch ; img=${imgLen}ch"
                 )
                 try {
                     val request = Request.Builder()
@@ -236,7 +267,8 @@ $chatStyleRule
                         .post(requestJson.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
                         .build()
 
-                    client.newCall(request).execute().use { response ->
+                    val activeClient = if (thinkingBudget > 0) thinkingClient else client
+                    activeClient.newCall(request).execute().use { response ->
                         val durMs = System.currentTimeMillis() - reqStartMs
                         val bodyStr = response.body?.string() ?: ""
                         if (response.code == 429) {
@@ -276,13 +308,21 @@ $chatStyleRule
                         val inTok = usage?.optInt("promptTokenCount", -1) ?: -1
                         val outTok = usage?.optInt("candidatesTokenCount", -1) ?: -1
                         val totTok = usage?.optInt("totalTokenCount", -1) ?: -1
+                        val thTok = usage?.optInt("thoughtsTokenCount", 0) ?: 0
                         val cand0 = root.getJSONArray("candidates").getJSONObject(0)
                         val finishReason = cand0.optString("finishReason", "?")
-                        val textResponse = cand0
-                            .getJSONObject("content")
-                            .getJSONArray("parts")
-                            .getJSONObject(0)
-                            .getString("text")
+                        val respParts = cand0.getJSONObject("content").getJSONArray("parts")
+                        val answerBuf = StringBuilder()
+                        var fallbackPartText = ""
+                        for (pi in 0 until respParts.length()) {
+                            val pObj = respParts.optJSONObject(pi) ?: continue
+                            val pTxt = pObj.optString("text", "")
+                            if (pTxt.isNotEmpty()) fallbackPartText = pTxt
+                            if (!pObj.optBoolean("thought", false) && pTxt.isNotEmpty()) {
+                                answerBuf.append(pTxt)
+                            }
+                        }
+                        val textResponse = (if (answerBuf.isNotEmpty()) answerBuf.toString() else fallbackPartText)
                             .trim()
                             .removePrefix("```json")
                             .removePrefix("```")
@@ -290,7 +330,7 @@ $chatStyleRule
                             .trim()
 
                         AgentState.addDetailedOnly(
-                            "[API] <- HTTP 200 (${durMs}ms) ; $model ; tok=$inTok/$outTok/$totTok ; finish=$finishReason ; raw=${textResponse.take(260).replace("\n", " ")}"
+                            "[API] <- HTTP 200 (${durMs}ms) ; $model ; tok=$inTok/$outTok/$totTok(th=$thTok) ; finish=$finishReason ; raw=${textResponse.take(260).replace("\n", " ")}"
                         )
 
                         val parsed = parseJsonSafely(textResponse)
@@ -361,6 +401,10 @@ $chatStyleRule
                     lastError = e
                     overloadErrors++
                     AgentState.addDetailedOnly("[API] EXC (${durMs}ms) ; $model ; ${e.javaClass.simpleName}: ${e.message}")
+                    if (e is java.net.SocketTimeoutException) {
+                        overloadedUntilMs[model] = System.currentTimeMillis() + OVERLOAD_COOLDOWN_MS
+                        break
+                    }
                 }
                 val overloadLimit = minOf(2, keys.size)
                 if (overloadErrors >= overloadLimit) overloadedUntilMs[model] = System.currentTimeMillis() + OVERLOAD_COOLDOWN_MS

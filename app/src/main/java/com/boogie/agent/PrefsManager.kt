@@ -52,6 +52,10 @@ class PrefsManager(context: Context) {
         get() = prefs.getString("model_name", "gemini-3.8-flash") ?: "gemini-3.8-flash"
         set(value) = prefs.edit().putString("model_name", value).apply()
 
+    var thinkingMode: String
+        get() = prefs.getString("thinking_mode", "auto") ?: "auto"
+        set(value) = prefs.edit().putString("thinking_mode", value).apply()
+
     var backupIncludeApiKeys: Boolean
         get() = prefs.getBoolean("backup_include_api_keys", false)
         set(value) = prefs.edit().putBoolean("backup_include_api_keys", value).apply()
