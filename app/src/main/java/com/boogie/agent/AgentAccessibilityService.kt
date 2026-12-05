@@ -29,7 +29,7 @@ class AgentAccessibilityService : AccessibilityService() {
 
     companion object {
         var instance: AgentAccessibilityService? = null
-        private const val MAX_STEPS = 60
+        private const val MAX_STEPS = 500
     }
 
     private val agentExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
@@ -1580,6 +1580,14 @@ class AgentAccessibilityService : AccessibilityService() {
             // Подключаем Vision, если дерево UI пустое, есть слепые строки списка или браузер не отдал текст страницы
             val uiUnchanged = uiJson.isNotEmpty() && uiJson == prevStepUiJson
             prevStepUiJson = uiJson
+            if (activePkg.contains("chess") && !uiUnchanged && !lastStepWasPassiveWait && lastExecutedSummary.startsWith("click")) {
+                delay(3000L)
+                val redumpChess = dumpScreenUi()
+                uiJson = redumpChess.first
+                nodeCount = redumpChess.second
+                lastScreenDumpMs = System.currentTimeMillis()
+                prevStepUiJson = uiJson
+            }
             val needVision = forceNextVision || uiUnchanged || nodeCount < 2 || hasBlindListRows || (isBrowser && informativeTextCount < 4)
             forceNextVision = false
             lastCapturedVisualSamples = null

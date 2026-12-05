@@ -181,13 +181,14 @@ object AgentState {
     }
 
     fun appendScratchpad(note: String) {
-        val clean = note.trim()
+        val clean = note.replace("\n", " ").replace(Regex("\\s+"), " ").trim().take(360)
         if (clean.isEmpty()) return
         synchronized(logLock) {
             val lines = taskScratchpad.lines().map { it.trim() }.filter { it.isNotEmpty() }.toMutableList()
             if (lines.none { it.equals(clean, ignoreCase = true) }) {
                 lines.add(clean)
-                if (lines.size > 12) lines.removeAt(0)
+                while (lines.size > 5) lines.removeAt(0)
+                while (lines.size > 1 && lines.sumOf { it.length + 1 } > 1400) lines.removeAt(0)
                 taskScratchpad = lines.joinToString("\n")
             }
         }
