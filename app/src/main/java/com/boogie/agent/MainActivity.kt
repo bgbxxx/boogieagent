@@ -601,7 +601,8 @@ class MainActivity : AppCompatActivity() {
                     val inChips = ::chipsScrollRef.isInitialized && chipsScrollRef.visibility == View.VISIBLE &&
                         isPointInsideView(chipsScrollRef, ev.rawX, ev.rawY)
                     val inDock = ::inputDockRef.isInitialized && isPointInsideView(inputDockRef, ev.rawX, ev.rawY)
-                    swipeTracking = !inChips && !inDock
+                    val hasSelection = (currentFocus as? TextView)?.hasSelection() == true
+                    swipeTracking = !inChips && !inDock && !hasSelection
                     swipeStartX = ev.rawX
                     swipeStartY = ev.rawY
                 }
@@ -610,7 +611,9 @@ class MainActivity : AppCompatActivity() {
                     if (swipeTracking) {
                         val dx = ev.rawX - swipeStartX
                         val dy = ev.rawY - swipeStartY
-                        if (kotlin.math.abs(dy) > dp(24) || dx < -dp(20)) {
+                        val hasSelection = (currentFocus as? TextView)?.hasSelection() == true
+                        val isLongHold = (ev.eventTime - ev.downTime) > 300L
+                        if (hasSelection || isLongHold || kotlin.math.abs(dy) > dp(24) || dx < -dp(20)) {
                             swipeTracking = false
                         } else if (dx > dp(44) && dx > kotlin.math.abs(dy) * 1.5f) {
                             swipeTracking = false
@@ -712,7 +715,8 @@ class MainActivity : AppCompatActivity() {
                     msg.header.ifBlank { "Отчёт о выполнении" },
                     msg.body,
                     showCopyLogs = msg.detailedLogs.isNotBlank(),
-                    frozenLogs = msg.detailedLogs
+                    frozenLogs = msg.detailedLogs,
+                    showCopyText = true
                 )
             }
         }
@@ -805,6 +809,8 @@ class MainActivity : AppCompatActivity() {
             this.text = promptText
             textSize = 15f
             setTextColor(pal.onPrimary)
+            setTextIsSelectable(true)
+            highlightColor = Color.argb(95, Color.red(pal.onPrimary), Color.green(pal.onPrimary), Color.blue(pal.onPrimary))
             setPadding(dp(18), dp(13), dp(18), dp(13))
             background = GradientDrawable().apply {
                 setColor(pal.primary)
@@ -829,15 +835,22 @@ class MainActivity : AppCompatActivity() {
         activeLiveFreezeLogs = freezeFn
     }
 
-    private fun appendAgentCard(header: String, body: String, showCopyLogs: Boolean = false, frozenLogs: String? = null) {
-        createAgentCardViews(header, body, showCopyLogs, frozenLogs)
+    private fun appendAgentCard(
+        header: String,
+        body: String,
+        showCopyLogs: Boolean = false,
+        frozenLogs: String? = null,
+        showCopyText: Boolean = showCopyLogs
+    ) {
+        createAgentCardViews(header, body, showCopyLogs, frozenLogs, showCopyText)
     }
 
     private fun createAgentCardViews(
         header: String,
         body: String,
         showCopyLogs: Boolean,
-        initialFrozenLogs: String? = null
+        initialFrozenLogs: String? = null,
+        showCopyText: Boolean = showCopyLogs
     ): Triple<TextView, TextView, (String) -> Unit> {
         var frozenLogsSnapshot: String? = initialFrozenLogs
         val card = LinearLayout(this).apply {
@@ -872,33 +885,81 @@ class MainActivity : AppCompatActivity() {
             textSize = 14.5f
             setLineSpacing(dp(2).toFloat(), 1.05f)
             setTextColor(pal.onSurface)
+            setTextIsSelectable(true)
+            highlightColor = Color.argb(110, Color.red(pal.primary), Color.green(pal.primary), Color.blue(pal.primary))
         }
         card.addView(headerTv)
         card.addView(bodyTv)
 
-        if (showCopyLogs) {
-            val copyBtn = TextView(this).apply {
-                text = "Скопировать логи"
-                textSize = 12f
-                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-                setTextColor(pal.onSecondaryContainer)
-                setPadding(dp(14), dp(7), dp(14), dp(7))
-                background = GradientDrawable().apply {
-                    setColor(pal.secondaryContainer)
-                    cornerRadius = dp(16).toFloat()
-                }
+        if (showCopyText || showCopyLogs) {
+            val actionsScroll = HorizontalScrollView(this).apply {
+                isHorizontalScrollBarEnabled = false
                 layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
                 ).apply { topMargin = dp(10) }
-                setOnClickListener {
-                    val raw = frozenLogsSnapshot?.takeIf { it.isNotBlank() }
-                        ?: AgentState.getDetailedLogSnapshot().ifBlank { bodyTv.text.toString() }
-                    copyOrExportLogs(raw)
-                }
             }
-            applySpringTouch(copyBtn)
-            card.addView(copyBtn)
+            val actionsRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            if (showCopyText) {
+                val copyTextBtn = TextView(this).apply {
+                    text = "Скопировать ответ"
+                    textSize = 12f
+                    typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                    setTextColor(pal.onSurface)
+                    setPadding(dp(14), dp(7), dp(14), dp(7))
+                    background = GradientDrawable().apply {
+                        setColor(pal.surfaceContainerHigh)
+                        cornerRadius = dp(16).toFloat()
+                    }
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply {
+                        if (showCopyLogs) marginEnd = dp(8)
+                    }
+                    setOnClickListener {
+                        val txt = bodyTv.text?.toString()?.trim().orEmpty()
+                        if (txt.isEmpty() || txt == "•••") {
+                            Toast.makeText(this@MainActivity, "Ответ ещё не готов", Toast.LENGTH_SHORT).show()
+                        } else {
+                            val cm = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                            cm.setPrimaryClip(android.content.ClipData.newPlainText("Niobi Reply", txt))
+                            Toast.makeText(this@MainActivity, "Ответ скопирован", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+                applySpringTouch(copyTextBtn)
+                actionsRow.addView(copyTextBtn)
+            }
+            if (showCopyLogs) {
+                val copyBtn = TextView(this).apply {
+                    text = "Скопировать логи"
+                    textSize = 12f
+                    typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                    setTextColor(pal.onSecondaryContainer)
+                    setPadding(dp(14), dp(7), dp(14), dp(7))
+                    background = GradientDrawable().apply {
+                        setColor(pal.secondaryContainer)
+                        cornerRadius = dp(16).toFloat()
+                    }
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    )
+                    setOnClickListener {
+                        val raw = frozenLogsSnapshot?.takeIf { it.isNotBlank() }
+                            ?: AgentState.getDetailedLogSnapshot().ifBlank { bodyTv.text.toString() }
+                        copyOrExportLogs(raw)
+                    }
+                }
+                applySpringTouch(copyBtn)
+                actionsRow.addView(copyBtn)
+            }
+            actionsScroll.addView(actionsRow)
+            card.addView(actionsScroll)
         }
 
         chatContainer.addView(card)
