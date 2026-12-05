@@ -1319,15 +1319,6 @@ class AgentAccessibilityService : AccessibilityService() {
             batchRepeatCount = 0
             lastExecutedSummary = ""
             lastStepFeedback = ""
-            if (isCanvasGame && uiUnchanged && !lastStepWasPassiveWait) {
-                sameUiStreak++
-                if (sameUiStreak >= 4 && consecutiveNoEffectSteps == 0) {
-                    consecutiveNoEffectSteps = 2
-                    lastStepFeedback = "Уже $sameUiStreak шагов подряд в игре не зафиксирован ни один ход (только выделение или сброс фигуры). Не кликай по чужим/заблокированным фигурам — выбери другую свою фигуру ОДНИМ кликом и посмотри серые круги."
-                }
-            } else if (!uiUnchanged) {
-                sameUiStreak = 0
-            }
             lastStepWasPassiveWait = false
         lastStepWasBlocked = false
         sameUiStreak = 0
@@ -1622,7 +1613,6 @@ class AgentAccessibilityService : AccessibilityService() {
             }
             if (lastStepWasBlocked) {
                 lastStepWasBlocked = false
-        sameUiStreak = 0
             } else if (AgentState.stepCount > 1 && !lastStepWasPassiveWait) {
                 val screenChanged = !uiUnchanged || (screenshotB64 != null && visualChanged)
                 if (!screenChanged) {
@@ -1634,6 +1624,15 @@ class AgentAccessibilityService : AccessibilityService() {
                 }
             } else if (!uiUnchanged || (screenshotB64 != null && visualChanged)) {
                 consecutiveGameWaits = 0
+            }
+            if (isCanvasGame && uiUnchanged && !lastStepWasPassiveWait) {
+                sameUiStreak++
+                if (sameUiStreak >= 4 && consecutiveNoEffectSteps == 0) {
+                    consecutiveNoEffectSteps = 2
+                    lastStepFeedback = "Уже $sameUiStreak шагов подряд в игре не зафиксирован ни один ход (только выделение или сброс фигуры). Не кликай по чужим/заблокированным фигурам — выбери другую свою фигуру ОДНИМ кликом и посмотри серые круги."
+                }
+            } else if (!uiUnchanged) {
+                sameUiStreak = 0
             }
             lastStepWasPassiveWait = false
         lastStepWasBlocked = false
