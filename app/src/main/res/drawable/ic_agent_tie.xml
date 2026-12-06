@@ -1,0 +1,26 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Голова -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M12,2.4a3.8,3.8 0,1 0,0 7.6a3.8,3.8 0,1 0,0 -7.6z"/>
+    <!-- Левое плечо / лацкан -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M8.2,11.6C5.2,12.2 3.5,14.5 3.5,17.8L3.5,20.5L10.0,20.5L8.2,11.6z"/>
+    <!-- Правое плечо / лацкан -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M15.8,11.6C18.8,12.2 20.5,14.5 20.5,17.8L20.5,20.5L14.0,20.5L15.8,11.6z"/>
+    <!-- Узел галстука -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M10.7,11.8L13.3,11.8L12.7,13.6L11.3,13.6z"/>
+    <!-- Галстук -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M11.3,14.0L12.7,14.0L13.4,18.8L12.0,20.7L10.6,18.8z"/>
+</vector>

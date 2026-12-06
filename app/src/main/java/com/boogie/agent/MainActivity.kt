@@ -1,19 +1,37 @@
 package com.boogie.agent
 
+import android.annotation.SuppressLint
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
+import android.graphics.RenderEffect
+import android.graphics.RenderNode
+import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.speech.RecognizerIntent
+import android.text.Editable
 import android.text.TextUtils
+import android.text.TextWatcher
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
 import android.view.animation.OvershootInterpolator
+import android.view.inputmethod.InputMethodManager
 import android.widget.*
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
@@ -22,9 +40,6 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.GravityCompat
 import androidx.drawerlayout.widget.DrawerLayout
 import androidx.lifecycle.lifecycleScope
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 class MainActivity : AppCompatActivity() {
@@ -33,22 +48,252 @@ class MainActivity : AppCompatActivity() {
         const val EXTRA_LAUNCH_VOICE = "launch_voice"
     }
 
+    private enum class BlurEdge { TOP, BOTTOM }
+
+    private data class MessageItemRef(
+        val id: Int,
+        val isUser: Boolean,
+        val rowView: LinearLayout,
+        val bubbleView: View,
+        val checkBoxView: ImageView,
+        val getHeader: () -> String,
+        val getBody: () -> String,
+        val hasLogs: Boolean,
+        val getLogs: () -> String
+    )
+
+    private class MaxWidthLinearLayout(ctx: Context, private val maxW: Int) : LinearLayout(ctx) {
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val mode = MeasureSpec.getMode(widthMeasureSpec)
+            val size = MeasureSpec.getSize(widthMeasureSpec)
+            val capped = if (mode == MeasureSpec.UNSPECIFIED) {
+                MeasureSpec.makeMeasureSpec(maxW, MeasureSpec.AT_MOST)
+            } else {
+                MeasureSpec.makeMeasureSpec(minOf(size, maxW), mode)
+            }
+            super.onMeasure(capped, heightMeasureSpec)
+        }
+    }
+
+    private inner class ObservableChatContainer(ctx: Context) : LinearLayout(ctx) {
+        var onFrameDrawn: (() -> Unit)? = null
+        override fun dispatchDraw(canvas: Canvas) {
+            super.dispatchDraw(canvas)
+            if (!isCapturingBlurSource) {
+                onFrameDrawn?.invoke()
+            }
+        }
+    }
+
+    private inner class ProgressiveBlurView(
+        ctx: Context,
+        private val edge: BlurEdge,
+        private val sourceView: View,
+        private val tintColor: Int
+    ) : View(ctx) {
+        private var lastW = 0
+        private var lastH = 0
+        private val myLoc = IntArray(2)
+        private val srcLoc = IntArray(2)
+
+        private var sourceNodeObj: Any? = null
+        private var softNodeObj: Any? = null
+        private var midNodeObj: Any? = null
+        private var strongNodeObj: Any? = null
+
+        private var softMaskPaint: Paint? = null
+        private var midMaskPaint: Paint? = null
+        private var strongMaskPaint: Paint? = null
+        private var tintPaint: Paint? = null
+        private var fallbackPaint: Paint? = null
+
+        private fun withAlpha(color: Int, a: Float): Int {
+            val alphaInt = (a * 255f).toInt().coerceIn(0, 255)
+            return Color.argb(alphaInt, Color.red(color), Color.green(color), Color.blue(color))
+        }
+
+        private fun makeMaskPaint(h: Float, stops: FloatArray, alphas: FloatArray): Paint {
+            val colors = IntArray(alphas.size) { idx ->
+                Color.argb((alphas[idx] * 255f).toInt().coerceIn(0, 255), 0, 0, 0)
+            }
+            return Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
+                shader = LinearGradient(0f, 0f, 0f, h, colors, stops, Shader.TileMode.CLAMP)
+            }
+        }
+
+        @SuppressLint("NewApi")
+        private fun ensureResources(w: Int, h: Int) {
+            if (w == lastW && h == lastH && tintPaint != null) return
+            lastW = w
+            lastH = h
+            val hf = h.toFloat().coerceAtLeast(1f)
+            val d = resources.displayMetrics.density
+
+            if (edge == BlurEdge.TOP) {
+                softMaskPaint = makeMaskPaint(hf, floatArrayOf(0f, 0.72f, 1f), floatArrayOf(1f, 1f, 0f))
+                midMaskPaint = makeMaskPaint(hf, floatArrayOf(0f, 0.46f, 0.86f, 1f), floatArrayOf(1f, 1f, 0f, 0f))
+                strongMaskPaint = makeMaskPaint(hf, floatArrayOf(0f, 0.24f, 0.62f, 1f), floatArrayOf(1f, 1f, 0f, 0f))
+                tintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    shader = LinearGradient(
+                        0f, 0f, 0f, hf,
+                        intArrayOf(
+                            withAlpha(tintColor, 0.84f),
+                            withAlpha(tintColor, 0.56f),
+                            withAlpha(tintColor, 0.20f),
+                            withAlpha(tintColor, 0f)
+                        ),
+                        floatArrayOf(0f, 0.46f, 0.78f, 1f),
+                        Shader.TileMode.CLAMP
+                    )
+                }
+                fallbackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    shader = LinearGradient(
+                        0f, 0f, 0f, hf,
+                        intArrayOf(withAlpha(tintColor, 0.96f), withAlpha(tintColor, 0.78f), withAlpha(tintColor, 0f)),
+                        floatArrayOf(0f, 0.68f, 1f),
+                        Shader.TileMode.CLAMP
+                    )
+                }
+            } else {
+                softMaskPaint = makeMaskPaint(hf, floatArrayOf(0f, 0.28f, 1f), floatArrayOf(0f, 1f, 1f))
+                midMaskPaint = makeMaskPaint(hf, floatArrayOf(0f, 0.14f, 0.54f, 1f), floatArrayOf(0f, 0f, 1f, 1f))
+                strongMaskPaint = makeMaskPaint(hf, floatArrayOf(0f, 0.38f, 0.76f, 1f), floatArrayOf(0f, 0f, 1f, 1f))
+                tintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    shader = LinearGradient(
+                        0f, 0f, 0f, hf,
+                        intArrayOf(
+                            withAlpha(tintColor, 0f),
+                            withAlpha(tintColor, 0.22f),
+                            withAlpha(tintColor, 0.58f),
+                            withAlpha(tintColor, 0.88f)
+                        ),
+                        floatArrayOf(0f, 0.22f, 0.54f, 1f),
+                        Shader.TileMode.CLAMP
+                    )
+                }
+                fallbackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    shader = LinearGradient(
+                        0f, 0f, 0f, hf,
+                        intArrayOf(withAlpha(tintColor, 0f), withAlpha(tintColor, 0.80f), withAlpha(tintColor, 0.97f)),
+                        floatArrayOf(0f, 0.32f, 1f),
+                        Shader.TileMode.CLAMP
+                    )
+                }
+            }
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val src = (sourceNodeObj as? RenderNode) ?: RenderNode("blurSrc").also { sourceNodeObj = it }
+                val soft = (softNodeObj as? RenderNode) ?: RenderNode("blurSoft").also { softNodeObj = it }
+                val mid = (midNodeObj as? RenderNode) ?: RenderNode("blurMid").also { midNodeObj = it }
+                val strong = (strongNodeObj as? RenderNode) ?: RenderNode("blurStrong").also { strongNodeObj = it }
+
+                src.setPosition(0, 0, w, h)
+                soft.setPosition(0, 0, w, h)
+                mid.setPosition(0, 0, w, h)
+                strong.setPosition(0, 0, w, h)
+
+                soft.setRenderEffect(RenderEffect.createBlurEffect(7f * d, 7f * d, Shader.TileMode.CLAMP))
+                mid.setRenderEffect(RenderEffect.createBlurEffect(16f * d, 16f * d, Shader.TileMode.CLAMP))
+                strong.setRenderEffect(RenderEffect.createBlurEffect(28f * d, 28f * d, Shader.TileMode.CLAMP))
+            }
+        }
+
+        @SuppressLint("NewApi")
+        override fun onDraw(canvas: Canvas) {
+            val w = width
+            val h = height
+            if (w <= 0 || h <= 0) return
+            ensureResources(w, h)
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                canvas.isHardwareAccelerated &&
+                sourceView.width > 0 &&
+                sourceView.height > 0
+            ) {
+                val src = sourceNodeObj as? RenderNode
+                val soft = softNodeObj as? RenderNode
+                val mid = midNodeObj as? RenderNode
+                val strong = strongNodeObj as? RenderNode
+                if (src != null && soft != null && mid != null && strong != null) {
+                    try {
+                        getLocationInWindow(myLoc)
+                        sourceView.getLocationInWindow(srcLoc)
+                        val dx = (srcLoc[0] - myLoc[0]).toFloat()
+                        val dy = (srcLoc[1] - myLoc[1]).toFloat()
+
+                        val rec = src.beginRecording(w, h)
+                        rec.drawColor(tintColor)
+                        rec.translate(dx, dy)
+                        isCapturingBlurSource = true
+                        try {
+                            sourceView.draw(rec)
+                        } finally {
+                            isCapturingBlurSource = false
+                        }
+                        src.endRecording()
+
+                        fun drawBlurBand(node: RenderNode, maskPaint: Paint) {
+                            val bRec = node.beginRecording(w, h)
+                            bRec.drawRenderNode(src)
+                            node.endRecording()
+                            val save = canvas.saveLayer(0f, 0f, w.toFloat(), h.toFloat(), null)
+                            canvas.drawRenderNode(node)
+                            canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), maskPaint)
+                            canvas.restoreToCount(save)
+                        }
+
+                        drawBlurBand(soft, softMaskPaint!!)
+                        drawBlurBand(mid, midMaskPaint!!)
+                        drawBlurBand(strong, strongMaskPaint!!)
+                        canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), tintPaint!!)
+                        return
+                    } catch (_: Throwable) {
+                        isCapturingBlurSource = false
+                    }
+                }
+            }
+            fallbackPaint?.let { canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), it) }
+        }
+    }
+
     private lateinit var prefs: PrefsManager
     private lateinit var pal: ExpressivePalette
     private lateinit var drawerLayout: DrawerLayout
     private lateinit var drawerController: DrawerController
-    private lateinit var chatContainer: LinearLayout
+    private lateinit var contentRoot: FrameLayout
+    private lateinit var mainLayer: FrameLayout
+    private lateinit var focusOverlay: FrameLayout
+    private lateinit var chatContainer: ObservableChatContainer
     private lateinit var scrollView: ScrollView
+    private lateinit var topOverlay: FrameLayout
+    private lateinit var bottomOverlay: FrameLayout
+    private lateinit var topBlurView: ProgressiveBlurView
+    private lateinit var bottomBlurView: ProgressiveBlurView
+    private lateinit var normalTopBar: LinearLayout
+    private lateinit var selectionTopBar: LinearLayout
+    private lateinit var selectionCountTv: TextView
     private lateinit var goalInput: EditText
     private lateinit var subtitleTv: TextView
-    private lateinit var modeToggleBtn: TextView
-    private lateinit var runBtn: TextView
+    private lateinit var modeToggleBtn: LinearLayout
+    private lateinit var modeToggleIcon: ImageView
+    private lateinit var runBtn: LinearLayout
     private lateinit var chipsScrollRef: View
     private lateinit var controlBarRef: View
     private lateinit var inputDockRef: View
 
     private var isChatMode: Boolean = false
     private var isChatStreaming: Boolean = false
+    private var isAgentActive: Boolean = false
+    private var isCapturingBlurSource: Boolean = false
+    private var isFocusMenuOpen: Boolean = false
+    private var focusHiddenBubble: View? = null
+
+    private var isSelectionMode: Boolean = false
+    private val selectedMessageIds = linkedSetOf<Int>()
+    private val messageItems = mutableListOf<MessageItemRef>()
+    private var nextMessageItemId = 1
+
     private var activeSessionId: String = ""
     private var activeTaskSessionId: String? = null
     private var hasPlaceholderCard: Boolean = false
@@ -89,22 +334,70 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
-        val mainContent = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
+        contentRoot = FrameLayout(this).apply {
             setBackgroundColor(pal.bgSurface)
             fitsSystemWindows = true
-            setPadding(dp(16), dp(14), dp(16), dp(14))
             layoutParams = DrawerLayout.LayoutParams(
                 DrawerLayout.LayoutParams.MATCH_PARENT,
                 DrawerLayout.LayoutParams.MATCH_PARENT
             )
         }
 
-        // Top App Bar
-        val topBar = LinearLayout(this).apply {
+        mainLayer = FrameLayout(this).apply {
+            setBackgroundColor(pal.bgSurface)
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        }
+
+        // Chat Feed на всю высоту (уходит под шапку и под нижнюю панель)
+        scrollView = ScrollView(this).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+            isVerticalScrollBarEnabled = false
+            clipToPadding = false
+            overScrollMode = View.OVER_SCROLL_ALWAYS
+        }
+        chatContainer = ObservableChatContainer(this).apply {
+            orientation = LinearLayout.VERTICAL
+            clipToPadding = false
+            setPadding(0, dp(88), 0, dp(116))
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+        scrollView.addView(chatContainer)
+
+        // =====================================================================
+        // TOP OVERLAY (Прогрессивный блюр + обычная шапка / панель мультивыбора)
+        // =====================================================================
+        topOverlay = FrameLayout(this).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP
+            )
+        }
+        topBlurView = ProgressiveBlurView(this, BlurEdge.TOP, chatContainer, pal.bgSurface).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        }
+        topOverlay.addView(topBlurView)
+
+        normalTopBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(2), 0, dp(12))
+            setPadding(dp(16), dp(14), dp(16), dp(24))
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT
+            )
         }
 
         val menuBtn = createIconCircleButton(R.drawable.ic_menu, pal.surfaceContainerHigh, pal.onSurface, 40, 20).apply {
@@ -154,150 +447,107 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener { startNewSession() }
         }
 
-        topBar.addView(menuBtn)
-        topBar.addView(brandIcon)
-        topBar.addView(titleCol)
-        topBar.addView(permsBtn)
-        topBar.addView(newChatQuickBtn)
+        normalTopBar.addView(menuBtn)
+        normalTopBar.addView(brandIcon)
+        normalTopBar.addView(titleCol)
+        normalTopBar.addView(permsBtn)
+        normalTopBar.addView(newChatQuickBtn)
 
-        // Chat Feed
-        scrollView = ScrollView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
-            isVerticalScrollBarEnabled = false
+        // Панель мультивыбора (как в exteraGram: [X] выбрано N ... [Копировать] [Логи])
+        selectionTopBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(14), dp(16), dp(24))
+            visibility = View.GONE
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT
+            )
         }
-        chatContainer = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(0, dp(4), 0, dp(12))
-        }
-        scrollView.addView(chatContainer)
 
-        // Quick Chips
-        val chipsScroll = HorizontalScrollView(this).apply {
-            isHorizontalScrollBarEnabled = false
-            setPadding(0, dp(6), 0, dp(10))
+        val closeSelBtn = createIconCircleButton(R.drawable.ic_close, pal.surfaceContainerHigh, pal.onSurface, 40, 20).apply {
+            (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(12)
+            setOnClickListener { exitSelectionMode() }
         }
-        val chipsRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val presets = listOf(
-            "Погода в ExteraGram" to "Зайди в Chrome, найди погоду на завтра, потом открой ExteraGram и напиши ",
-            "Написать в ВК" to "Открой ВКонтакте, найди диалог с  и напиши ",
-            "Написать в Telegram" to "Открой Telegram, найди чат  и отправь ",
-            "Поставить будильник" to "Поставь будильник на 07:30"
-        )
 
-        goalInput = EditText(this).apply {
-            hint = "Опиши задачу для смартфона..."
-            setHintTextColor(pal.onSurfaceVariant)
+        selectionCountTv = TextView(this).apply {
+            text = "выбрано 0"
+            textSize = 18f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             setTextColor(pal.onSurface)
-            textSize = 15f
-            background = null
-            maxLines = 4
-            setPadding(dp(12), dp(11), dp(6), dp(11))
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
 
-        presets.forEach { (label, template) ->
-            val chip = TextView(this).apply {
-                text = label
-                textSize = 12.5f
-                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                setTextColor(pal.onSecondaryContainer)
-                setPadding(dp(14), dp(8), dp(14), dp(8))
-                background = GradientDrawable().apply {
-                    setColor(pal.surfaceContainerHigh)
-                    cornerRadius = dp(20).toFloat()
-                    setStroke(dp(1), pal.outlineVariant)
-                }
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { marginEnd = dp(8) }
-                setOnClickListener {
-                    goalInput.setText(template)
-                    goalInput.setSelection(template.length)
-                    goalInput.requestFocus()
-                }
-            }
-            applySpringTouch(chip)
-            chipsRow.addView(chip)
+        val copySelectedTextsBtn = createIconCircleButton(R.drawable.ic_copy, pal.surfaceContainerHigh, pal.onSurface, 40, 19).apply {
+            (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(8)
+            contentDescription = "Скопировать текст выбранных"
+            setOnClickListener { copySelectedMessagesText() }
         }
-        chipsScroll.addView(chipsRow)
-        chipsScrollRef = chipsScroll
 
-        // Bottom Input Dock: [EditText] [Пилюля Агент/Чат] [Микрофон] [Пуск/Отпр.]
-        val inputDock = LinearLayout(this).apply {
+        val exportSelectedLogsBtn = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(6), dp(6), dp(8), dp(6))
-            background = GradientDrawable().apply {
-                setColor(pal.surfaceContainer)
-                cornerRadius = dp(28).toFloat()
-                setStroke(dp(1), pal.outlineVariant)
-            }
-        }
-
-        modeToggleBtn = TextView(this).apply {
-            text = "Агент"
-            textSize = 12.5f
-            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            setTextColor(pal.onSecondaryContainer)
-            gravity = Gravity.CENTER
-            setPadding(dp(12), dp(9), dp(12), dp(9))
-            background = GradientDrawable().apply {
-                setColor(pal.secondaryContainer)
-                cornerRadius = dp(18).toFloat()
-            }
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { marginEnd = dp(6) }
-            applySpringTouch(this)
-            setOnClickListener {
-                isChatMode = !isChatMode
-                updateModeUi()
-            }
-        }
-
-        val micBtn = createIconCircleButton(R.drawable.ic_mic, pal.surfaceContainerHigh, pal.onSurfaceVariant, 40, 19).apply {
-            (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(6)
-            contentDescription = "Голосовой ввод"
-            setOnClickListener { launchVoiceDictation() }
-        }
-
-        runBtn = TextView(this).apply {
-            text = "Пуск"
-            textSize = 14f
-            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            setTextColor(pal.onPrimary)
-            gravity = Gravity.CENTER
-            setPadding(dp(18), dp(11), dp(18), dp(11))
+            setPadding(dp(14), dp(9), dp(16), dp(9))
             background = GradientDrawable().apply {
                 setColor(pal.primary)
-                cornerRadius = dp(22).toFloat()
+                cornerRadius = dp(20).toFloat()
             }
-            setOnClickListener {
-                val prompt = goalInput.text.toString().trim()
-                if (prompt.isEmpty()) return@setOnClickListener
-                if (isChatMode) {
-                    sendDirectChatMessage(prompt)
-                } else {
-                    launchAgentGoal(prompt)
-                }
-            }
+            applySpringTouch(this)
+            addView(ImageView(this@MainActivity).apply {
+                setImageResource(R.drawable.ic_logs)
+                setColorFilter(pal.onPrimary)
+                layoutParams = LinearLayout.LayoutParams(dp(18), dp(18)).apply { marginEnd = dp(6) }
+            })
+            addView(TextView(this@MainActivity).apply {
+                text = "Логи"
+                textSize = 13.5f
+                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                setTextColor(pal.onPrimary)
+            })
+            setOnClickListener { exportSelectedMessagesLogs() }
         }
-        applySpringTouch(runBtn)
 
-        inputDock.addView(goalInput)
-        inputDock.addView(modeToggleBtn)
-        inputDock.addView(micBtn)
-        inputDock.addView(runBtn)
-        inputDockRef = inputDock
+        selectionTopBar.addView(closeSelBtn)
+        selectionTopBar.addView(selectionCountTv)
+        selectionTopBar.addView(copySelectedTextsBtn)
+        selectionTopBar.addView(exportSelectedLogsBtn)
 
-        // Control Bar (для режима Агента)
+        topOverlay.addView(normalTopBar)
+        topOverlay.addView(selectionTopBar)
+
+        // =====================================================================
+        // BOTTOM OVERLAY (Прогрессивный блюр + безрамочное поле ввода, Вариант 2)
+        // =====================================================================
+        bottomOverlay = FrameLayout(this).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM
+            )
+        }
+        bottomBlurView = ProgressiveBlurView(this, BlurEdge.BOTTOM, chatContainer, pal.bgSurface).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        }
+        bottomOverlay.addView(bottomBlurView)
+
+        val bottomContent = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(26), dp(14), dp(12))
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+
+        // Control Bar (только во время активного выполнения задачи агентом)
         val controlBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
-            setPadding(0, dp(4), 0, dp(4))
-            alpha = 0.45f
+            setPadding(0, 0, 0, dp(8))
+            visibility = View.GONE
         }
         controlBarRef = controlBar
 
@@ -339,11 +589,175 @@ class MainActivity : AppCompatActivity() {
         controlBar.addView(ctrlBackBtn)
         controlBar.addView(ctrlNextBtn)
 
-        mainContent.addView(topBar)
-        mainContent.addView(scrollView)
-        mainContent.addView(controlBar)
-        mainContent.addView(chipsScroll)
-        mainContent.addView(inputDock)
+        // Quick Chips (в режиме Агента)
+        val chipsScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            setPadding(0, 0, 0, dp(8))
+        }
+        val chipsRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val presets = listOf(
+            "Погода в ExteraGram" to "Зайди в Chrome, найди погоду на завтра, потом открой ExteraGram и напиши ",
+            "Написать в ВК" to "Открой ВКонтакте, найди диалог с  и напиши ",
+            "Написать в Telegram" to "Открой Telegram, найди чат  и отправь ",
+            "Поставить будильник" to "Поставь будильник на 07:30"
+        )
+
+        goalInput = EditText(this).apply {
+            hint = "Опиши задачу для смартфона..."
+            setHintTextColor(Color.argb(175, Color.red(pal.onSurfaceVariant), Color.green(pal.onSurfaceVariant), Color.blue(pal.onSurfaceVariant)))
+            setTextColor(pal.onSurface)
+            textSize = 15.5f
+            background = null
+            maxLines = 4
+            setPadding(dp(10), dp(10), dp(8), dp(10))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+
+        presets.forEach { (label, template) ->
+            val chip = TextView(this).apply {
+                text = label
+                textSize = 12.5f
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                setTextColor(pal.onSecondaryContainer)
+                setPadding(dp(14), dp(8), dp(14), dp(8))
+                background = GradientDrawable().apply {
+                    setColor(Color.argb(215, Color.red(pal.surfaceContainerHigh), Color.green(pal.surfaceContainerHigh), Color.blue(pal.surfaceContainerHigh)))
+                    cornerRadius = dp(20).toFloat()
+                    setStroke(dp(1), pal.outlineVariant)
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { marginEnd = dp(8) }
+                setOnClickListener {
+                    goalInput.setText(template)
+                    goalInput.setSelection(template.length)
+                    goalInput.requestFocus()
+                }
+            }
+            applySpringTouch(chip)
+            chipsRow.addView(chip)
+        }
+        chipsScroll.addView(chipsRow)
+        chipsScrollRef = chipsScroll
+
+        // Безрамочная нижняя строка: [Иконка Агент/Чат] [Прозрачный EditText] [Микрофон] [Стрелка ↑]
+        val inputDock = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(2), dp(2), dp(2), dp(2))
+            background = null
+        }
+
+        modeToggleIcon = ImageView(this).apply {
+            setImageResource(R.drawable.ic_agent_tie)
+            setColorFilter(pal.onSecondaryContainer)
+            layoutParams = LinearLayout.LayoutParams(dp(21), dp(21))
+        }
+        modeToggleBtn = LinearLayout(this).apply {
+            gravity = Gravity.CENTER
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(pal.secondaryContainer)
+            }
+            layoutParams = LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginEnd = dp(4) }
+            contentDescription = "Режим Агент / Чат"
+            applySpringTouch(this)
+            addView(modeToggleIcon)
+            setOnClickListener {
+                isChatMode = !isChatMode
+                animateModeToggle()
+                updateModeUi()
+            }
+        }
+
+        val micBtn = LinearLayout(this).apply {
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
+            contentDescription = "Голосовой ввод"
+            applySpringTouch(this)
+            addView(ImageView(this@MainActivity).apply {
+                setImageResource(R.drawable.ic_mic)
+                setColorFilter(pal.onSurfaceVariant)
+                layoutParams = LinearLayout.LayoutParams(dp(22), dp(22))
+            })
+            setOnClickListener { launchVoiceDictation() }
+        }
+
+        runBtn = createIconCircleButton(R.drawable.ic_arrow_up, pal.primary, pal.onPrimary, 40, 21).apply {
+            (layoutParams as LinearLayout.LayoutParams).marginStart = dp(4)
+            contentDescription = "Отправить"
+            visibility = View.GONE
+            scaleX = 0.5f
+            scaleY = 0.5f
+            alpha = 0f
+            setOnClickListener {
+                val prompt = goalInput.text.toString().trim()
+                if (prompt.isEmpty()) return@setOnClickListener
+                if (isChatMode) {
+                    sendDirectChatMessage(prompt)
+                } else {
+                    launchAgentGoal(prompt)
+                }
+            }
+        }
+
+        goalInput.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                updateSendButtonVisibility(!s.isNullOrBlank())
+            }
+            override fun afterTextChanged(s: Editable?) {}
+        })
+
+        inputDock.addView(modeToggleBtn)
+        inputDock.addView(goalInput)
+        inputDock.addView(micBtn)
+        inputDock.addView(runBtn)
+        inputDockRef = inputDock
+
+        bottomContent.addView(controlBar)
+        bottomContent.addView(chipsScroll)
+        bottomContent.addView(inputDock)
+        bottomOverlay.addView(bottomContent)
+
+        // Собираем слои: лента снизу, сверху прогрессивные блюр-бары
+        mainLayer.addView(scrollView)
+        mainLayer.addView(topOverlay)
+        mainLayer.addView(bottomOverlay)
+
+        // Оверлей фокуса при коротком тапе на сообщение
+        focusOverlay = FrameLayout(this).apply {
+            visibility = View.GONE
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        }
+
+        contentRoot.addView(mainLayer)
+        contentRoot.addView(focusOverlay)
+
+        // Синхронизация прогрессивного блюра со скроллом и анимациями ленты
+        chatContainer.onFrameDrawn = {
+            topBlurView.invalidate()
+            bottomBlurView.invalidate()
+        }
+        scrollView.setOnScrollChangeListener { _, _, _, _, _ ->
+            topBlurView.invalidate()
+            bottomBlurView.invalidate()
+        }
+        val syncFeedPadding = {
+            val topH = (topOverlay.height - dp(14)).coerceAtLeast(dp(64))
+            val botH = (bottomOverlay.height - dp(12)).coerceAtLeast(dp(64))
+            if (chatContainer.paddingTop != topH || chatContainer.paddingBottom != botH) {
+                chatContainer.setPadding(0, topH, 0, botH)
+            }
+            topBlurView.invalidate()
+            bottomBlurView.invalidate()
+        }
+        topOverlay.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> syncFeedPadding() }
+        bottomOverlay.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> syncFeedPadding() }
 
         drawerController = DrawerController(
             activity = this,
@@ -355,17 +769,20 @@ class MainActivity : AppCompatActivity() {
             onOpenSettings = { startActivity(Intent(this, SettingsActivity::class.java)) }
         )
 
-        drawerLayout.addView(mainContent)
+        drawerLayout.addView(contentRoot)
         drawerLayout.addView(drawerController.buildDrawerView(prefs.modelName))
         setContentView(drawerLayout)
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (drawerLayout.isDrawerOpen(GravityCompat.START)) {
-                    drawerLayout.closeDrawer(GravityCompat.START)
-                } else {
-                    isEnabled = false
-                    onBackPressedDispatcher.onBackPressed()
+                when {
+                    isFocusMenuOpen -> dismissFocusOverlay()
+                    isSelectionMode -> exitSelectionMode()
+                    drawerLayout.isDrawerOpen(GravityCompat.START) -> drawerLayout.closeDrawer(GravityCompat.START)
+                    else -> {
+                        isEnabled = false
+                        onBackPressedDispatcher.onBackPressed()
+                    }
                 }
             }
         })
@@ -380,7 +797,8 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             AgentState.status.collect { st ->
                 val active = st == Status.RUNNING || st == Status.PAUSED || st == Status.AWAITING_APPROVAL || st == Status.WAITING_FOR_REPLY
-                controlBar.alpha = if (active) 1f else 0.38f
+                isAgentActive = active
+                controlBar.visibility = if (!isChatMode && active) View.VISIBLE else View.GONE
                 ctrlStopBtn.isEnabled = active
                 ctrlPauseBtn.isEnabled = st == Status.RUNNING
                 ctrlBackBtn.isEnabled = active
@@ -425,7 +843,7 @@ class MainActivity : AppCompatActivity() {
                             tw.streamCompleted = true
                         } else {
                             if (hasPlaceholderCard) {
-                                chatContainer.removeAllViews()
+                                clearChatViews()
                                 hasPlaceholderCard = false
                             }
                             val (_, createdBodyTv, _) = createAgentCardViews(
@@ -470,24 +888,71 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun updateSendButtonVisibility(show: Boolean) {
+        if (show) {
+            if (runBtn.visibility != View.VISIBLE) {
+                runBtn.animate().cancel()
+                runBtn.visibility = View.VISIBLE
+                runBtn.scaleX = 0.55f
+                runBtn.scaleY = 0.55f
+                runBtn.alpha = 0f
+                runBtn.animate()
+                    .scaleX(1f)
+                    .scaleY(1f)
+                    .alpha(if (isChatStreaming) 0.5f else 1f)
+                    .setDuration(220L)
+                    .setInterpolator(OvershootInterpolator(1.6f))
+                    .start()
+            }
+        } else {
+            if (runBtn.visibility == View.VISIBLE) {
+                runBtn.animate().cancel()
+                runBtn.animate()
+                    .scaleX(0.55f)
+                    .scaleY(0.55f)
+                    .alpha(0f)
+                    .setDuration(140L)
+                    .withEndAction { runBtn.visibility = View.GONE }
+                    .start()
+            }
+        }
+    }
+
+    private fun animateModeToggle() {
+        modeToggleIcon.animate().cancel()
+        modeToggleIcon.scaleX = 0.65f
+        modeToggleIcon.scaleY = 0.65f
+        modeToggleIcon.animate()
+            .scaleX(1f)
+            .scaleY(1f)
+            .setDuration(240L)
+            .setInterpolator(OvershootInterpolator(2.0f))
+            .start()
+    }
+
     private fun updateModeUi() {
         if (isChatMode) {
-            modeToggleBtn.text = "Чат"
-            modeToggleBtn.setTextColor(pal.onPrimary)
+            modeToggleIcon.setImageResource(R.drawable.ic_chat)
+            modeToggleIcon.setColorFilter(pal.onPrimary)
             (modeToggleBtn.background as? GradientDrawable)?.setColor(pal.primary)
             goalInput.hint = "Спроси Gemini о чём угодно..."
-            runBtn.text = "Отпр."
             chipsScrollRef.visibility = View.GONE
             controlBarRef.visibility = View.GONE
         } else {
-            modeToggleBtn.text = "Агент"
-            modeToggleBtn.setTextColor(pal.onSecondaryContainer)
+            modeToggleIcon.setImageResource(R.drawable.ic_agent_tie)
+            modeToggleIcon.setColorFilter(pal.onSecondaryContainer)
             (modeToggleBtn.background as? GradientDrawable)?.setColor(pal.secondaryContainer)
             goalInput.hint = "Опиши задачу для смартфона..."
-            runBtn.text = "Пуск"
             chipsScrollRef.visibility = View.VISIBLE
-            controlBarRef.visibility = View.VISIBLE
+            controlBarRef.visibility = if (isAgentActive) View.VISIBLE else View.GONE
         }
+    }
+
+    private fun clearChatViews() {
+        if (isFocusMenuOpen) dismissFocusOverlay(immediate = true)
+        if (isSelectionMode) exitSelectionMode()
+        chatContainer.removeAllViews()
+        messageItems.clear()
     }
 
     private fun launchAgentGoal(goal: String) {
@@ -499,7 +964,7 @@ class MainActivity : AppCompatActivity() {
         startOverlayIfPermitted()
         goalInput.setText("")
         if (hasPlaceholderCard) {
-            chatContainer.removeAllViews()
+            clearChatViews()
             hasPlaceholderCard = false
         }
         activeTaskSessionId = activeSessionId
@@ -520,7 +985,7 @@ class MainActivity : AppCompatActivity() {
 
         goalInput.setText("")
         if (hasPlaceholderCard) {
-            chatContainer.removeAllViews()
+            clearChatViews()
             hasPlaceholderCard = false
         }
 
@@ -531,7 +996,7 @@ class MainActivity : AppCompatActivity() {
         val (headerTv, bodyTv, freezeLogsFn) = createAgentCardViews("Gemini", "", showCopyLogs = true)
         val tw = startTypewriter(bodyTv, showCursor = true)
         isChatStreaming = true
-        runBtn.alpha = 0.55f
+        if (runBtn.visibility == View.VISIBLE) runBtn.alpha = 0.5f
 
         lifecycleScope.launch {
             try {
@@ -564,7 +1029,7 @@ class MainActivity : AppCompatActivity() {
                 drawerController.refreshSessions(activeSessionId)
             } finally {
                 isChatStreaming = false
-                runBtn.alpha = 1f
+                if (runBtn.visibility == View.VISIBLE) runBtn.alpha = 1f
             }
         }
     }
@@ -578,7 +1043,11 @@ class MainActivity : AppCompatActivity() {
             cloudTintColor = pal.primary,
             density = resources.displayMetrics.density,
             waitingIndicator = showCursor,
-            onContentGrew = { scrollToBottomIfNearEnd() }
+            onContentGrew = {
+                scrollToBottomIfNearEnd()
+                topBlurView.invalidate()
+                bottomBlurView.invalidate()
+            }
         ).start()
         activeTypewriter = controller
         return controller
@@ -593,14 +1062,16 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
-        if (::drawerLayout.isInitialized && !drawerLayout.isDrawerOpen(GravityCompat.START)) {
+        if (::drawerLayout.isInitialized &&
+            !drawerLayout.isDrawerOpen(GravityCompat.START) &&
+            !isFocusMenuOpen &&
+            !isSelectionMode
+        ) {
             when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    val inChips = ::chipsScrollRef.isInitialized && chipsScrollRef.visibility == View.VISIBLE &&
-                        isPointInsideView(chipsScrollRef, ev.rawX, ev.rawY)
-                    val inDock = ::inputDockRef.isInitialized && isPointInsideView(inputDockRef, ev.rawX, ev.rawY)
+                    val inBottom = ::bottomOverlay.isInitialized && isPointInsideView(bottomOverlay, ev.rawX, ev.rawY)
                     val hasSelection = (currentFocus as? TextView)?.hasSelection() == true
-                    swipeTracking = !inChips && !inDock && !hasSelection
+                    swipeTracking = !inBottom && !hasSelection
                     swipeStartX = ev.rawX
                     swipeStartY = ev.rawY
                 }
@@ -690,7 +1161,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun renderSession(session: ChatSession) {
-        chatContainer.removeAllViews()
+        clearChatViews()
         hasPlaceholderCard = false
         if (session.messages.isEmpty()) {
             hasPlaceholderCard = true
@@ -700,7 +1171,7 @@ class MainActivity : AppCompatActivity() {
             } else {
                 appendAgentCard(
                     "Готов к работе",
-                    "Переключай режим пилюлей «Агент / Чат» внизу: в режиме Агента я управляю смартфоном, в режиме Чата — просто общаюсь с тобой."
+                    "Переключай режим иконкой слева внизу: значок с галстуком — Агент (управляет смартфоном), иконка диалога — Чат с Gemini. Нажми на любое сообщение для действий или удерживай для выбора нескольких."
                 )
             }
             return
@@ -714,7 +1185,6 @@ class MainActivity : AppCompatActivity() {
                     msg.body,
                     showCopyLogs = msg.detailedLogs.isNotBlank(),
                     frozenLogs = msg.detailedLogs,
-                    showCopyText = true,
                     animate = false
                 )
             }
@@ -789,27 +1259,458 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun createSelectionCheckbox(): ImageView {
+        return ImageView(this).apply {
+            visibility = if (isSelectionMode) View.VISIBLE else View.GONE
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+            layoutParams = LinearLayout.LayoutParams(dp(24), dp(24)).apply {
+                marginEnd = dp(10)
+            }
+            styleCheckbox(this, selected = false)
+        }
+    }
+
+    private fun styleCheckbox(iv: ImageView, selected: Boolean) {
+        if (selected) {
+            iv.background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(pal.primary)
+            }
+            iv.setImageResource(R.drawable.ic_check)
+            iv.setColorFilter(pal.onPrimary)
+        } else {
+            iv.background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.TRANSPARENT)
+                setStroke(dp(2), Color.argb(145, Color.red(pal.onSurfaceVariant), Color.green(pal.onSurfaceVariant), Color.blue(pal.onSurfaceVariant)))
+            }
+            iv.setImageDrawable(null)
+        }
+    }
+
+    private fun bindMessageInteractions(ref: MessageItemRef) {
+        val handleTap = {
+            if (isSelectionMode) {
+                toggleItemSelection(ref)
+            } else {
+                showFocusMenu(ref)
+            }
+        }
+        val handleLongPress: () -> Boolean = {
+            ref.bubbleView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+            if (!isSelectionMode) {
+                enterSelectionMode(ref)
+            } else {
+                toggleItemSelection(ref)
+            }
+            true
+        }
+        ref.bubbleView.setOnClickListener { handleTap() }
+        ref.bubbleView.setOnLongClickListener { handleLongPress() }
+        ref.checkBoxView.setOnClickListener { if (isSelectionMode) toggleItemSelection(ref) }
+        ref.rowView.setOnClickListener { if (isSelectionMode) toggleItemSelection(ref) }
+        ref.rowView.setOnLongClickListener { handleLongPress() }
+    }
+
+    private fun enterSelectionMode(initialItem: MessageItemRef) {
+        if (isFocusMenuOpen) dismissFocusOverlay(immediate = true)
+        isSelectionMode = true
+        selectedMessageIds.clear()
+        selectedMessageIds.add(initialItem.id)
+
+        normalTopBar.visibility = View.GONE
+        selectionTopBar.visibility = View.VISIBLE
+        selectionTopBar.alpha = 0f
+        selectionTopBar.translationY = -dp(12).toFloat()
+        selectionTopBar.animate().alpha(1f).translationY(0f).setDuration(200L).start()
+
+        messageItems.forEach { item ->
+            val sel = item.id in selectedMessageIds
+            styleCheckbox(item.checkBoxView, sel)
+            item.checkBoxView.visibility = View.VISIBLE
+            item.checkBoxView.scaleX = 0.5f
+            item.checkBoxView.scaleY = 0.5f
+            item.checkBoxView.alpha = 0f
+            item.checkBoxView.animate()
+                .scaleX(1f)
+                .scaleY(1f)
+                .alpha(1f)
+                .setDuration(200L)
+                .setInterpolator(OvershootInterpolator(1.6f))
+                .start()
+            item.rowView.setBackgroundColor(
+                if (sel) Color.argb(38, Color.red(pal.primary), Color.green(pal.primary), Color.blue(pal.primary))
+                else Color.TRANSPARENT
+            )
+        }
+        updateSelectionHeader()
+    }
+
+    private fun toggleItemSelection(item: MessageItemRef) {
+        if (item.id in selectedMessageIds) {
+            selectedMessageIds.remove(item.id)
+        } else {
+            selectedMessageIds.add(item.id)
+        }
+        if (selectedMessageIds.isEmpty()) {
+            exitSelectionMode()
+            return
+        }
+        val sel = item.id in selectedMessageIds
+        styleCheckbox(item.checkBoxView, sel)
+        item.checkBoxView.animate().cancel()
+        item.checkBoxView.scaleX = 0.75f
+        item.checkBoxView.scaleY = 0.75f
+        item.checkBoxView.animate()
+            .scaleX(1f)
+            .scaleY(1f)
+            .setDuration(180L)
+            .setInterpolator(OvershootInterpolator(2.0f))
+            .start()
+        item.rowView.setBackgroundColor(
+            if (sel) Color.argb(38, Color.red(pal.primary), Color.green(pal.primary), Color.blue(pal.primary))
+            else Color.TRANSPARENT
+        )
+        updateSelectionHeader()
+    }
+
+    private fun updateSelectionHeader() {
+        selectionCountTv.text = "выбрано ${selectedMessageIds.size}"
+    }
+
+    private fun exitSelectionMode() {
+        isSelectionMode = false
+        selectedMessageIds.clear()
+        selectionTopBar.visibility = View.GONE
+        normalTopBar.visibility = View.VISIBLE
+        normalTopBar.alpha = 0f
+        normalTopBar.animate().alpha(1f).setDuration(180L).start()
+        messageItems.forEach { item ->
+            item.checkBoxView.visibility = View.GONE
+            item.rowView.setBackgroundColor(Color.TRANSPARENT)
+        }
+    }
+
+    private fun copySelectedMessagesText() {
+        val picked = messageItems.filter { it.id in selectedMessageIds }
+        val combined = picked.mapNotNull { item ->
+            val body = item.getBody().trim()
+            if (body.isEmpty() || body == "•••") null
+            else if (item.isUser) "Вы: $body" else "${item.getHeader()}: $body"
+        }.joinToString("\n\n")
+        if (combined.isBlank()) {
+            Toast.makeText(this, "Нет текста для копирования", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("Niobi Messages", combined))
+        Toast.makeText(this, "Скопировано сообщений: ${picked.size}", Toast.LENGTH_SHORT).show()
+        exitSelectionMode()
+    }
+
+    private fun exportSelectedMessagesLogs() {
+        val picked = messageItems.filter { it.id in selectedMessageIds }
+        val parts = mutableListOf<String>()
+        var runNum = 0
+        for (item in picked) {
+            if (item.hasLogs) {
+                val logs = item.getLogs().trim()
+                if (logs.isNotEmpty()) {
+                    runNum++
+                    parts.add("================ ЗАПУСК #$runNum (${item.getHeader()}) ================\n$logs")
+                }
+            } else if (item.isUser) {
+                val prompt = item.getBody().trim()
+                if (prompt.isNotEmpty()) {
+                    parts.add("--- ЗАПРОС ПОЛЬЗОВАТЕЛЯ ---\n$prompt")
+                }
+            }
+        }
+        if (parts.isEmpty()) {
+            Toast.makeText(this, "У выбранных сообщений нет логов", Toast.LENGTH_SHORT).show()
+            return
+        }
+        copyOrExportLogs(parts.joinToString("\n\n"))
+        exitSelectionMode()
+    }
+
+    private fun hideKeyboard() {
+        val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        currentFocus?.let { imm?.hideSoftInputFromWindow(it.windowToken, 0) }
+    }
+
+    @SuppressLint("NewApi")
+    private fun showFocusMenu(item: MessageItemRef) {
+        if (isFocusMenuOpen) return
+        hideKeyboard()
+        isFocusMenuOpen = true
+
+        // Мягкий блюр всего интерфейса на Android 12+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val r = dp(18).toFloat()
+            mainLayer.setRenderEffect(RenderEffect.createBlurEffect(r, r, Shader.TileMode.CLAMP))
+        }
+
+        val rootLoc = IntArray(2)
+        val bubbleLoc = IntArray(2)
+        contentRoot.getLocationInWindow(rootLoc)
+        item.bubbleView.getLocationInWindow(bubbleLoc)
+        val origX = bubbleLoc[0] - rootLoc[0]
+        val origY = bubbleLoc[1] - rootLoc[1]
+        val origW = item.bubbleView.width.coerceAtLeast(dp(64))
+        val origH = item.bubbleView.height.coerceAtLeast(dp(40))
+
+        focusOverlay.removeAllViews()
+        focusOverlay.visibility = View.VISIBLE
+
+        val scrim = View(this).apply {
+            setBackgroundColor(Color.argb(120, 0, 0, 0))
+            alpha = 0f
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+            setOnClickListener { dismissFocusOverlay() }
+        }
+        focusOverlay.addView(scrim)
+        scrim.animate().alpha(1f).setDuration(200L).start()
+
+        // Чёткая копия сообщения поверх блюра с включённым выделением текста
+        val maxPreviewH = (contentRoot.height * 0.50f).toInt().coerceAtLeast(dp(180))
+        val previewScroll = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
+        }
+
+        val previewBubble: View = if (item.isUser) {
+            TextView(this).apply {
+                text = item.getBody()
+                textSize = 15f
+                setTextColor(pal.onPrimary)
+                setTextIsSelectable(true)
+                highlightColor = Color.argb(95, Color.red(pal.onPrimary), Color.green(pal.onPrimary), Color.blue(pal.onPrimary))
+                setPadding(dp(18), dp(13), dp(18), dp(13))
+                background = GradientDrawable().apply {
+                    setColor(pal.primary)
+                    cornerRadii = floatArrayOf(
+                        dp(24).toFloat(), dp(24).toFloat(), dp(24).toFloat(), dp(24).toFloat(),
+                        dp(6).toFloat(), dp(6).toFloat(), dp(24).toFloat(), dp(24).toFloat()
+                    )
+                }
+                layoutParams = FrameLayout.LayoutParams(origW, FrameLayout.LayoutParams.WRAP_CONTENT)
+            }
+        } else {
+            LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(16), dp(14), dp(16), dp(14))
+                background = GradientDrawable().apply {
+                    setColor(pal.surfaceContainer)
+                    cornerRadii = floatArrayOf(
+                        dp(24).toFloat(), dp(24).toFloat(), dp(24).toFloat(), dp(24).toFloat(),
+                        dp(24).toFloat(), dp(24).toFloat(), dp(6).toFloat(), dp(6).toFloat()
+                    )
+                    setStroke(dp(1), pal.outlineVariant)
+                }
+                layoutParams = FrameLayout.LayoutParams(origW, FrameLayout.LayoutParams.WRAP_CONTENT)
+                addView(TextView(this@MainActivity).apply {
+                    text = item.getHeader()
+                    textSize = 13f
+                    typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                    setTextColor(pal.primary)
+                    setPadding(0, 0, 0, dp(6))
+                })
+                addView(TextView(this@MainActivity).apply {
+                    text = item.getBody()
+                    textSize = 14.5f
+                    setLineSpacing(dp(2).toFloat(), 1.05f)
+                    setTextColor(pal.onSurface)
+                    setTextIsSelectable(true)
+                    highlightColor = Color.argb(110, Color.red(pal.primary), Color.green(pal.primary), Color.blue(pal.primary))
+                })
+            }
+        }
+        previewScroll.addView(previewBubble)
+
+        val previewH = minOf(origH, maxPreviewH)
+        val previewHolder = FrameLayout(this).apply {
+            elevation = dp(10).toFloat()
+            layoutParams = FrameLayout.LayoutParams(origW, previewH)
+            addView(previewScroll, FrameLayout.LayoutParams(origW, FrameLayout.LayoutParams.WRAP_CONTENT))
+        }
+
+        // Компактное меню действий
+        val menuCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            elevation = dp(14).toFloat()
+            setPadding(dp(6), dp(6), dp(6), dp(6))
+            background = GradientDrawable().apply {
+                setColor(pal.surfaceContainerHigh)
+                cornerRadius = dp(20).toFloat()
+                setStroke(dp(1), pal.outlineVariant)
+            }
+        }
+
+        fun addMenuItem(iconRes: Int, label: String, onClick: () -> Unit) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(14), dp(12), dp(18), dp(12))
+                background = GradientDrawable().apply {
+                    setColor(Color.TRANSPARENT)
+                    cornerRadius = dp(14).toFloat()
+                }
+                applySpringTouch(this)
+                addView(ImageView(this@MainActivity).apply {
+                    setImageResource(iconRes)
+                    setColorFilter(pal.onSurface)
+                    layoutParams = LinearLayout.LayoutParams(dp(19), dp(19)).apply { marginEnd = dp(12) }
+                })
+                addView(TextView(this@MainActivity).apply {
+                    text = label
+                    textSize = 14.5f
+                    typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                    setTextColor(pal.onSurface)
+                })
+                setOnClickListener {
+                    onClick()
+                    dismissFocusOverlay()
+                }
+            }
+            menuCard.addView(row)
+        }
+
+        if (item.isUser) {
+            addMenuItem(R.drawable.ic_copy, "Скопировать текст") {
+                val txt = item.getBody().trim()
+                if (txt.isNotEmpty()) {
+                    val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+                    cm.setPrimaryClip(ClipData.newPlainText("Niobi Prompt", txt))
+                    Toast.makeText(this, "Запрос скопирован", Toast.LENGTH_SHORT).show()
+                }
+            }
+        } else {
+            addMenuItem(R.drawable.ic_copy, "Скопировать ответ") {
+                val txt = item.getBody().trim()
+                if (txt.isEmpty() || txt == "•••") {
+                    Toast.makeText(this, "Ответ ещё не готов", Toast.LENGTH_SHORT).show()
+                } else {
+                    val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+                    cm.setPrimaryClip(ClipData.newPlainText("Niobi Reply", txt))
+                    Toast.makeText(this, "Ответ скопирован", Toast.LENGTH_SHORT).show()
+                }
+            }
+            if (item.hasLogs) {
+                addMenuItem(R.drawable.ic_logs, "Скопировать логи") {
+                    copyOrExportLogs(item.getLogs())
+                }
+            }
+        }
+
+        menuCard.measure(
+            View.MeasureSpec.makeMeasureSpec(contentRoot.width - dp(32), View.MeasureSpec.AT_MOST),
+            View.MeasureSpec.makeMeasureSpec(contentRoot.height, View.MeasureSpec.AT_MOST)
+        )
+        val menuW = menuCard.measuredWidth.coerceAtLeast(dp(210))
+        val menuH = menuCard.measuredHeight
+        val gap = dp(10)
+        val safeTop = dp(24)
+        val safeBottom = contentRoot.height - dp(24)
+
+        var targetBubbleY = origY.coerceAtLeast(safeTop)
+        if (targetBubbleY + previewH + gap + menuH > safeBottom) {
+            targetBubbleY = (safeBottom - previewH - gap - menuH).coerceAtLeast(safeTop)
+        }
+        val menuY = (targetBubbleY + previewH + gap).coerceAtMost(safeBottom - menuH)
+        val menuX = if (item.isUser) {
+            (origX + origW - menuW).coerceIn(dp(16), contentRoot.width - menuW - dp(16))
+        } else {
+            origX.coerceIn(dp(16), contentRoot.width - menuW - dp(16))
+        }
+
+        previewHolder.x = origX.toFloat()
+        previewHolder.y = origY.toFloat()
+        menuCard.layoutParams = FrameLayout.LayoutParams(menuW, ViewGroup.LayoutParams.WRAP_CONTENT)
+        menuCard.x = menuX.toFloat()
+        menuCard.y = menuY.toFloat()
+
+        focusHiddenBubble = item.bubbleView
+        item.bubbleView.alpha = 0f
+
+        focusOverlay.addView(previewHolder)
+        focusOverlay.addView(menuCard)
+
+        previewHolder.animate()
+            .y(targetBubbleY.toFloat())
+            .scaleX(1.015f)
+            .scaleY(1.015f)
+            .setDuration(240L)
+            .setInterpolator(OvershootInterpolator(1.2f))
+            .start()
+
+        menuCard.alpha = 0f
+        menuCard.scaleX = 0.88f
+        menuCard.scaleY = 0.88f
+        menuCard.translationY = -dp(10).toFloat()
+        menuCard.pivotX = if (item.isUser) menuW.toFloat() else 0f
+        menuCard.pivotY = 0f
+        menuCard.animate()
+            .alpha(1f)
+            .scaleX(1f)
+            .scaleY(1f)
+            .translationY(0f)
+            .setDuration(250L)
+            .setInterpolator(OvershootInterpolator(1.35f))
+            .start()
+    }
+
+    @SuppressLint("NewApi")
+    private fun dismissFocusOverlay(immediate: Boolean = false) {
+        if (!isFocusMenuOpen) return
+        isFocusMenuOpen = false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            mainLayer.setRenderEffect(null)
+        }
+        val hidden = focusHiddenBubble
+        focusHiddenBubble = null
+        if (immediate) {
+            hidden?.alpha = 1f
+            focusOverlay.removeAllViews()
+            focusOverlay.visibility = View.GONE
+            return
+        }
+        focusOverlay.animate().cancel()
+        focusOverlay.animate()
+            .alpha(0f)
+            .setDuration(150L)
+            .withEndAction {
+                hidden?.alpha = 1f
+                focusOverlay.alpha = 1f
+                focusOverlay.removeAllViews()
+                focusOverlay.visibility = View.GONE
+            }
+            .start()
+    }
+
     private fun appendUserBubble(text: String, animate: Boolean = true) {
         val promptText = text
-        val wrapper = LinearLayout(this).apply {
+        val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.END or Gravity.CENTER_VERTICAL
-            setPadding(dp(20), dp(6), 0, dp(6))
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(5), dp(16), dp(5))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
         }
-        val copyBtn = createIconCircleButton(R.drawable.ic_copy, pal.surfaceContainerHigh, pal.onSurfaceVariant, 34, 16).apply {
-            (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(6)
-            setOnClickListener {
-                val cm = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                cm.setPrimaryClip(android.content.ClipData.newPlainText("Niobi Prompt", promptText))
-                Toast.makeText(this@MainActivity, "Запрос скопирован", Toast.LENGTH_SHORT).show()
-            }
+        val checkBox = createSelectionCheckbox()
+        val slot = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
         val bubble = TextView(this).apply {
             this.text = promptText
             textSize = 15f
             setTextColor(pal.onPrimary)
-            setTextIsSelectable(true)
-            highlightColor = Color.argb(95, Color.red(pal.onPrimary), Color.green(pal.onPrimary), Color.blue(pal.onPrimary))
+            setTextIsSelectable(false)
             setPadding(dp(18), dp(13), dp(18), dp(13))
             background = GradientDrawable().apply {
                 setColor(pal.primary)
@@ -818,29 +1719,54 @@ class MainActivity : AppCompatActivity() {
                     dp(6).toFloat(), dp(6).toFloat(), dp(24).toFloat(), dp(24).toFloat()
                 )
             }
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-            maxWidth = (resources.displayMetrics.widthPixels * 0.72f).toInt()
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.END
+            )
+            maxWidth = (resources.displayMetrics.widthPixels * 0.78f).toInt()
         }
-        wrapper.addView(copyBtn)
-        wrapper.addView(bubble)
+        applySpringTouch(bubble)
+        slot.addView(bubble)
+        row.addView(checkBox)
+        row.addView(slot)
+
+        val ref = MessageItemRef(
+            id = nextMessageItemId++,
+            isUser = true,
+            rowView = row,
+            bubbleView = bubble,
+            checkBoxView = checkBox,
+            getHeader = { "Вы" },
+            getBody = { promptText },
+            hasLogs = false,
+            getLogs = { "" }
+        )
+        messageItems.add(ref)
+        bindMessageInteractions(ref)
+
         if (animate) {
-            wrapper.alpha = 0f
-            wrapper.translationY = dp(34).toFloat()
-            wrapper.scaleX = 0.95f
-            wrapper.scaleY = 0.95f
+            row.alpha = 0f
+            row.translationY = dp(34).toFloat()
+            row.scaleX = 0.95f
+            row.scaleY = 0.95f
         }
-        chatContainer.addView(wrapper)
+        chatContainer.addView(row)
         if (animate) {
-            wrapper.post {
-                wrapper.pivotX = (wrapper.width - dp(18)).toFloat().coerceAtLeast(1f)
-                wrapper.pivotY = wrapper.height.toFloat().coerceAtLeast(1f)
-                wrapper.animate()
+            row.post {
+                row.pivotX = (row.width - dp(18)).toFloat().coerceAtLeast(1f)
+                row.pivotY = row.height.toFloat().coerceAtLeast(1f)
+                row.animate()
                     .alpha(1f)
                     .translationY(0f)
                     .scaleX(1f)
                     .scaleY(1f)
                     .setDuration(350L)
-                    .setInterpolator(android.view.animation.OvershootInterpolator(1.35f))
+                    .setInterpolator(OvershootInterpolator(1.35f))
+                    .setUpdateListener {
+                        topBlurView.invalidate()
+                        bottomBlurView.invalidate()
+                    }
                     .start()
             }
         }
@@ -859,10 +1785,9 @@ class MainActivity : AppCompatActivity() {
         body: String,
         showCopyLogs: Boolean = false,
         frozenLogs: String? = null,
-        showCopyText: Boolean = showCopyLogs,
         animate: Boolean = true
     ) {
-        createAgentCardViews(header, body, showCopyLogs, frozenLogs, showCopyText, animate)
+        createAgentCardViews(header, body, showCopyLogs, frozenLogs, animate)
     }
 
     private fun createAgentCardViews(
@@ -870,13 +1795,27 @@ class MainActivity : AppCompatActivity() {
         body: String,
         showCopyLogs: Boolean,
         initialFrozenLogs: String? = null,
-        showCopyText: Boolean = showCopyLogs,
         animate: Boolean = true
     ): Triple<TextView, TextView, (String) -> Unit> {
         var frozenLogsSnapshot: String? = initialFrozenLogs
-        val card = LinearLayout(this).apply {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(5), dp(16), dp(5))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+        val checkBox = createSelectionCheckbox()
+        val slot = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+
+        val maxCardW = (resources.displayMetrics.widthPixels * 0.84f).toInt()
+        val card = MaxWidthLinearLayout(this, maxCardW).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(14), dp(16), dp(14))
+            setPadding(dp(16), dp(13), dp(16), dp(13))
             background = GradientDrawable().apply {
                 setColor(pal.surfaceContainer)
                 cornerRadii = floatArrayOf(
@@ -885,127 +1824,79 @@ class MainActivity : AppCompatActivity() {
                 )
                 setStroke(dp(1), pal.outlineVariant)
             }
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                topMargin = dp(6)
-                bottomMargin = dp(6)
-                marginEnd = dp(24)
-            }
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.START
+            )
         }
         val headerTv = TextView(this).apply {
             text = header
             textSize = 13f
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             setTextColor(pal.primary)
-            setPadding(0, 0, 0, dp(6))
+            setPadding(0, 0, 0, dp(5))
         }
         val bodyTv = TextView(this).apply {
             text = body
             textSize = 14.5f
             setLineSpacing(dp(2).toFloat(), 1.05f)
             setTextColor(pal.onSurface)
-            setTextIsSelectable(true)
-            highlightColor = Color.argb(110, Color.red(pal.primary), Color.green(pal.primary), Color.blue(pal.primary))
+            setTextIsSelectable(false)
         }
         card.addView(headerTv)
         card.addView(bodyTv)
+        applySpringTouch(card)
 
-        if (showCopyText || showCopyLogs) {
-            val actionsScroll = HorizontalScrollView(this).apply {
-                isHorizontalScrollBarEnabled = false
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { topMargin = dp(10) }
+        slot.addView(card)
+        row.addView(checkBox)
+        row.addView(slot)
+
+        val ref = MessageItemRef(
+            id = nextMessageItemId++,
+            isUser = false,
+            rowView = row,
+            bubbleView = card,
+            checkBoxView = checkBox,
+            getHeader = { headerTv.text?.toString().orEmpty() },
+            getBody = { bodyTv.text?.toString().orEmpty() },
+            hasLogs = showCopyLogs,
+            getLogs = {
+                val curHeader = headerTv.text?.toString().orEmpty()
+                frozenLogsSnapshot?.takeIf { it.isNotBlank() }
+                    ?: if (curHeader == "Gemini" || curHeader == "Ошибка Gemini") {
+                        GeminiChatClient.getLiveLogSnapshot()
+                            .ifBlank { "Логи чата ещё пусты (запрос выполняется)" }
+                    } else {
+                        AgentState.getDetailedLogSnapshot().ifBlank { bodyTv.text.toString() }
+                    }
             }
-            val actionsRow = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-            }
-            if (showCopyText) {
-                val copyTextBtn = TextView(this).apply {
-                    text = "Скопировать ответ"
-                    textSize = 12f
-                    typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-                    setTextColor(pal.onSurface)
-                    setPadding(dp(14), dp(7), dp(14), dp(7))
-                    background = GradientDrawable().apply {
-                        setColor(pal.surfaceContainerHigh)
-                        cornerRadius = dp(16).toFloat()
-                    }
-                    layoutParams = LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.WRAP_CONTENT,
-                        LinearLayout.LayoutParams.WRAP_CONTENT
-                    ).apply {
-                        if (showCopyLogs) marginEnd = dp(8)
-                    }
-                    setOnClickListener {
-                        val txt = bodyTv.text?.toString()?.trim().orEmpty()
-                        if (txt.isEmpty() || txt == "•••") {
-                            Toast.makeText(this@MainActivity, "Ответ ещё не готов", Toast.LENGTH_SHORT).show()
-                        } else {
-                            val cm = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                            cm.setPrimaryClip(android.content.ClipData.newPlainText("Niobi Reply", txt))
-                            Toast.makeText(this@MainActivity, "Ответ скопирован", Toast.LENGTH_SHORT).show()
-                        }
-                    }
-                }
-                applySpringTouch(copyTextBtn)
-                actionsRow.addView(copyTextBtn)
-            }
-            if (showCopyLogs) {
-                val copyBtn = TextView(this).apply {
-                    text = "Скопировать логи"
-                    textSize = 12f
-                    typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-                    setTextColor(pal.onSecondaryContainer)
-                    setPadding(dp(14), dp(7), dp(14), dp(7))
-                    background = GradientDrawable().apply {
-                        setColor(pal.secondaryContainer)
-                        cornerRadius = dp(16).toFloat()
-                    }
-                    layoutParams = LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.WRAP_CONTENT,
-                        LinearLayout.LayoutParams.WRAP_CONTENT
-                    )
-                    setOnClickListener {
-                        val raw = frozenLogsSnapshot?.takeIf { it.isNotBlank() }
-                            ?: if (header == "Gemini" || header == "Ошибка Gemini") {
-                                GeminiChatClient.getLiveLogSnapshot()
-                                    .ifBlank { "Логи чата ещё пусты (запрос выполняется)" }
-                            } else {
-                                AgentState.getDetailedLogSnapshot().ifBlank { bodyTv.text.toString() }
-                            }
-                        copyOrExportLogs(raw)
-                    }
-                }
-                applySpringTouch(copyBtn)
-                actionsRow.addView(copyBtn)
-            }
-            actionsScroll.addView(actionsRow)
-            card.addView(actionsScroll)
-        }
+        )
+        messageItems.add(ref)
+        bindMessageInteractions(ref)
 
         if (animate) {
-            card.alpha = 0f
-            card.translationY = dp(34).toFloat()
-            card.scaleX = 0.95f
-            card.scaleY = 0.95f
+            row.alpha = 0f
+            row.translationY = dp(34).toFloat()
+            row.scaleX = 0.95f
+            row.scaleY = 0.95f
         }
-        chatContainer.addView(card)
+        chatContainer.addView(row)
         if (animate) {
-            card.post {
-                card.pivotX = dp(18).toFloat()
-                card.pivotY = card.height.toFloat().coerceAtLeast(1f)
-                card.animate()
+            row.post {
+                row.pivotX = dp(18).toFloat()
+                row.pivotY = row.height.toFloat().coerceAtLeast(1f)
+                row.animate()
                     .alpha(1f)
                     .translationY(0f)
                     .scaleX(1f)
                     .scaleY(1f)
                     .setDuration(380L)
-                    .setInterpolator(android.view.animation.OvershootInterpolator(1.35f))
+                    .setInterpolator(OvershootInterpolator(1.35f))
+                    .setUpdateListener {
+                        topBlurView.invalidate()
+                        bottomBlurView.invalidate()
+                    }
                     .start()
             }
         }
@@ -1014,12 +1905,16 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun scrollToBottom() {
-        scrollView.post { scrollView.fullScroll(ScrollView.FOCUS_DOWN) }
+        scrollView.post {
+            scrollView.fullScroll(ScrollView.FOCUS_DOWN)
+            topBlurView.invalidate()
+            bottomBlurView.invalidate()
+        }
     }
 
     private fun scrollToBottomIfNearEnd() {
         val child = scrollView.getChildAt(0)
-        if (child == null || (child.bottom - (scrollView.height + scrollView.scrollY)) <= dp(110)) {
+        if (child == null || (child.bottom - (scrollView.height + scrollView.scrollY)) <= dp(140)) {
             scrollToBottom()
         }
     }
@@ -1027,7 +1922,7 @@ class MainActivity : AppCompatActivity() {
     private fun applySpringTouch(view: View) {
         view.setOnTouchListener { v, event ->
             when (event.action) {
-                MotionEvent.ACTION_DOWN -> v.animate().scaleX(0.94f).scaleY(0.94f).setDuration(90).start()
+                MotionEvent.ACTION_DOWN -> v.animate().scaleX(0.95f).scaleY(0.95f).setDuration(90).start()
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> v.animate().scaleX(1f).scaleY(1f)
                     .setInterpolator(OvershootInterpolator(2.2f))
                     .setDuration(220).start()
@@ -1155,20 +2050,20 @@ class MainActivity : AppCompatActivity() {
     private fun copyOrExportLogs(rawLogs: String) {
         val text = rawLogs.trim()
         if (text.isEmpty()) {
-            android.widget.Toast.makeText(this, "Логи пустые", android.widget.Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Логи пустые", Toast.LENGTH_SHORT).show()
             return
         }
         val threshold = 4000
         if (text.length <= threshold) {
-            val cm = getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-            cm.setPrimaryClip(android.content.ClipData.newPlainText("Niobi Logs", text))
-            android.widget.Toast.makeText(this, "Логи скопированы (${text.length} симв.)", android.widget.Toast.LENGTH_SHORT).show()
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            cm.setPrimaryClip(ClipData.newPlainText("Niobi Logs", text))
+            Toast.makeText(this, "Логи скопированы (${text.length} симв.)", Toast.LENGTH_SHORT).show()
             return
         }
         try {
             val stamp = java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.US).format(java.util.Date())
             val fileName = "niobi_log_$stamp.txt"
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val values = android.content.ContentValues().apply {
                     put(android.provider.MediaStore.Downloads.DISPLAY_NAME, fileName)
                     put(android.provider.MediaStore.Downloads.MIME_TYPE, "text/plain")
@@ -1182,15 +2077,15 @@ class MainActivity : AppCompatActivity() {
                     values.clear()
                     values.put(android.provider.MediaStore.Downloads.IS_PENDING, 0)
                     contentResolver.update(uri, values, null, null)
-                    android.widget.Toast.makeText(this, "Файл сохранён в Загрузки: $fileName", android.widget.Toast.LENGTH_LONG).show()
+                    Toast.makeText(this, "Файл сохранён в Загрузки: $fileName", Toast.LENGTH_LONG).show()
                     try {
-                        val share = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                        val share = Intent(Intent.ACTION_SEND).apply {
                             type = "text/plain"
-                            putExtra(android.content.Intent.EXTRA_STREAM, uri)
-                            putExtra(android.content.Intent.EXTRA_SUBJECT, fileName)
-                            addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            putExtra(Intent.EXTRA_STREAM, uri)
+                            putExtra(Intent.EXTRA_SUBJECT, fileName)
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                         }
-                        startActivity(android.content.Intent.createChooser(share, "Отправить логи ($fileName)"))
+                        startActivity(Intent.createChooser(share, "Отправить логи ($fileName)"))
                     } catch (_: Exception) {}
                     return
                 }
@@ -1198,10 +2093,9 @@ class MainActivity : AppCompatActivity() {
             val dir = getExternalFilesDir(android.os.Environment.DIRECTORY_DOCUMENTS) ?: cacheDir
             val file = java.io.File(dir, fileName)
             file.writeText(text, Charsets.UTF_8)
-            android.widget.Toast.makeText(this, "Логи сохранены: ${file.absolutePath}", android.widget.Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "Логи сохранены: ${file.absolutePath}", Toast.LENGTH_LONG).show()
         } catch (e: Exception) {
-            android.widget.Toast.makeText(this, "Ошибка сохранения логов: ${e.message}", android.widget.Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "Ошибка сохранения логов: ${e.message}", Toast.LENGTH_LONG).show()
         }
     }
-
 }
