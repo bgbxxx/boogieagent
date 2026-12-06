@@ -418,7 +418,7 @@ $chatStyleRule
                     lastError = e
                     overloadErrors++
                     AgentState.addDetailedOnly("[API] EXC (${durMs}ms) ; $model ; ${e.javaClass.simpleName}: ${e.message}")
-                    if (e is java.net.SocketTimeoutException) {
+                    if ((e is java.net.SocketTimeoutException || e is java.io.InterruptedIOException)) {
                         overloadedUntilMs[model] = System.currentTimeMillis() + OVERLOAD_COOLDOWN_MS
                         break
                     }

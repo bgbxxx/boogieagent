@@ -949,7 +949,12 @@ class MainActivity : AppCompatActivity() {
                     )
                     setOnClickListener {
                         val raw = frozenLogsSnapshot?.takeIf { it.isNotBlank() }
-                            ?: AgentState.getDetailedLogSnapshot().ifBlank { bodyTv.text.toString() }
+                            ?: if (header == "Gemini" || header == "Ошибка Gemini") {
+                                GeminiChatClient.getLiveLogSnapshot()
+                                    .ifBlank { "Логи чата ещё пусты (запрос выполняется)" }
+                            } else {
+                                AgentState.getDetailedLogSnapshot().ifBlank { bodyTv.text.toString() }
+                            }
                         copyOrExportLogs(raw)
                     }
                 }
