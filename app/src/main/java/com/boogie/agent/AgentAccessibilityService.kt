@@ -304,7 +304,7 @@ class AgentAccessibilityService : AccessibilityService() {
         x1: Int, y1: Int, x2: Int, y2: Int, moveMs: Long, holdMs: Long
     ): Boolean {
         val needPass = OverlayService.instance?.intersectsSegment(x1, y1, x2, y2) == true
-        if (needPass) OverlayService.instance?.setPassThrough(true)
+        if (needPass) OverlayService.instance?.setPassThroughSync(true)
         return try {
             val movePath = Path().apply {
                 moveTo(x1.toFloat(), y1.toFloat())
@@ -328,7 +328,9 @@ class AgentAccessibilityService : AccessibilityService() {
             AgentState.addDetailedOnly("[MINI] Gesture err: ${e.javaClass.simpleName}: ${e.message}")
             false
         } finally {
-            if (needPass) OverlayService.instance?.setPassThrough(false)
+            if (needPass) kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                OverlayService.instance?.setPassThroughSync(false)
+            }
         }
     }
 
@@ -1669,10 +1671,18 @@ class AgentAccessibilityService : AccessibilityService() {
             if (lastStepWasBlocked) {
                 lastStepWasBlocked = false
             } else if (AgentState.stepCount > 1 && !lastStepWasPassiveWait) {
-                val screenChanged = !uiUnchanged || (screenshotB64 != null && visualChanged)
+                val screenChanged = if (isCanvasGame && screenshotB64 != null && diffPts >= 0) {
+                    visualChanged
+                } else {
+                    !uiUnchanged || (screenshotB64 != null && visualChanged)
+                }
                 if (!screenChanged) {
                     consecutiveNoEffectSteps++
-                    lastStepFeedback = "Прошлый шаг [$lastExecutedSummary] НЕ изменил экран (uiUnchanged=true, visDiff=$diffPts)."
+                    lastStepFeedback = if (isCanvasGame && !uiUnchanged) {
+                        "Прошлый шаг [$lastExecutedSummary] НЕ изменил доску/экран (visDiff=$diffPts; поменялась только мелкая цифра оценки или таймера)."
+                    } else {
+                        "Прошлый шаг [$lastExecutedSummary] НЕ изменил экран (uiUnchanged=true, visDiff=$diffPts)."
+                    }
                 } else {
                     consecutiveNoEffectSteps = 0
                     lastStepFeedback = ""
@@ -1686,12 +1696,10 @@ class AgentAccessibilityService : AccessibilityService() {
                     consecutiveNoEffectSteps = 2
                     lastStepFeedback = "Уже $sameUiStreak шагов подряд в игре не зафиксирован ни один ход (только выделение или сброс фигуры). Не кликай по чужим/заблокированным фигурам — выбери другую свою фигуру ОДНИМ кликом и посмотри серые круги."
                 }
-            } else if (!uiUnchanged) {
+            } else if (!uiUnchanged && (!isCanvasGame || visualChanged)) {
                 sameUiStreak = 0
             }
             lastStepWasPassiveWait = false
-        lastStepWasBlocked = false
-        sameUiStreak = 0
 
             val historyText = AgentState.getActionLogSnapshot().takeLast(12).joinToString("\n")
             AgentState.setStatus(Status.RUNNING, "Шаг ${AgentState.stepCount}: думаю...")
@@ -2215,7 +2223,10 @@ while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMi
 
     private suspend fun captureScreenshotBase64(): String? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
-        return withTimeoutOrNull(3000L) {
+        val overlay = OverlayService.instance
+        overlay?.setHiddenForCapture(true)
+        return try {
+            withTimeoutOrNull(3000L) {
             suspendCancellableCoroutine { cont ->
                 try {
                     takeScreenshot(
@@ -2319,6 +2330,11 @@ while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMi
                 } catch (_: Exception) {
                     if (cont.isActive) cont.resume(null)
                 }
+            }
+            }
+        } finally {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                overlay?.setHiddenForCapture(false)
             }
         }
     }
@@ -2626,7 +2642,7 @@ while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMi
 
     private suspend fun dispatchGestureTapSuspend(x: Int, y: Int): Boolean {
         val needPass = OverlayService.instance?.intersectsPoint(x, y) == true
-        if (needPass) OverlayService.instance?.setPassThrough(true)
+        if (needPass) OverlayService.instance?.setPassThroughSync(true)
         return try {
             val path = Path().apply { moveTo(x.toFloat(), y.toFloat()) }
             val gesture = GestureDescription.Builder()
@@ -2634,7 +2650,9 @@ while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMi
                 .build()
             dispatchGestureSuspend(gesture)
         } finally {
-            if (needPass) OverlayService.instance?.setPassThrough(false)
+            if (needPass) kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                OverlayService.instance?.setPassThroughSync(false)
+            }
         }
     }
 

@@ -14,6 +14,7 @@ import java.util.concurrent.TimeUnit
 class GeminiApiClient(private val prefs: PrefsManager) {
 
     companion object {
+        private val cachedDiscoveredModels = java.util.concurrent.CopyOnWriteArrayList<String>()
         internal val overloadedUntilMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
         internal const val OVERLOAD_COOLDOWN_MS = 300_000L
         internal const val MODEL_429_COOLDOWN_MS = 300_000L
@@ -178,7 +179,8 @@ $chatStyleRule
         var lastError: Exception = Exception("Неизвестная ошибка API")
         val nowMs = System.currentTimeMillis()
         val hasVertexKeys = keys.any { GeminiKeyValidator.isVertexOnlyKey(it) }
-        val baseModels = mutableListOf(prefs.modelName, "gemini-flash-latest", "gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite")
+        val baseModels = mutableListOf(prefs.modelName, "gemini-flash-latest", "gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-flash-lite-latest")
+        baseModels.addAll(cachedDiscoveredModels)
         if (hasVertexKeys) {
             baseModels.add("gemini-2.5-flash-lite")
             baseModels.add("gemini-2.5-flash")
@@ -188,7 +190,9 @@ $chatStyleRule
             .filter { it.isNotEmpty() }
             .distinct()
         val healthyModels = rawModels.filter { (overloadedUntilMs[it] ?: 0L) <= nowMs }
-        val coolingModels = rawModels.filter { (overloadedUntilMs[it] ?: 0L) > nowMs }
+        val coolingModels = rawModels
+            .filter { (overloadedUntilMs[it] ?: 0L) > nowMs }
+            .sortedBy { overloadedUntilMs[it] ?: 0L }
         val modelsToTry = (healthyModels + coolingModels).toMutableList()
 
         val apiBase = "https:" + "//generativelanguage.googleapis.com/v1beta/models"
@@ -448,6 +452,7 @@ $chatStyleRule
                     if (extra.isNotEmpty()) {
                         AgentState.addDetailedOnly("[API] автоподбор моделей: ${extra.take(6).joinToString(", ")}")
                         for (m in extra) {
+                            if (m !in cachedDiscoveredModels) cachedDiscoveredModels.add(m)
                             if (m !in modelsToTry) modelsToTry.add(m)
                         }
                     }

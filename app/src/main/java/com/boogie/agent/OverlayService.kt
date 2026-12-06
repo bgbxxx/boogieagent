@@ -977,6 +977,46 @@ class OverlayService : Service() {
         if (Looper.myLooper() == Looper.getMainLooper()) apply.run() else mainHandler.post(apply)
     }
 
+    suspend fun setHiddenForCapture(hidden: Boolean) {
+        val changed = withContext(Dispatchers.Main) {
+            val view = overlayView ?: return@withContext false
+            if (!view.isAttachedToWindow) return@withContext false
+            if (hidden && (isDragging || isEditingGoal)) return@withContext false
+            val targetVis = if (hidden) View.INVISIBLE else View.VISIBLE
+            if (view.visibility == targetVis) return@withContext false
+            view.visibility = targetVis
+            true
+        }
+        if (hidden && changed) {
+            delay(55L)
+        }
+    }
+
+    suspend fun setPassThroughSync(passThrough: Boolean) {
+        val changed = withContext(Dispatchers.Main) {
+            val view = overlayView ?: return@withContext false
+            val lp = overlayParams ?: return@withContext false
+            if (!view.isAttachedToWindow) return@withContext false
+            if (passThrough && (isDragging || isEditingGoal)) return@withContext false
+            val currentlyPass = (lp.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) != 0
+            if (currentlyPass == passThrough) return@withContext false
+            try {
+                lp.flags = if (passThrough) {
+                    lp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                } else {
+                    lp.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+                }
+                windowManager.updateViewLayout(view, lp)
+                true
+            } catch (_: Exception) {
+                false
+            }
+        }
+        if (passThrough && changed) {
+            delay(35L)
+        }
+    }
+
     private fun setOverlayFocusable(focusable: Boolean) {
         val view = overlayView ?: return
         val lp = overlayParams ?: return
