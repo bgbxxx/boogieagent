@@ -35,6 +35,9 @@ object GeminiChatClient {
     private const val MODEL_503_COOLDOWN_MS = 300_000L
     private const val MODEL_429_COOLDOWN_MS = 300_000L
 
+    private val searchDisabledUntilMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private const val SEARCH_COOLDOWN_MS = 600_000L
+
     private val client = OkHttpClient.Builder()
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(16, TimeUnit.SECONDS)
@@ -43,6 +46,51 @@ object GeminiChatClient {
         .build()
 
     private fun ts(): String = SimpleDateFormat("HH:mm:ss.SSS", Locale.US).format(Date())
+
+    private fun summarizeApiError(errBody: String): String {
+        try {
+            val err = JSONObject(errBody).optJSONObject("error")
+            if (err != null) {
+                val msg = err.optString("message", "").replace("\n", " ").trim()
+                val details = err.optJSONArray("details")
+                val extras = mutableListOf<String>()
+                if (details != null) {
+                    for (i in 0 until details.length()) {
+                        val d = details.optJSONObject(i) ?: continue
+                        val retry = d.optString("retryDelay", "")
+                        if (retry.isNotEmpty()) extras.add("retry=$retry")
+                        val violations = d.optJSONArray("violations")
+                        if (violations != null) {
+                            for (j in 0 until violations.length()) {
+                                val v = violations.optJSONObject(j) ?: continue
+                                val qId = v.optString("quotaId", "")
+                                val qMetric = v.optString("quotaMetric", "").substringAfterLast("/")
+                                val qVal = v.optString("quotaValue", "")
+                                val parts = listOfNotNull(
+                                    qId.takeIf { it.isNotEmpty() },
+                                    qMetric.takeIf { it.isNotEmpty() && it != qId },
+                                    qVal.takeIf { it.isNotEmpty() }?.let { "limit=$it" }
+                                )
+                                if (parts.isNotEmpty()) extras.add(parts.joinToString("/"))
+                            }
+                        }
+                    }
+                }
+                val shortMsg = msg
+                    .replace(Regex("For more information on this error, head to:\\s*\\S+"), "")
+                    .replace(Regex("To monitor your current usage, head to:\\s*\\S+"), "")
+                    .replace(Regex("\\s+"), " ")
+                    .trim()
+                    .take(220)
+                return if (extras.isNotEmpty()) {
+                    "${extras.distinct().take(4).joinToString("; ")} | $shortMsg"
+                } else {
+                    shortMsg
+                }
+            }
+        } catch (_: Exception) {}
+        return errBody.take(300).replace("\n", " ")
+    }
 
     suspend fun streamReply(
         prefs: PrefsManager,
@@ -68,10 +116,14 @@ object GeminiChatClient {
 
         val nowStr = SimpleDateFormat("dd.MM.yyyy HH:mm (EEEE)", Locale("ru")).format(Date())
         val mem = prefs.userMemory.trim()
-        val sysPrompt = buildString {
+        fun buildSysPrompt(useSearch: Boolean): String = buildString {
             appendLine("Ты — Niobi, персональный ИИ-ассистент на смартфоне Android. Сейчас включён режим прямого диалога (без управления экраном).")
             appendLine("Текущие дата и время: $nowStr.")
-            appendLine("У тебя подключён поиск Google (google_search): используй его, чтобы проверять факты, дискографии, новости и любые детали, в которых не уверен на 100%. Никогда не выдумывай несуществующие названия или факты; если поиск недоступен и ты не знаешь ответа — скажи об этом прямо.")
+            if (useSearch) {
+                appendLine("У тебя подключён поиск Google (google_search): используй его, чтобы проверять факты, дискографии, новости и любые детали, в которых не уверен на 100%. Никогда не выдумывай несуществующие названия или факты.")
+            } else {
+                appendLine("Доступа к поиску в интернете сейчас нет. Если не уверен в фактах, названиях треков, датах или новостях — честно скажи об этом и ни в коем случае не выдумывай их.")
+            }
             if (mem.isNotEmpty()) {
                 appendLine("Контекст и память о пользователе:")
                 appendLine(mem)
@@ -99,7 +151,7 @@ object GeminiChatClient {
         fun buildPayload(useSearch: Boolean): String {
             return JSONObject().apply {
                 put("systemInstruction", JSONObject().apply {
-                    put("parts", JSONArray().put(JSONObject().put("text", sysPrompt)))
+                    put("parts", JSONArray().put(JSONObject().put("text", buildSysPrompt(useSearch))))
                 })
                 put("contents", contents)
                 if (useSearch) {
@@ -129,18 +181,22 @@ object GeminiChatClient {
 
         val primaryModel = prefs.modelName.trim().ifEmpty { "gemini-flash-lite-latest" }
         val nowMs = System.currentTimeMillis()
+        val hasVertexKeys = keys.any { GeminiKeyValidator.isVertexOnlyKey(it) }
         val allVertexKeys = keys.all { GeminiKeyValidator.isVertexOnlyKey(it) }
-        val rawModels = listOf(
+        val baseModels = mutableListOf(
             primaryModel,
             "gemini-flash-latest",
             "gemini-3.8-flash",
             "gemini-3.7-flash",
             "gemini-3.6-flash",
             "gemini-3.5-flash-lite",
-            "gemini-flash-lite-latest",
-            "gemini-2.5-flash-lite",
-            "gemini-2.5-flash"
-        ).filter { it.isNotEmpty() }.distinct()
+            "gemini-flash-lite-latest"
+        )
+        if (hasVertexKeys) {
+            baseModels.add("gemini-2.5-flash-lite")
+            baseModels.add("gemini-2.5-flash")
+        }
+        val rawModels = baseModels.filter { it.isNotEmpty() }.distinct()
         val healthyModels = rawModels.filter { (modelOverloadedUntilMs[it] ?: 0L) <= nowMs }
         val coolingModels = rawModels
             .filter { (modelOverloadedUntilMs[it] ?: 0L) > nowMs }
@@ -173,7 +229,8 @@ object GeminiChatClient {
                 val tag = if (isVertex) " [vertex]" else ""
 
                 var shouldDelay = false
-                var attemptSearch = modelAllowsSearch
+                var attemptSearch = modelAllowsSearch && (searchDisabledUntilMs[keySlot] ?: 0L) <= System.currentTimeMillis()
+                var fellBackFromSearch = false
                 var retryWithoutSearch: Boolean
 
                 do {
@@ -193,20 +250,13 @@ object GeminiChatClient {
                             val body = resp.body
                             if (!resp.isSuccessful || body == null) {
                                 val errBody = body?.string().orEmpty()
-                                val errSnippet = errBody.take(260).replace("\n", " ")
+                                val errSnippet = summarizeApiError(errBody)
                                 log("[CHAT-API] <- HTTP $code (${System.currentTimeMillis() - startMs}ms) ; $effModel ; $errSnippet")
-                                val isSearchRejected = attemptSearch && (
-                                    code == 400 ||
-                                        ((code == 403 || code == 429) && (
-                                            errBody.contains("search", ignoreCase = true) ||
-                                                errBody.contains("grounding", ignoreCase = true) ||
-                                                errBody.contains("tool", ignoreCase = true)
-                                            ))
-                                    )
-                                if (isSearchRejected) {
-                                    log("[CHAT-SEARCH] $effModel отклонила google_search (HTTP $code), повторяю без поиска")
-                                    modelAllowsSearch = false
+                                if (attemptSearch && (code == 400 || code == 403 || code == 429)) {
+                                    log("[CHAT-SEARCH] $effModel вернула HTTP $code с google_search — пробую без поиска")
+                                    if (code == 400) modelAllowsSearch = false
                                     attemptSearch = false
+                                    fellBackFromSearch = true
                                     retryWithoutSearch = true
                                     return@use
                                 }
@@ -232,6 +282,11 @@ object GeminiChatClient {
                                     }
                                 }
                                 return@use
+                            }
+
+                            if (fellBackFromSearch) {
+                                searchDisabledUntilMs[keySlot] = System.currentTimeMillis() + SEARCH_COOLDOWN_MS
+                                log("[CHAT-SEARCH] Без поиска ответ прошёл — отключаю google_search для $effModel (ключ #${keyIdx + 1}) на 10 мин")
                             }
 
                             modelOverloadedUntilMs.remove(model)
