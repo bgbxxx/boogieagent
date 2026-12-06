@@ -28,17 +28,18 @@ object GeminiChatClient {
     private val keyCursor = AtomicInteger(0)
     @Volatile private var liveLogSnapshot: String = ""
     fun getLiveLogSnapshot(): String = liveLogSnapshot
-    private val keyRateLimitedUntilMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
-    private val modelOverloadedUntilMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val keyRateLimitedUntilMs get() = GeminiApiClient.keyRateLimitedUntilMs
+    private val modelOverloadedUntilMs get() = GeminiApiClient.overloadedUntilMs
     private const val KEY_429_COOLDOWN_MS = 65_000L
     private const val KEY_DAILY_429_COOLDOWN_MS = 600_000L
-    private const val MODEL_503_COOLDOWN_MS = 35_000L
+    private const val MODEL_503_COOLDOWN_MS = 300_000L
+    private const val MODEL_429_COOLDOWN_MS = 300_000L
 
     private val client = OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(18, TimeUnit.SECONDS)
-        .writeTimeout(15, TimeUnit.SECONDS)
-        .callTimeout(45, TimeUnit.SECONDS)
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(12, TimeUnit.SECONDS)
+        .writeTimeout(12, TimeUnit.SECONDS)
+        .callTimeout(35, TimeUnit.SECONDS)
         .build()
 
     private fun ts(): String = SimpleDateFormat("HH:mm:ss.SSS", Locale.US).format(Date())
@@ -256,7 +257,7 @@ object GeminiChatClient {
 
                 gotReply?.let { return@withContext it }
 
-                val overloadLimit = minOf(2, keys.size)
+                val overloadLimit = 1
                 if (timedOut || overloadErrors >= overloadLimit) {
                     modelOverloadedUntilMs[model] = System.currentTimeMillis() + MODEL_503_COOLDOWN_MS
                     log("[CHAT-FALLBACK] Переключаю с $model (перегруз/таймаут)")
@@ -267,12 +268,12 @@ object GeminiChatClient {
                     break
                 }
                 if (model != primaryModel && rateLimitErrors >= 3) {
-                    modelOverloadedUntilMs[model] = System.currentTimeMillis() + KEY_429_COOLDOWN_MS
+                    modelOverloadedUntilMs[model] = System.currentTimeMillis() + MODEL_429_COOLDOWN_MS
                     log("[CHAT-FALLBACK] У $model 3x429 подряд, ставлю модель на кулдаун и пробую следующую")
                     break
                 }
                 if (model == primaryModel && rateLimitErrors >= keys.size) {
-                    modelOverloadedUntilMs[model] = System.currentTimeMillis() + KEY_429_COOLDOWN_MS
+                    modelOverloadedUntilMs[model] = System.currentTimeMillis() + MODEL_429_COOLDOWN_MS
                     log("[CHAT-FALLBACK] У основной $model все ключи в 429, ставлю на кулдаун")
                     break
                 }

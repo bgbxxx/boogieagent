@@ -165,13 +165,32 @@ class AgentAccessibilityService : AccessibilityService() {
 
     private fun getActiveRootWindow(): AccessibilityNodeInfo? {
         if (AgentState.isMiniWindowMode) {
+            val dm = resources.displayMetrics
             val appWins = (windows ?: emptyList()).filter { w ->
                 w.type == AccessibilityWindowInfo.TYPE_APPLICATION
             }
-            val targetWin = appWins.firstOrNull { w ->
+            val realAppWins = appWins.filter { w ->
                 val pkg = w.root?.packageName?.toString() ?: ""
-                pkg.isNotEmpty() && pkg != packageName && !RomAdapter.isLauncherPackage(pkg) && matchesTargetPackage(pkg)
-            } ?: appWins.firstOrNull { w ->
+                pkg.isNotEmpty() && pkg != packageName && !RomAdapter.isLauncherPackage(pkg) && !pkg.contains("systemui")
+            }
+            fun isAliasTarget(pkg: String): Boolean {
+                if (matchesTargetPackage(pkg)) return true
+                val t = agentTargetPackage.toString().lowercase()
+                val p = pkg.lowercase()
+                return (t.contains("bard") && p == "com.google.android.googlequicksearchbox") ||
+                    (p.contains("bard") && t == "com.google.android.googlequicksearchbox")
+            }
+            fun isFloatingWin(w: AccessibilityWindowInfo): Boolean {
+                val wr = Rect().also { w.getBoundsInScreen(it) }
+                return wr.width() > 0 && wr.height() > 0 &&
+                    (wr.width() < (dm.widthPixels * 0.92f).toInt() || wr.height() < (dm.heightPixels * 0.85f).toInt())
+            }
+            val targetWin = realAppWins.firstOrNull { w ->
+                val pkg = w.root?.packageName?.toString() ?: ""
+                isAliasTarget(pkg)
+            } ?: realAppWins.firstOrNull { w ->
+                isFloatingWin(w)
+            } ?: realAppWins.firstOrNull() ?: appWins.firstOrNull { w ->
                 val pkg = w.root?.packageName?.toString() ?: ""
                 pkg.isNotEmpty() && pkg != packageName && !RomAdapter.isLauncherPackage(pkg)
             }

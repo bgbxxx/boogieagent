@@ -14,12 +14,12 @@ import java.util.concurrent.TimeUnit
 class GeminiApiClient(private val prefs: PrefsManager) {
 
     companion object {
-        private val overloadedUntilMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
-        private const val OVERLOAD_COOLDOWN_MS = 35_000L
-        private const val MODEL_429_COOLDOWN_MS = 60_000L
-        private val keyRateLimitedUntilMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
-        private const val KEY_429_COOLDOWN_MS = 65_000L
-        private const val KEY_DAILY_429_COOLDOWN_MS = 600_000L
+        internal val overloadedUntilMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
+        internal const val OVERLOAD_COOLDOWN_MS = 300_000L
+        internal const val MODEL_429_COOLDOWN_MS = 300_000L
+        internal val keyRateLimitedUntilMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
+        internal const val KEY_429_COOLDOWN_MS = 65_000L
+        internal const val KEY_DAILY_429_COOLDOWN_MS = 600_000L
     }
 
     private val client = OkHttpClient.Builder()
@@ -30,8 +30,8 @@ class GeminiApiClient(private val prefs: PrefsManager) {
         .build()
 
     private val thinkingClient = client.newBuilder()
-        .readTimeout(35, TimeUnit.SECONDS)
-        .callTimeout(42, TimeUnit.SECONDS)
+        .readTimeout(18, TimeUnit.SECONDS)
+        .callTimeout(24, TimeUnit.SECONDS)
         .build()
 
     suspend fun decideNextStep(
@@ -423,9 +423,15 @@ $chatStyleRule
                         break
                     }
                 }
-                val overloadLimit = minOf(2, keys.size)
-                if (overloadErrors >= overloadLimit) overloadedUntilMs[model] = System.currentTimeMillis() + OVERLOAD_COOLDOWN_MS
-                if (modelNotFound || overloadErrors >= overloadLimit || (model != prefs.modelName && rateLimitErrors >= 3)) {
+                if (overloadErrors >= 1) {
+                    overloadedUntilMs[model] = System.currentTimeMillis() + OVERLOAD_COOLDOWN_MS
+                    break
+                }
+                if (modelNotFound) {
+                    overloadedUntilMs[model] = System.currentTimeMillis() + 600_000L
+                    break
+                }
+                if ((model != prefs.modelName && rateLimitErrors >= 3) || rateLimitErrors >= keys.size) {
                     overloadedUntilMs[model] = System.currentTimeMillis() + MODEL_429_COOLDOWN_MS
                     break
                 }
