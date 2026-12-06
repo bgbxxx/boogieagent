@@ -1,7 +1,9 @@
 package com.boogie.agent
 
 import android.animation.ValueAnimator
+import android.app.Notification
 import android.app.NotificationChannel
+import android.app.PendingIntent
 import android.app.NotificationManager
 import android.app.Service
 import android.content.Context
@@ -41,6 +43,9 @@ class OverlayService : Service() {
 
     companion object {
         const val ACTION_HIDE = "com.boogie.agent.action.HIDE_OVERLAY"
+        const val ACTION_TOGGLE_PAUSE = "com.boogie.agent.action.TOGGLE_PAUSE"
+        const val ACTION_STOP_AGENT = "com.boogie.agent.action.STOP_AGENT"
+        const val ACTION_APPROVE = "com.boogie.agent.action.APPROVE_ACTION"
 
         @Volatile
         var instance: OverlayService? = null
@@ -64,6 +69,8 @@ class OverlayService : Service() {
 
     private var sawActiveTask: Boolean = false
     private var autoStopJob: Job? = null
+    private val notifChannelId = "boogie_agent_overlay"
+    private var lastNotifSignature: String = ""
 
     private var frameUpdateScheduled: Boolean = false
     private var pendingWinX: Int = 0
@@ -340,21 +347,140 @@ class OverlayService : Service() {
         }
     }
 
-    private fun startForegroundNotification() {
-        val channelId = "boogie_agent_overlay"
+    private fun ensureNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
-                channelId,
+                notifChannelId,
                 "Niobi Пульт",
                 NotificationManager.IMPORTANCE_LOW
-            )
+            ).apply {
+                setShowBadge(false)
+            }
             getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
         }
-        val notif = NotificationCompat.Builder(this, channelId)
-            .setContentTitle("Niobi активен")
-            .setContentText("Плавающий пульт поверх окон")
+    }
+
+    private fun buildServiceActionPendingIntent(action: String, reqCode: Int): PendingIntent {
+        val intent = Intent(this, OverlayService::class.java).apply { this.action = action }
+        return PendingIntent.getService(
+            this,
+            reqCode,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
+    private fun buildOverlayNotification(st: Status, stepText: String): Notification {
+        val openIntent = Intent(this, MainActivity::class.java).apply {
+            addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                    Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+            )
+        }
+        val openPi = PendingIntent.getActivity(
+            this,
+            200,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val stepSuffix = if (AgentState.stepCount > 0) " • Шаг ${AgentState.stepCount}" else ""
+        val title = when (st) {
+            Status.RUNNING -> "Niobi$stepSuffix"
+            Status.PROVISIONING_KEY -> "Niobi • Получение ключа"
+            Status.PAUSED -> "Niobi • Пауза$stepSuffix"
+            Status.AWAITING_APPROVAL -> "Niobi • Подтверди отправку"
+            Status.WAITING_FOR_REPLY -> "Niobi • Жду ответа"
+            Status.COMPLETED -> "Niobi • Готово"
+            else -> "Niobi активен"
+        }
+
+        val bodyText = if (st == Status.AWAITING_APPROVAL) {
+            val msg = AgentState.pendingAction.value?.text.orEmpty()
+            val shortMsg = if (msg.length > 160) msg.take(160) + "…" else msg
+            if (shortMsg.isNotBlank()) "Отправить: «$shortMsg»" else stepText.ifBlank { "Жду подтверждения" }
+        } else {
+            stepText.ifBlank { "Плавающий пульт поверх окон" }
+        }
+
+        val builder = NotificationCompat.Builder(this, notifChannelId)
+            .setContentTitle(title)
+            .setContentText(bodyText)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(bodyText))
             .setSmallIcon(R.drawable.ic_launcher_monochrome)
-            .build()
+            .setContentIntent(openPi)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+
+        when (st) {
+            Status.RUNNING, Status.PROVISIONING_KEY -> {
+                builder.addAction(
+                    R.drawable.ic_pause,
+                    "Пауза",
+                    buildServiceActionPendingIntent(ACTION_TOGGLE_PAUSE, 201)
+                )
+                builder.addAction(
+                    R.drawable.ic_stop,
+                    "Стоп",
+                    buildServiceActionPendingIntent(ACTION_STOP_AGENT, 202)
+                )
+            }
+            Status.PAUSED -> {
+                builder.addAction(
+                    R.drawable.ic_play,
+                    "Дальше",
+                    buildServiceActionPendingIntent(ACTION_TOGGLE_PAUSE, 201)
+                )
+                builder.addAction(
+                    R.drawable.ic_stop,
+                    "Стоп",
+                    buildServiceActionPendingIntent(ACTION_STOP_AGENT, 202)
+                )
+            }
+            Status.AWAITING_APPROVAL -> {
+                builder.addAction(
+                    R.drawable.ic_send,
+                    "Отправить",
+                    buildServiceActionPendingIntent(ACTION_APPROVE, 203)
+                )
+                builder.addAction(
+                    R.drawable.ic_stop,
+                    "Стоп",
+                    buildServiceActionPendingIntent(ACTION_STOP_AGENT, 202)
+                )
+            }
+            Status.WAITING_FOR_REPLY -> {
+                builder.addAction(
+                    R.drawable.ic_stop,
+                    "Стоп",
+                    buildServiceActionPendingIntent(ACTION_STOP_AGENT, 202)
+                )
+            }
+            else -> Unit
+        }
+        return builder.build()
+    }
+
+    private fun updateForegroundNotification(st: Status, stepText: String) {
+        val pendingText = if (st == Status.AWAITING_APPROVAL) AgentState.pendingAction.value?.text.orEmpty() else ""
+        val sig = "${st.name}|${AgentState.stepCount}|$stepText|$pendingText"
+        if (sig == lastNotifSignature) return
+        lastNotifSignature = sig
+        try {
+            val nm = getSystemService(NotificationManager::class.java)
+            nm.notify(101, buildOverlayNotification(st, stepText))
+        } catch (_: Exception) {}
+    }
+
+    private fun startForegroundNotification() {
+        ensureNotificationChannel()
+        val st = AgentState.status.value
+        val txt = AgentState.currentStepText.value
+        lastNotifSignature = "${st.name}|${AgentState.stepCount}|$txt|"
+        val notif = buildOverlayNotification(st, txt)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             startForeground(101, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         } else {
@@ -685,6 +811,7 @@ class OverlayService : Service() {
                     closeGoalEditor(triggerRefresh = false)
                 }
                 statusTv.text = AgentState.currentStepText.value
+                updateForegroundNotification(st, AgentState.currentStepText.value)
                 val dotDrawable = statusDot.background as? GradientDrawable
                 val pauseBg = pauseBtn.background as? GradientDrawable
                 val isActive = isActiveStatus(st)
@@ -896,9 +1023,24 @@ class OverlayService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_HIDE) {
-            stopSelf()
-            return START_NOT_STICKY
+        when (intent?.action) {
+            ACTION_HIDE -> {
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            ACTION_TOGGLE_PAUSE -> {
+                AgentAccessibilityService.instance?.togglePause()
+                return START_NOT_STICKY
+            }
+            ACTION_STOP_AGENT -> {
+                closeGoalEditorFn?.invoke()
+                AgentAccessibilityService.instance?.stopAgent("Нажата кнопка СТОП в уведомлении")
+                return START_NOT_STICKY
+            }
+            ACTION_APPROVE -> {
+                AgentAccessibilityService.instance?.approvePendingAction()
+                return START_NOT_STICKY
+            }
         }
         autoStopJob?.cancel()
         autoStopJob = null
