@@ -805,7 +805,8 @@ class MainActivity : AppCompatActivity() {
             onNewChat = { startNewSession() },
             onSelectSession = { selectSession(it) },
             onDeleteSession = { performDeleteSession(it) },
-            onOpenSettings = { startActivity(Intent(this, SettingsActivity::class.java)) }
+            onOpenSettings = { startActivity(Intent(this, SettingsActivity::class.java)) },
+            onExportSessionLogs = { exportSessionLogs(it) }
         )
 
         drawerLayout.addView(contentRoot)
@@ -2111,14 +2112,82 @@ class MainActivity : AppCompatActivity() {
         dialog.show()
     }
 
-    private fun copyOrExportLogs(rawLogs: String) {
+    private fun exportSessionLogs(sessionId: String) {
+        val session = ChatHistoryStore.getSession(this, sessionId)
+        if (session == null || session.messages.isEmpty()) {
+            Toast.makeText(this, "Чат пуст — логи нечего сохранять", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val dateFmt = java.text.SimpleDateFormat("dd.MM.yyyy HH:mm:ss", java.util.Locale("ru"))
+        val parts = mutableListOf<String>()
+        parts.add(
+            buildString {
+                appendLine("=== ЭКСПОРТ ЛОГОВ ЧАТА NIOBI ===")
+                appendLine("Чат: ${session.title}")
+                appendLine("Создан: ${dateFmt.format(java.util.Date(session.createdAt))}")
+                appendLine("Обновлён: ${dateFmt.format(java.util.Date(session.updatedAt))}")
+                append("Сообщений: ${session.messages.size}")
+            }
+        )
+        var runNum = 0
+        val msgs = session.messages
+        for (i in msgs.indices) {
+            val msg = msgs[i]
+            if (msg.role == "user") {
+                val prompt = msg.body.trim()
+                if (prompt.isEmpty()) continue
+                val next = msgs.getOrNull(i + 1)
+                val nextHasReq = next != null && next.role != "user" && (
+                    next.detailedLogs.contains("[CHAT-REQ]") ||
+                        next.detailedLogs.contains("Принял задачу:")
+                    )
+                if (!nextHasReq) {
+                    parts.add("--- ЗАПРОС ПОЛЬЗОВАТЕЛЯ (${dateFmt.format(java.util.Date(msg.timestamp))}) ---\n$prompt")
+                }
+            } else {
+                val header = msg.header.ifBlank { "Niobi" }
+                val logs = msg.detailedLogs.trim()
+                if (logs.isNotEmpty()) {
+                    runNum++
+                    val hasRespInLogs = logs.contains("[CHAT-RESP]") || logs.contains("[DONE]")
+                    val block = buildString {
+                        appendLine("================ ЗАПУСК #$runNum ($header) ================")
+                        append(logs)
+                        val body = msg.body.trim()
+                        if (!hasRespInLogs && body.isNotEmpty()) {
+                            appendLine()
+                            appendLine("--- ОТВЕТ ($header) ---")
+                            append(body)
+                        }
+                    }
+                    parts.add(block)
+                } else {
+                    val body = msg.body.trim()
+                    if (body.isNotEmpty()) {
+                        parts.add("--- $header (${dateFmt.format(java.util.Date(msg.timestamp))}) ---\n$body")
+                    }
+                }
+            }
+        }
+        if (parts.size <= 1) {
+            Toast.makeText(this, "В этом чате нет логов для экспорта", Toast.LENGTH_SHORT).show()
+            return
+        }
+        copyOrExportLogs(parts.joinToString("\n\n"), forceFile = true, filePrefix = "niobi_chat")
+    }
+
+    private fun copyOrExportLogs(
+        rawLogs: String,
+        forceFile: Boolean = false,
+        filePrefix: String = "niobi_log"
+    ) {
         val text = rawLogs.trim()
         if (text.isEmpty()) {
             Toast.makeText(this, "Логи пустые", Toast.LENGTH_SHORT).show()
             return
         }
         val threshold = 4000
-        if (text.length <= threshold) {
+        if (!forceFile && text.length <= threshold) {
             val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
             cm.setPrimaryClip(ClipData.newPlainText("Niobi Logs", text))
             Toast.makeText(this, "Логи скопированы (${text.length} симв.)", Toast.LENGTH_SHORT).show()
@@ -2126,7 +2195,7 @@ class MainActivity : AppCompatActivity() {
         }
         try {
             val stamp = java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.US).format(java.util.Date())
-            val fileName = "niobi_log_$stamp.txt"
+            val fileName = "${filePrefix}_$stamp.txt"
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val values = android.content.ContentValues().apply {
                     put(android.provider.MediaStore.Downloads.DISPLAY_NAME, fileName)

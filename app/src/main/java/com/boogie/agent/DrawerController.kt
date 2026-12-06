@@ -6,6 +6,7 @@ import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.text.TextUtils
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.animation.OvershootInterpolator
@@ -28,7 +29,8 @@ class DrawerController(
     private val onNewChat: () -> Unit,
     private val onSelectSession: (String) -> Unit,
     private val onDeleteSession: (String) -> Unit,
-    private val onOpenSettings: () -> Unit
+    private val onOpenSettings: () -> Unit,
+    private val onExportSessionLogs: (String) -> Unit = {}
 ) {
     private lateinit var sessionsContainer: LinearLayout
     private lateinit var countBadgeTv: TextView
@@ -282,6 +284,12 @@ class DrawerController(
                 setOnClickListener {
                     onSelectSession(session.id)
                     drawerLayout.closeDrawer(GravityCompat.START)
+                }
+                setOnLongClickListener {
+                    performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                    animate().scaleX(1f).scaleY(1f).setDuration(120L).start()
+                    onExportSessionLogs(session.id)
+                    true
                 }
             }
 
