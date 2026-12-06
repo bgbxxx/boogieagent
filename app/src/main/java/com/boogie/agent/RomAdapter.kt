@@ -149,7 +149,7 @@ object RomAdapter {
         val brand = Build.BRAND.lowercase()
 
         val vivoOs = getSysProp("ro.vivo.os.name")
-        val vivoVer = getSysProp("ro.vivo.os.version").ifEmpty { getSysProp("ro.vivo.product.version") }
+        val vivoVer = getSysProp("ro.vivo.os.build.display.id").replace(Regex("^(?i)(origin[\\s_]*os|funtouch[\\s_]*os)[\\s_]*"), "").trim().ifEmpty { getSysProp("ro.vivo.os.version") }.ifEmpty { getSysProp("ro.vivo.product.version") }
         val hyperVer = getSysProp("ro.mi.os.version.name")
         val miuiVer = getSysProp("ro.miui.ui.version.name")
         val oneUiVer = getSysProp("ro.build.version.oneui")

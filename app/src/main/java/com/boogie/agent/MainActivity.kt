@@ -385,15 +385,15 @@ class MainActivity : AppCompatActivity() {
         topBlurView = ProgressiveBlurView(this, BlurEdge.TOP, chatContainer, pal.bgSurface).apply {
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT
+                dp(88),
+                Gravity.TOP
             )
         }
-        topOverlay.addView(topBlurView)
 
         normalTopBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(16), dp(14), dp(16), dp(24))
+            setPadding(dp(16), dp(12), dp(16), dp(10))
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT
@@ -457,7 +457,7 @@ class MainActivity : AppCompatActivity() {
         selectionTopBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(16), dp(14), dp(16), dp(24))
+            setPadding(dp(16), dp(12), dp(16), dp(10))
             visibility = View.GONE
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
@@ -528,14 +528,14 @@ class MainActivity : AppCompatActivity() {
         bottomBlurView = ProgressiveBlurView(this, BlurEdge.BOTTOM, chatContainer, pal.bgSurface).apply {
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT
+                dp(96),
+                Gravity.BOTTOM
             )
         }
-        bottomOverlay.addView(bottomBlurView)
 
         val bottomContent = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(14), dp(26), dp(14), dp(12))
+            setPadding(dp(14), dp(8), dp(14), dp(12))
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT
@@ -721,8 +721,10 @@ class MainActivity : AppCompatActivity() {
         bottomContent.addView(inputDock)
         bottomOverlay.addView(bottomContent)
 
-        // Собираем слои: лента снизу, сверху прогрессивные блюр-бары
+        // Собираем слои: лента -> отдельные блюр-зоны -> шапка и нижняя панель поверх них
         mainLayer.addView(scrollView)
+        mainLayer.addView(topBlurView)
+        mainLayer.addView(bottomBlurView)
         mainLayer.addView(topOverlay)
         mainLayer.addView(bottomOverlay)
 
@@ -748,16 +750,38 @@ class MainActivity : AppCompatActivity() {
             bottomBlurView.invalidate()
         }
         val syncFeedPadding = {
-            val topH = (topOverlay.height - dp(14)).coerceAtLeast(dp(64))
-            val botH = (bottomOverlay.height - dp(12)).coerceAtLeast(dp(64))
-            if (chatContainer.paddingTop != topH || chatContainer.paddingBottom != botH) {
-                chatContainer.setPadding(0, topH, 0, botH)
+            val topBarH = topOverlay.height
+            val botBarH = bottomOverlay.height
+            if (topBarH > 0) {
+                val targetTopBlurH = topBarH + dp(22)
+                val lp = topBlurView.layoutParams
+                if (lp.height != targetTopBlurH) {
+                    lp.height = targetTopBlurH
+                    topBlurView.layoutParams = lp
+                }
+            }
+            if (botBarH > 0) {
+                val targetBotBlurH = botBarH + dp(22)
+                val lp = bottomBlurView.layoutParams
+                if (lp.height != targetBotBlurH) {
+                    lp.height = targetBotBlurH
+                    bottomBlurView.layoutParams = lp
+                }
+            }
+            val topPad = (topBarH + dp(8)).coerceAtLeast(dp(68))
+            val botPad = (botBarH + dp(10)).coerceAtLeast(dp(68))
+            if (chatContainer.paddingTop != topPad || chatContainer.paddingBottom != botPad) {
+                chatContainer.setPadding(0, topPad, 0, botPad)
             }
             topBlurView.invalidate()
             bottomBlurView.invalidate()
         }
         topOverlay.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> syncFeedPadding() }
         bottomOverlay.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> syncFeedPadding() }
+        mainLayer.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            topBlurView.invalidate()
+            bottomBlurView.invalidate()
+        }
 
         drawerController = DrawerController(
             activity = this,
