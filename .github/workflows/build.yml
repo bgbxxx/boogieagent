@@ -37,16 +37,22 @@ jobs:
         run: |
           APK=$(find app/build/outputs/apk -name '*.apk' | head -n 1)
           SHORT_SHA=${GITHUB_SHA::7}
-          VER=$(grep -Eo 'versionName[[:space:]]*=?[[:space:]]*"[^"]+"' app/build.gradle* | head -n 1 | sed -E 's/.*"([^"]+)"/\1/' | tr ' ' '_')
+          META="$(dirname "$APK")/output-metadata.json"
+          VER=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["elements"][0].get("versionName","").strip())' "$META" 2>/dev/null || true)
           VER=${VER:-$SHORT_SHA}
-          APK_NAME="Niobi_${VER}.apk"
+          SAFE_VER=$(echo "$VER" | tr ' /' '__')
+          APK_NAME="Niobi_${SAFE_VER}.apk"
           cp "$APK" "$APK_NAME"
-
+          if [[ "$VER" == *"$SHORT_SHA"* ]]; then
+            TITLE="Niobi v$VER"
+          else
+            TITLE="Niobi v$VER ($SHORT_SHA)"
+          fi
           if gh release view latest >/dev/null 2>&1; then
             gh release delete latest --yes || true
           fi
           git tag -f latest "$GITHUB_SHA"
           git push origin refs/tags/latest --force
           gh release create latest "$APK_NAME" \
-            --title "Niobi v$VER ($SHORT_SHA)" \
+            --title "$TITLE" \
             --notes "Автосборка v$VER из коммита $SHORT_SHA"
