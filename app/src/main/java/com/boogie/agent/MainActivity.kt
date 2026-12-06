@@ -93,17 +93,20 @@ class MainActivity : AppCompatActivity() {
     ) : View(ctx) {
         private var lastW = 0
         private var lastH = 0
+        private var bleedPx = 0
         private val myLoc = IntArray(2)
         private val srcLoc = IntArray(2)
 
         private var sourceNodeObj: Any? = null
-        private var softNodeObj: Any? = null
-        private var midNodeObj: Any? = null
-        private var strongNodeObj: Any? = null
+        private var band1NodeObj: Any? = null
+        private var band2NodeObj: Any? = null
+        private var band3NodeObj: Any? = null
+        private var band4NodeObj: Any? = null
 
-        private var softMaskPaint: Paint? = null
-        private var midMaskPaint: Paint? = null
-        private var strongMaskPaint: Paint? = null
+        private var mask1Paint: Paint? = null
+        private var mask2Paint: Paint? = null
+        private var mask3Paint: Paint? = null
+        private var mask4Paint: Paint? = null
         private var tintPaint: Paint? = null
         private var fallbackPaint: Paint? = null
 
@@ -112,13 +115,52 @@ class MainActivity : AppCompatActivity() {
             return Color.argb(alphaInt, Color.red(color), Color.green(color), Color.blue(color))
         }
 
-        private fun makeMaskPaint(h: Float, stops: FloatArray, alphas: FloatArray): Paint {
-            val colors = IntArray(alphas.size) { idx ->
-                Color.argb((alphas[idx] * 255f).toInt().coerceIn(0, 255), 0, 0, 0)
+        private fun makeSmoothMaskPaint(
+            hf: Float,
+            startPx: Float,
+            endPx: Float,
+            power: Double = 1.0
+        ): Paint {
+            val steps = 24
+            val stops = FloatArray(steps + 1)
+            val colors = IntArray(steps + 1)
+            val span = (endPx - startPx).coerceAtLeast(1f)
+            for (i in 0..steps) {
+                val yNorm = i.toFloat() / steps.toFloat()
+                stops[i] = yNorm
+                val distPx = if (edge == BlurEdge.TOP) (1f - yNorm) * hf else yNorm * hf
+                val u = ((distPx - startPx) / span).coerceIn(0f, 1f)
+                val smooth = u * u * (3f - 2f * u)
+                val eased = if (power == 1.0) smooth else Math.pow(smooth.toDouble(), power).toFloat()
+                colors[i] = Color.argb((eased * 255f).toInt().coerceIn(0, 255), 0, 0, 0)
             }
             return Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
-                shader = LinearGradient(0f, 0f, 0f, h, colors, stops, Shader.TileMode.CLAMP)
+                shader = LinearGradient(0f, 0f, 0f, hf, colors, stops, Shader.TileMode.CLAMP)
+            }
+        }
+
+        private fun makeSmoothTintPaint(
+            hf: Float,
+            startPx: Float,
+            maxAlpha: Float,
+            power: Double
+        ): Paint {
+            val steps = 24
+            val stops = FloatArray(steps + 1)
+            val colors = IntArray(steps + 1)
+            val span = (hf - startPx).coerceAtLeast(1f)
+            for (i in 0..steps) {
+                val yNorm = i.toFloat() / steps.toFloat()
+                stops[i] = yNorm
+                val distPx = if (edge == BlurEdge.TOP) (1f - yNorm) * hf else yNorm * hf
+                val u = ((distPx - startPx) / span).coerceIn(0f, 1f)
+                val smooth = u * u * (3f - 2f * u)
+                val alpha = Math.pow(smooth.toDouble(), power).toFloat() * maxAlpha
+                colors[i] = withAlpha(tintColor, alpha)
+            }
+            return Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = LinearGradient(0f, 0f, 0f, hf, colors, stops, Shader.TileMode.CLAMP)
             }
         }
 
@@ -129,73 +171,33 @@ class MainActivity : AppCompatActivity() {
             lastH = h
             val hf = h.toFloat().coerceAtLeast(1f)
             val d = resources.displayMetrics.density
+            bleedPx = (32f * d).toInt()
+            val recH = h + bleedPx
 
-            if (edge == BlurEdge.TOP) {
-                softMaskPaint = makeMaskPaint(hf, floatArrayOf(0f, 0.72f, 1f), floatArrayOf(1f, 1f, 0f))
-                midMaskPaint = makeMaskPaint(hf, floatArrayOf(0f, 0.46f, 0.86f, 1f), floatArrayOf(1f, 1f, 0f, 0f))
-                strongMaskPaint = makeMaskPaint(hf, floatArrayOf(0f, 0.24f, 0.62f, 1f), floatArrayOf(1f, 1f, 0f, 0f))
-                tintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    shader = LinearGradient(
-                        0f, 0f, 0f, hf,
-                        intArrayOf(
-                            withAlpha(tintColor, 0.84f),
-                            withAlpha(tintColor, 0.56f),
-                            withAlpha(tintColor, 0.20f),
-                            withAlpha(tintColor, 0f)
-                        ),
-                        floatArrayOf(0f, 0.46f, 0.78f, 1f),
-                        Shader.TileMode.CLAMP
-                    )
-                }
-                fallbackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    shader = LinearGradient(
-                        0f, 0f, 0f, hf,
-                        intArrayOf(withAlpha(tintColor, 0.96f), withAlpha(tintColor, 0.78f), withAlpha(tintColor, 0f)),
-                        floatArrayOf(0f, 0.68f, 1f),
-                        Shader.TileMode.CLAMP
-                    )
-                }
-            } else {
-                softMaskPaint = makeMaskPaint(hf, floatArrayOf(0f, 0.28f, 1f), floatArrayOf(0f, 1f, 1f))
-                midMaskPaint = makeMaskPaint(hf, floatArrayOf(0f, 0.14f, 0.54f, 1f), floatArrayOf(0f, 0f, 1f, 1f))
-                strongMaskPaint = makeMaskPaint(hf, floatArrayOf(0f, 0.38f, 0.76f, 1f), floatArrayOf(0f, 0f, 1f, 1f))
-                tintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    shader = LinearGradient(
-                        0f, 0f, 0f, hf,
-                        intArrayOf(
-                            withAlpha(tintColor, 0f),
-                            withAlpha(tintColor, 0.22f),
-                            withAlpha(tintColor, 0.58f),
-                            withAlpha(tintColor, 0.88f)
-                        ),
-                        floatArrayOf(0f, 0.22f, 0.54f, 1f),
-                        Shader.TileMode.CLAMP
-                    )
-                }
-                fallbackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    shader = LinearGradient(
-                        0f, 0f, 0f, hf,
-                        intArrayOf(withAlpha(tintColor, 0f), withAlpha(tintColor, 0.80f), withAlpha(tintColor, 0.97f)),
-                        floatArrayOf(0f, 0.32f, 1f),
-                        Shader.TileMode.CLAMP
-                    )
-                }
-            }
+            mask1Paint = makeSmoothMaskPaint(hf, 0f, minOf(44f * d, hf), power = 1.35)
+            mask2Paint = makeSmoothMaskPaint(hf, minOf(16f * d, hf * 0.35f), minOf(62f * d, hf), power = 1.1)
+            mask3Paint = makeSmoothMaskPaint(hf, minOf(32f * d, hf * 0.55f), minOf(82f * d, hf), power = 1.0)
+            mask4Paint = makeSmoothMaskPaint(hf, minOf(48f * d, hf * 0.72f), minOf(102f * d, hf), power = 1.0)
+            tintPaint = makeSmoothTintPaint(hf, minOf(14f * d, hf * 0.25f), maxAlpha = 0.95f, power = 1.35)
+            fallbackPaint = makeSmoothTintPaint(hf, 0f, maxAlpha = 0.97f, power = 1.2)
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 val src = (sourceNodeObj as? RenderNode) ?: RenderNode("blurSrc").also { sourceNodeObj = it }
-                val soft = (softNodeObj as? RenderNode) ?: RenderNode("blurSoft").also { softNodeObj = it }
-                val mid = (midNodeObj as? RenderNode) ?: RenderNode("blurMid").also { midNodeObj = it }
-                val strong = (strongNodeObj as? RenderNode) ?: RenderNode("blurStrong").also { strongNodeObj = it }
+                val b1 = (band1NodeObj as? RenderNode) ?: RenderNode("blurB1").also { band1NodeObj = it }
+                val b2 = (band2NodeObj as? RenderNode) ?: RenderNode("blurB2").also { band2NodeObj = it }
+                val b3 = (band3NodeObj as? RenderNode) ?: RenderNode("blurB3").also { band3NodeObj = it }
+                val b4 = (band4NodeObj as? RenderNode) ?: RenderNode("blurB4").also { band4NodeObj = it }
 
-                src.setPosition(0, 0, w, h)
-                soft.setPosition(0, 0, w, h)
-                mid.setPosition(0, 0, w, h)
-                strong.setPosition(0, 0, w, h)
+                src.setPosition(0, 0, w, recH)
+                b1.setPosition(0, 0, w, recH)
+                b2.setPosition(0, 0, w, recH)
+                b3.setPosition(0, 0, w, recH)
+                b4.setPosition(0, 0, w, recH)
 
-                soft.setRenderEffect(RenderEffect.createBlurEffect(7f * d, 7f * d, Shader.TileMode.CLAMP))
-                mid.setRenderEffect(RenderEffect.createBlurEffect(16f * d, 16f * d, Shader.TileMode.CLAMP))
-                strong.setRenderEffect(RenderEffect.createBlurEffect(28f * d, 28f * d, Shader.TileMode.CLAMP))
+                b1.setRenderEffect(RenderEffect.createBlurEffect(2.2f * d, 2.2f * d, Shader.TileMode.CLAMP))
+                b2.setRenderEffect(RenderEffect.createBlurEffect(6.0f * d, 6.0f * d, Shader.TileMode.CLAMP))
+                b3.setRenderEffect(RenderEffect.createBlurEffect(13.0f * d, 13.0f * d, Shader.TileMode.CLAMP))
+                b4.setRenderEffect(RenderEffect.createBlurEffect(24.0f * d, 24.0f * d, Shader.TileMode.CLAMP))
             }
         }
 
@@ -212,19 +214,22 @@ class MainActivity : AppCompatActivity() {
                 sourceView.height > 0
             ) {
                 val src = sourceNodeObj as? RenderNode
-                val soft = softNodeObj as? RenderNode
-                val mid = midNodeObj as? RenderNode
-                val strong = strongNodeObj as? RenderNode
-                if (src != null && soft != null && mid != null && strong != null) {
+                val b1 = band1NodeObj as? RenderNode
+                val b2 = band2NodeObj as? RenderNode
+                val b3 = band3NodeObj as? RenderNode
+                val b4 = band4NodeObj as? RenderNode
+                if (src != null && b1 != null && b2 != null && b3 != null && b4 != null) {
                     try {
                         getLocationInWindow(myLoc)
                         sourceView.getLocationInWindow(srcLoc)
                         val dx = (srcLoc[0] - myLoc[0]).toFloat()
                         val dy = (srcLoc[1] - myLoc[1]).toFloat()
+                        val recH = h + bleedPx
+                        val yShift = if (edge == BlurEdge.BOTTOM) bleedPx.toFloat() else 0f
 
-                        val rec = src.beginRecording(w, h)
+                        val rec = src.beginRecording(w, recH)
                         rec.drawColor(tintColor)
-                        rec.translate(dx, dy)
+                        rec.translate(dx, dy + yShift)
                         isCapturingBlurSource = true
                         try {
                             sourceView.draw(rec)
@@ -234,18 +239,26 @@ class MainActivity : AppCompatActivity() {
                         src.endRecording()
 
                         fun drawBlurBand(node: RenderNode, maskPaint: Paint) {
-                            val bRec = node.beginRecording(w, h)
+                            val bRec = node.beginRecording(w, recH)
                             bRec.drawRenderNode(src)
                             node.endRecording()
                             val save = canvas.saveLayer(0f, 0f, w.toFloat(), h.toFloat(), null)
-                            canvas.drawRenderNode(node)
+                            if (yShift != 0f) {
+                                canvas.save()
+                                canvas.translate(0f, -yShift)
+                                canvas.drawRenderNode(node)
+                                canvas.restore()
+                            } else {
+                                canvas.drawRenderNode(node)
+                            }
                             canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), maskPaint)
                             canvas.restoreToCount(save)
                         }
 
-                        drawBlurBand(soft, softMaskPaint!!)
-                        drawBlurBand(mid, midMaskPaint!!)
-                        drawBlurBand(strong, strongMaskPaint!!)
+                        drawBlurBand(b1, mask1Paint!!)
+                        drawBlurBand(b2, mask2Paint!!)
+                        drawBlurBand(b3, mask3Paint!!)
+                        drawBlurBand(b4, mask4Paint!!)
                         canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), tintPaint!!)
                         return
                     } catch (_: Throwable) {
@@ -592,6 +605,8 @@ class MainActivity : AppCompatActivity() {
         // Quick Chips (в режиме Агента)
         val chipsScroll = HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
+            isHorizontalFadingEdgeEnabled = true
+            setFadingEdgeLength(dp(24))
             setPadding(0, 0, 0, dp(8))
         }
         val chipsRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
@@ -753,7 +768,7 @@ class MainActivity : AppCompatActivity() {
             val topBarH = topOverlay.height
             val botBarH = bottomOverlay.height
             if (topBarH > 0) {
-                val targetTopBlurH = topBarH + dp(22)
+                val targetTopBlurH = topBarH + dp(38)
                 val lp = topBlurView.layoutParams
                 if (lp.height != targetTopBlurH) {
                     lp.height = targetTopBlurH
@@ -761,15 +776,15 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             if (botBarH > 0) {
-                val targetBotBlurH = botBarH + dp(22)
+                val targetBotBlurH = botBarH + dp(38)
                 val lp = bottomBlurView.layoutParams
                 if (lp.height != targetBotBlurH) {
                     lp.height = targetBotBlurH
                     bottomBlurView.layoutParams = lp
                 }
             }
-            val topPad = (topBarH + dp(8)).coerceAtLeast(dp(68))
-            val botPad = (botBarH + dp(10)).coerceAtLeast(dp(68))
+            val topPad = (topBarH + dp(14)).coerceAtLeast(dp(74))
+            val botPad = (botBarH + dp(16)).coerceAtLeast(dp(74))
             if (chatContainer.paddingTop != topPad || chatContainer.paddingBottom != botPad) {
                 chatContainer.setPadding(0, topPad, 0, botPad)
             }
