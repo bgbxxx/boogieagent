@@ -37,9 +37,9 @@ object GeminiChatClient {
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(16, TimeUnit.SECONDS)
         .writeTimeout(12, TimeUnit.SECONDS)
-        .callTimeout(35, TimeUnit.SECONDS)
+        .callTimeout(45, TimeUnit.SECONDS)
         .build()
 
     private fun ts(): String = SimpleDateFormat("HH:mm:ss.SSS", Locale.US).format(Date())
@@ -57,6 +57,8 @@ object GeminiChatClient {
             liveLogSnapshot = logBuf.toString()
         }
 
+        log("[CHAT-REQ] Вы: ${userPrompt.trim()}")
+
         val keys = prefs.getApiKeysList()
         if (keys.isEmpty()) {
             val err = "Не заданы API-ключи Gemini. Открой Настройки (или импортируй бэкап) и добавь хотя бы один ключ."
@@ -69,6 +71,7 @@ object GeminiChatClient {
         val sysPrompt = buildString {
             appendLine("Ты — Niobi, персональный ИИ-ассистент на смартфоне Android. Сейчас включён режим прямого диалога (без управления экраном).")
             appendLine("Текущие дата и время: $nowStr.")
+            appendLine("У тебя подключён поиск Google (google_search): используй его, чтобы проверять факты, дискографии, новости и любые детали, в которых не уверен на 100%. Никогда не выдумывай несуществующие названия или факты; если поиск недоступен и ты не знаешь ответа — скажи об этом прямо.")
             if (mem.isNotEmpty()) {
                 appendLine("Контекст и память о пользователе:")
                 appendLine(mem)
@@ -93,28 +96,36 @@ object GeminiChatClient {
             })
         }
 
-        val payload = JSONObject().apply {
-            put("systemInstruction", JSONObject().apply {
-                put("parts", JSONArray().put(JSONObject().put("text", sysPrompt)))
-            })
-            put("contents", contents)
-            put("safetySettings", JSONArray().apply {
-                listOf(
-                    "HARM_CATEGORY_HARASSMENT",
-                    "HARM_CATEGORY_HATE_SPEECH",
-                    "HARM_CATEGORY_SEXUALLY_EXPLICIT",
-                    "HARM_CATEGORY_DANGEROUS_CONTENT"
-                ).forEach { cat ->
-                    put(JSONObject().apply {
-                        put("category", cat)
-                        put("threshold", "BLOCK_NONE")
-                    })
+        fun buildPayload(useSearch: Boolean): String {
+            return JSONObject().apply {
+                put("systemInstruction", JSONObject().apply {
+                    put("parts", JSONArray().put(JSONObject().put("text", sysPrompt)))
+                })
+                put("contents", contents)
+                if (useSearch) {
+                    put("tools", JSONArray().put(JSONObject().put("google_search", JSONObject())))
                 }
-            })
-            put("generationConfig", JSONObject().apply {
-                put("temperature", 0.7)
-            })
-        }.toString()
+                put("safetySettings", JSONArray().apply {
+                    listOf(
+                        "HARM_CATEGORY_HARASSMENT",
+                        "HARM_CATEGORY_HATE_SPEECH",
+                        "HARM_CATEGORY_SEXUALLY_EXPLICIT",
+                        "HARM_CATEGORY_DANGEROUS_CONTENT"
+                    ).forEach { cat ->
+                        put(JSONObject().apply {
+                            put("category", cat)
+                            put("threshold", "BLOCK_NONE")
+                        })
+                    }
+                })
+                put("generationConfig", JSONObject().apply {
+                    put("temperature", 0.7)
+                })
+            }.toString()
+        }
+
+        val payloadWithSearch = buildPayload(useSearch = true)
+        val payloadNoSearch = buildPayload(useSearch = false)
 
         val primaryModel = prefs.modelName.trim().ifEmpty { "gemini-flash-lite-latest" }
         val nowMs = System.currentTimeMillis()
@@ -131,7 +142,9 @@ object GeminiChatClient {
             "gemini-2.5-flash"
         ).filter { it.isNotEmpty() }.distinct()
         val healthyModels = rawModels.filter { (modelOverloadedUntilMs[it] ?: 0L) <= nowMs }
-        val coolingModels = rawModels.filter { (modelOverloadedUntilMs[it] ?: 0L) > nowMs }
+        val coolingModels = rawModels
+            .filter { (modelOverloadedUntilMs[it] ?: 0L) > nowMs }
+            .sortedBy { modelOverloadedUntilMs[it] ?: 0L }
         val modelsToTry = healthyModels + coolingModels
 
         var lastError = "Неизвестная ошибка сети"
@@ -142,6 +155,7 @@ object GeminiChatClient {
             var notFoundErrors = 0
             var modelNotFound = false
             var timedOut = false
+            var modelAllowsSearch = true
             var gotReply: DirectChatResult? = null
 
             for (attempt in keys.indices) {
@@ -157,103 +171,138 @@ object GeminiChatClient {
                 val effModel = if (isVertex) GeminiKeyValidator.mapModelForVertex(model) else model
                 val url = GeminiKeyValidator.buildGenerateUrl(model, apiKey, stream = true)
                 val tag = if (isVertex) " [vertex]" else ""
-                log("[CHAT-API] -> $effModel$tag ; key=${keyIdx + 1}/${keys.size} ; history=${recent.size}")
-
-                val req = Request.Builder()
-                    .url(url)
-                    .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
-                    .build()
 
                 var shouldDelay = false
-                try {
-                    val startMs = System.currentTimeMillis()
-                    client.newCall(req).execute().use { resp ->
-                        val code = resp.code
-                        val body = resp.body
-                        if (!resp.isSuccessful || body == null) {
-                            val errBody = body?.string().orEmpty()
-                            val errSnippet = errBody.take(260).replace("\n", " ")
-                            log("[CHAT-API] <- HTTP $code (${System.currentTimeMillis() - startMs}ms) ; $effModel ; $errSnippet")
-                            lastError = "HTTP $code ($effModel): $errSnippet"
-                            when (code) {
-                                429 -> {
-                                    rateLimitErrors++
-                                    val isDaily429 = errBody.contains("PerDay", ignoreCase = true) ||
-                                        errBody.contains("daily", ignoreCase = true)
-                                    keyRateLimitedUntilMs[keySlot] = System.currentTimeMillis() +
-                                        if (isDaily429) KEY_DAILY_429_COOLDOWN_MS else KEY_429_COOLDOWN_MS
-                                    shouldDelay = true
+                var attemptSearch = modelAllowsSearch
+                var retryWithoutSearch: Boolean
+
+                do {
+                    retryWithoutSearch = false
+                    val searchTag = if (attemptSearch) "on" else "off"
+                    log("[CHAT-API] -> $effModel$tag ; key=${keyIdx + 1}/${keys.size} ; history=${recent.size} ; search=$searchTag")
+
+                    val req = Request.Builder()
+                        .url(url)
+                        .post((if (attemptSearch) payloadWithSearch else payloadNoSearch).toRequestBody("application/json; charset=utf-8".toMediaType()))
+                        .build()
+
+                    try {
+                        val startMs = System.currentTimeMillis()
+                        client.newCall(req).execute().use { resp ->
+                            val code = resp.code
+                            val body = resp.body
+                            if (!resp.isSuccessful || body == null) {
+                                val errBody = body?.string().orEmpty()
+                                val errSnippet = errBody.take(260).replace("\n", " ")
+                                log("[CHAT-API] <- HTTP $code (${System.currentTimeMillis() - startMs}ms) ; $effModel ; $errSnippet")
+                                val isSearchRejected = attemptSearch && (
+                                    code == 400 ||
+                                        ((code == 403 || code == 429) && (
+                                            errBody.contains("search", ignoreCase = true) ||
+                                                errBody.contains("grounding", ignoreCase = true) ||
+                                                errBody.contains("tool", ignoreCase = true)
+                                            ))
+                                    )
+                                if (isSearchRejected) {
+                                    log("[CHAT-SEARCH] $effModel отклонила google_search (HTTP $code), повторяю без поиска")
+                                    modelAllowsSearch = false
+                                    attemptSearch = false
+                                    retryWithoutSearch = true
+                                    return@use
                                 }
-                                503, 500 -> {
-                                    overloadErrors++
-                                    shouldDelay = true
-                                }
-                                404 -> {
-                                    notFoundErrors++
-                                    if (!isVertex || allVertexKeys || notFoundErrors >= keys.size) {
-                                        modelNotFound = true
+                                lastError = "HTTP $code ($effModel): $errSnippet"
+                                when (code) {
+                                    429 -> {
+                                        rateLimitErrors++
+                                        val isDaily429 = errBody.contains("PerDay", ignoreCase = true) ||
+                                            errBody.contains("daily", ignoreCase = true)
+                                        keyRateLimitedUntilMs[keySlot] = System.currentTimeMillis() +
+                                            if (isDaily429) KEY_DAILY_429_COOLDOWN_MS else KEY_429_COOLDOWN_MS
+                                        shouldDelay = true
+                                    }
+                                    503, 500 -> {
+                                        overloadErrors++
+                                        shouldDelay = true
+                                    }
+                                    404 -> {
+                                        notFoundErrors++
+                                        if (!isVertex || allVertexKeys || notFoundErrors >= keys.size) {
+                                            modelNotFound = true
+                                        }
                                     }
                                 }
+                                return@use
                             }
-                            return@use
-                        }
 
-                        modelOverloadedUntilMs.remove(model)
-                        if (model != primaryModel) {
-                            log("[CHAT-FALLBACK] Ответ от $effModel (основная $primaryModel сохранена)")
-                        }
+                            modelOverloadedUntilMs.remove(model)
+                            if (model != primaryModel) {
+                                log("[CHAT-FALLBACK] Ответ от $effModel (основная $primaryModel сохранена)")
+                            }
 
-                        val acc = StringBuilder()
-                        val rawFallback = StringBuilder()
-                        var gotSse = false
-                        val reader = BufferedReader(InputStreamReader(body.byteStream(), Charsets.UTF_8))
+                            val acc = StringBuilder()
+                            val rawFallback = StringBuilder()
+                            val searchQueries = LinkedHashSet<String>()
+                            val searchSources = LinkedHashSet<String>()
+                            var gotSse = false
+                            val reader = BufferedReader(InputStreamReader(body.byteStream(), Charsets.UTF_8))
 
-                        while (true) {
-                            val line = reader.readLine() ?: break
-                            if (line.startsWith("data:")) {
-                                val dataStr = line.removePrefix("data:").trim()
-                                if (dataStr.isEmpty() || dataStr == "[DONE]") continue
-                                gotSse = true
-                                val chunkText = extractTextFromChunk(dataStr)
-                                if (chunkText.isNotEmpty()) {
-                                    acc.append(chunkText)
+                            while (true) {
+                                val line = reader.readLine() ?: break
+                                if (line.startsWith("data:")) {
+                                    val dataStr = line.removePrefix("data:").trim()
+                                    if (dataStr.isEmpty() || dataStr == "[DONE]") continue
+                                    gotSse = true
+                                    extractGroundingFromChunk(dataStr, searchQueries, searchSources)
+                                    val chunkText = extractTextFromChunk(dataStr)
+                                    if (chunkText.isNotEmpty()) {
+                                        acc.append(chunkText)
+                                        val snapshot = acc.toString()
+                                        withContext(Dispatchers.Main) { onDelta(snapshot) }
+                                    }
+                                } else if (!gotSse) {
+                                    rawFallback.append(line)
+                                }
+                            }
+
+                            if (!gotSse && rawFallback.isNotEmpty()) {
+                                val rawStr = rawFallback.toString()
+                                extractGroundingFromChunk(rawStr, searchQueries, searchSources)
+                                val singleText = extractTextFromChunk(rawStr)
+                                if (singleText.isNotEmpty()) {
+                                    acc.append(singleText)
                                     val snapshot = acc.toString()
                                     withContext(Dispatchers.Main) { onDelta(snapshot) }
                                 }
-                            } else if (!gotSse) {
-                                rawFallback.append(line)
+                            }
+
+                            val finalReply = acc.toString().trim()
+                            if (finalReply.isNotEmpty()) {
+                                if (searchQueries.isNotEmpty()) {
+                                    log("[CHAT-SEARCH] запросы: ${searchQueries.joinToString(" | ")}")
+                                }
+                                if (searchSources.isNotEmpty()) {
+                                    log("[CHAT-SEARCH] источники: ${searchSources.take(5).joinToString(" ; ")}")
+                                }
+                                log("[CHAT-API] <- HTTP 200 (${System.currentTimeMillis() - startMs}ms) ; $effModel ; chars=${finalReply.length}")
+                                log("[CHAT-RESP] Gemini: $finalReply")
+                                gotReply = DirectChatResult(finalReply, logBuf.toString(), isError = false)
+                                return@use
+                            } else {
+                                lastError = "Пустой ответ от модели ($effModel)"
+                                log("[CHAT-WARN] HTTP 200, но текст ответа пуст")
                             }
                         }
-
-                        if (!gotSse && rawFallback.isNotEmpty()) {
-                            val singleText = extractTextFromChunk(rawFallback.toString())
-                            if (singleText.isNotEmpty()) {
-                                acc.append(singleText)
-                                val snapshot = acc.toString()
-                                withContext(Dispatchers.Main) { onDelta(snapshot) }
-                            }
-                        }
-
-                        val finalReply = acc.toString().trim()
-                        if (finalReply.isNotEmpty()) {
-                            log("[CHAT-API] <- HTTP 200 (${System.currentTimeMillis() - startMs}ms) ; $effModel ; chars=${finalReply.length}")
-                            gotReply = DirectChatResult(finalReply, logBuf.toString(), isError = false)
-                            return@use
+                    } catch (e: Exception) {
+                        lastError = e.message ?: "Ошибка соединения"
+                        log("[CHAT-EXC] $effModel ; ${e.javaClass.simpleName}: $lastError")
+                        if (e is java.net.SocketTimeoutException || e is java.io.InterruptedIOException) {
+                            overloadErrors++
+                            timedOut = true
                         } else {
-                            lastError = "Пустой ответ от модели ($effModel)"
-                            log("[CHAT-WARN] HTTP 200, но текст ответа пуст")
+                            shouldDelay = true
                         }
                     }
-                } catch (e: Exception) {
-                    lastError = e.message ?: "Ошибка соединения"
-                    log("[CHAT-EXC] $effModel ; ${e.javaClass.simpleName}: $lastError")
-                    if (e is java.net.SocketTimeoutException || e is java.io.InterruptedIOException) {
-                        overloadErrors++
-                        timedOut = true
-                    } else {
-                        shouldDelay = true
-                    }
-                }
+                } while (retryWithoutSearch)
 
                 gotReply?.let { return@withContext it }
 
@@ -284,7 +333,38 @@ object GeminiChatClient {
         }
 
         val failMsg = "Не удалось получить ответ от Gemini ($lastError)"
+        log("[CHAT-ERR] $failMsg")
         return@withContext DirectChatResult(failMsg, logBuf.toString(), isError = true)
+    }
+
+    private fun extractGroundingFromChunk(
+        jsonStr: String,
+        queriesOut: MutableSet<String>,
+        sourcesOut: MutableSet<String>
+    ) {
+        try {
+            val root = JSONObject(jsonStr)
+            val first = root.optJSONArray("candidates")?.optJSONObject(0) ?: return
+            val gm = first.optJSONObject("groundingMetadata") ?: return
+            val qArr = gm.optJSONArray("webSearchQueries")
+            if (qArr != null) {
+                for (i in 0 until qArr.length()) {
+                    val q = qArr.optString(i, "").trim()
+                    if (q.isNotEmpty()) queriesOut.add(q)
+                }
+            }
+            val chunks = gm.optJSONArray("groundingChunks")
+            if (chunks != null) {
+                for (i in 0 until chunks.length()) {
+                    val web = chunks.optJSONObject(i)?.optJSONObject("web") ?: continue
+                    val title = web.optString("title", "").trim()
+                    val uri = web.optString("uri", "").trim()
+                    if (title.isNotEmpty() || uri.isNotEmpty()) {
+                        sourcesOut.add(if (title.isNotEmpty() && uri.isNotEmpty()) "$title ($uri)" else title.ifEmpty { uri })
+                    }
+                }
+            }
+        } catch (_: Exception) {}
     }
 
     private fun extractTextFromChunk(jsonStr: String): String {
