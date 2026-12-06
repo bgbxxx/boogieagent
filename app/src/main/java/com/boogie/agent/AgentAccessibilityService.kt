@@ -335,12 +335,25 @@ class AgentAccessibilityService : AccessibilityService() {
     private suspend fun ensureMiniWindowIfNeeded() {
         val mode = AgentState.windowMode
         if (mode == WindowMode.FULLSCREEN) return
-        val root = getActiveRootWindow() ?: return
+        var root = getActiveRootWindow() ?: return
         val pkg = root.packageName?.toString() ?: ""
         if (pkg.isEmpty() || pkg == packageName || RomAdapter.isLauncherPackage(pkg) || pkg.contains("systemui")) return
 
-        val rect = Rect()
+        var rect = Rect()
         root.getBoundsInScreen(rect)
+        if (isWindowFloating(rect)) {
+            delay(420L)
+            val settledRoot = getActiveRootWindow()
+            val settledPkg = settledRoot?.packageName?.toString() ?: ""
+            if (settledRoot != null && settledPkg == pkg) {
+                val settledRect = Rect().also { settledRoot.getBoundsInScreen(it) }
+                if (settledRect != rect) {
+                    AgentState.addDetailedOnly("[MINI] Анимация запуска ($pkg): ${rect.left},${rect.top}-${rect.right},${rect.bottom} -> ${settledRect.left},${settledRect.top}-${settledRect.right},${settledRect.bottom}")
+                }
+                root = settledRoot
+                rect = settledRect
+            }
+        }
         if (mode == WindowMode.FREEFORM) {
             if (isWindowFloating(rect)) {
                 lastMiniWindowBounds = rect
@@ -430,23 +443,31 @@ class AgentAccessibilityService : AccessibilityService() {
             val idLow = (n.viewIdResourceName ?: "").lowercase()
             return idLow.contains("status_bar") || idLow.contains("navigation_bar") ||
                 idLow.contains("notification_icon") || idLow.contains("system_icon") ||
-                idLow.contains("mobile_") || idLow.contains("cutout") || idLow.contains("clock")
+                idLow.contains("mobile_") || idLow.contains("cutout") || idLow.contains("clock") ||
+                idLow.contains("gesture_bar")
         }
 
         fun scanAllRecents(): List<AccessibilityNodeInfo> {
             val all = mutableListOf<AccessibilityNodeInfo>()
+            val scannedWinIds = HashSet<Int>()
             val wins = windows ?: emptyList()
             for (w in wins) {
                 val wRoot = w.root ?: continue
                 val wPkg = wRoot.packageName?.toString() ?: ""
                 if (wPkg == packageName || wPkg == pkg) continue
                 val wr = Rect().also { w.getBoundsInScreen(it) }
-                val isThinSysBar = wPkg.contains("systemui") && wr.height() < (dm.heightPixels * 0.16f).toInt()
-                if (isThinSysBar) continue
+                val isTopStatusBar = wPkg.contains("systemui") && wr.top <= 20 && wr.height() < (dm.heightPixels * 0.08f).toInt()
+                val isBottomNavBar = wPkg.contains("systemui") && wr.bottom >= dm.heightPixels - 20 && wr.height() < (dm.heightPixels * 0.08f).toInt()
+                if (isTopStatusBar || isBottomNavBar) continue
+                scannedWinIds.add(w.id)
                 collectRecentsNodes(wRoot, all)
             }
-            if (all.isEmpty()) {
-                collectRecentsNodes(rootInActiveWindow, all)
+            val activeRoot = rootInActiveWindow
+            if (activeRoot != null && activeRoot.windowId !in scannedWinIds) {
+                val aPkg = activeRoot.packageName?.toString() ?: ""
+                if (aPkg.isNotEmpty() && aPkg != packageName && aPkg != pkg) {
+                    collectRecentsNodes(activeRoot, all)
+                }
             }
             return all.filterNot { isSystemBarNode(it) }
         }
@@ -542,15 +563,23 @@ class AgentAccessibilityService : AccessibilityService() {
 
             if (menuBtn != null) {
                 val mr = Rect().also { menuBtn.getBoundsInScreen(it) }
-                AgentState.addDetailedOnly("[MINI] Жму заголовок/меню карточки (${rom.displayName}): id=${menuBtn.viewIdResourceName} desc=${menuBtn.contentDescription} txt=${menuBtn.text} (${mr.left},${mr.top}-${mr.right},${mr.bottom})")
                 val idLow = (menuBtn.viewIdResourceName ?: "").lowercase()
-                if (idLow.contains("oplus_task_header") && !menuBtn.isClickable && mr.width() > 260) {
+                if (idLow.contains("vivo.recents")) {
+                    val tapX = (mr.left + minOf((mr.width() * 0.30f).toInt(), 120)).coerceIn(mr.left + 12, (mr.right - 12).coerceAtLeast(mr.left + 12))
+                    val tapY = mr.centerY()
+                    AgentState.addDetailedOnly("[MINI] Жест-тап по заголовку (${rom.displayName}): id=${menuBtn.viewIdResourceName} click=${menuBtn.isClickable} txt=${menuBtn.text} (${mr.left},${mr.top}-${mr.right},${mr.bottom}) -> ($tapX,$tapY)")
+                    dispatchGestureTapSuspend(tapX, tapY)
+                    delay(650L)
+                } else if (idLow.contains("oplus_task_header") && !menuBtn.isClickable && mr.width() > 260) {
+                    AgentState.addDetailedOnly("[MINI] Жму заголовок/меню карточки (${rom.displayName}): id=${menuBtn.viewIdResourceName} desc=${menuBtn.contentDescription} txt=${menuBtn.text} (${mr.left},${mr.top}-${mr.right},${mr.bottom})")
                     dispatchGestureTapSuspend((mr.right - 44).coerceAtLeast(mr.centerX()), mr.centerY())
+                    delay(550L)
                 } else {
+                    AgentState.addDetailedOnly("[MINI] Жму заголовок/меню карточки (${rom.displayName}): id=${menuBtn.viewIdResourceName} desc=${menuBtn.contentDescription} txt=${menuBtn.text} (${mr.left},${mr.top}-${mr.right},${mr.bottom})")
                     clickNodeOrBounds(menuBtn)
+                    delay(550L)
                 }
                 openedSubMenu = true
-                delay(550L)
                 nodes = scanAllRecents()
                 smallBtn = findSmallWindowBtn(nodes)
             } else if (rom.tryCardLongPressInRecents) {
@@ -597,17 +626,21 @@ class AgentAccessibilityService : AccessibilityService() {
                 "[$idShort, t=$t, d=$d, c=${if (n.isClickable) 1 else 0}, ${r.left},${r.top}-${r.right},${r.bottom}]"
             }
             AgentState.addDetailedOnly("[MINI] Кнопка мини-окна не найдена в Recents (${rom.shortTag}). Узлы: $dumpSample")
-            performGlobalAction(GLOBAL_ACTION_BACK)
-            delay(380L)
+            AgentState.addDetailedOnly("[MINI] Окна после тапа: ${describeOpenWindows()}")
             var curPkg = getActiveRootWindow()?.packageName?.toString() ?: ""
-            if (openedSubMenu && curPkg != pkg && !RomAdapter.isLauncherPackage(curPkg)) {
+            if (curPkg != pkg) {
                 performGlobalAction(GLOBAL_ACTION_BACK)
                 delay(380L)
                 curPkg = getActiveRootWindow()?.packageName?.toString() ?: ""
-            }
-            if (curPkg != pkg) {
-                launchAppSmart(pkg)
-                delay(450L)
+                if (openedSubMenu && curPkg != pkg && !RomAdapter.isLauncherPackage(curPkg)) {
+                    performGlobalAction(GLOBAL_ACTION_BACK)
+                    delay(380L)
+                    curPkg = getActiveRootWindow()?.packageName?.toString() ?: ""
+                }
+                if (curPkg != pkg) {
+                    launchAppSmart(pkg)
+                    delay(450L)
+                }
             }
         }
     }
