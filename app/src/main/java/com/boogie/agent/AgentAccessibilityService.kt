@@ -68,6 +68,7 @@ class AgentAccessibilityService : AccessibilityService() {
     private var lastStepWasPassiveWait: Boolean = false
     private var lastStepWasBlocked: Boolean = false
     private var sameUiStreak: Int = 0
+    private var openedNotificationsInGoal: Boolean = false
     @Volatile private var modeChangedAtMs: Long = 0L
     @Volatile private var userMiniWindowPauseUntilMs: Long = 0L
     @Volatile private var isAgentPerformingAction: Boolean = false
@@ -1322,6 +1323,7 @@ class AgentAccessibilityService : AccessibilityService() {
             lastStepWasPassiveWait = false
         lastStepWasBlocked = false
         sameUiStreak = 0
+        openedNotificationsInGoal = false
             pendingMiniWindowApply = false
             lastScreenDumpMs = 0L
             val (cleanGoal, payload) = extractAttachedPayload(goal)
@@ -1596,6 +1598,7 @@ class AgentAccessibilityService : AccessibilityService() {
                 lastScreenDumpMs = System.currentTimeMillis()
                 prevStepUiJson = uiJson
             }
+            if (activePkg == "com.android.systemui") openedNotificationsInGoal = true
             val isCanvasGame = activePkg.lowercase().let { it.contains("chess") || it.contains("lichess") }
             val needVision = forceNextVision || isCanvasGame || uiUnchanged || nodeCount < 2 || hasBlindListRows || (isBrowser && informativeTextCount < 4)
             forceNextVision = false
@@ -2053,6 +2056,7 @@ while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMi
             }
             "notifications", "open_notifications" -> {
                 val ok = performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS)
+                if (ok) openedNotificationsInGoal = true
                 forceNextVision = true
                 AgentState.addLog(if (ok) "Открыл шторку уведомлений" else "Не удалось открыть шторку уведомлений")
                 delay(550L)
@@ -2060,6 +2064,13 @@ while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMi
             }
             "done" -> {
                 val goalL = AgentState.currentGoal.lowercase()
+                if (goalL.contains("шторк") && !openedNotificationsInGoal && blockedPrematureDoneCount < 2) {
+                    blockedPrematureDoneCount++
+                    forceNextVision = true
+                    AgentState.addDetailedOnly("[GUARD] Заблокирован преждевременный done: не открыта шторка ($blockedPrematureDoneCount/2)")
+                    AgentState.addLog("СИСТЕМА: Ты ещё НЕ открывал шторку уведомлений! В задаче требуется проверить её — вызови {\"action\":\"notifications\"}, посмотри содержимое и только потом завершай задачу.")
+                    return true
+                }
                 val curRootDone = getActiveRootWindow()
                 val curPkgDone = (curRootDone?.packageName?.toString() ?: "").lowercase()
                 if (curPkgDone.contains("chess") && blockedPrematureDoneCount < 3) {
