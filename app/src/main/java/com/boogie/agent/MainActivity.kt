@@ -707,14 +707,15 @@ class MainActivity : AppCompatActivity() {
         }
         session.messages.forEach { msg ->
             if (msg.role == "user") {
-                appendUserBubble(msg.body)
+                appendUserBubble(msg.body, animate = false)
             } else {
                 appendAgentCard(
                     msg.header.ifBlank { "Отчёт о выполнении" },
                     msg.body,
                     showCopyLogs = msg.detailedLogs.isNotBlank(),
                     frozenLogs = msg.detailedLogs,
-                    showCopyText = true
+                    showCopyText = true,
+                    animate = false
                 )
             }
         }
@@ -788,7 +789,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun appendUserBubble(text: String) {
+    private fun appendUserBubble(text: String, animate: Boolean = true) {
         val promptText = text
         val wrapper = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -822,7 +823,27 @@ class MainActivity : AppCompatActivity() {
         }
         wrapper.addView(copyBtn)
         wrapper.addView(bubble)
+        if (animate) {
+            wrapper.alpha = 0f
+            wrapper.translationY = dp(34).toFloat()
+            wrapper.scaleX = 0.95f
+            wrapper.scaleY = 0.95f
+        }
         chatContainer.addView(wrapper)
+        if (animate) {
+            wrapper.post {
+                wrapper.pivotX = (wrapper.width - dp(18)).toFloat().coerceAtLeast(1f)
+                wrapper.pivotY = wrapper.height.toFloat().coerceAtLeast(1f)
+                wrapper.animate()
+                    .alpha(1f)
+                    .translationY(0f)
+                    .scaleX(1f)
+                    .scaleY(1f)
+                    .setDuration(350L)
+                    .setInterpolator(android.view.animation.OvershootInterpolator(1.35f))
+                    .start()
+            }
+        }
         scrollToBottom()
     }
 
@@ -838,9 +859,10 @@ class MainActivity : AppCompatActivity() {
         body: String,
         showCopyLogs: Boolean = false,
         frozenLogs: String? = null,
-        showCopyText: Boolean = showCopyLogs
+        showCopyText: Boolean = showCopyLogs,
+        animate: Boolean = true
     ) {
-        createAgentCardViews(header, body, showCopyLogs, frozenLogs, showCopyText)
+        createAgentCardViews(header, body, showCopyLogs, frozenLogs, showCopyText, animate)
     }
 
     private fun createAgentCardViews(
@@ -848,7 +870,8 @@ class MainActivity : AppCompatActivity() {
         body: String,
         showCopyLogs: Boolean,
         initialFrozenLogs: String? = null,
-        showCopyText: Boolean = showCopyLogs
+        showCopyText: Boolean = showCopyLogs,
+        animate: Boolean = true
     ): Triple<TextView, TextView, (String) -> Unit> {
         var frozenLogsSnapshot: String? = initialFrozenLogs
         val card = LinearLayout(this).apply {
@@ -965,7 +988,27 @@ class MainActivity : AppCompatActivity() {
             card.addView(actionsScroll)
         }
 
+        if (animate) {
+            card.alpha = 0f
+            card.translationY = dp(34).toFloat()
+            card.scaleX = 0.95f
+            card.scaleY = 0.95f
+        }
         chatContainer.addView(card)
+        if (animate) {
+            card.post {
+                card.pivotX = dp(18).toFloat()
+                card.pivotY = card.height.toFloat().coerceAtLeast(1f)
+                card.animate()
+                    .alpha(1f)
+                    .translationY(0f)
+                    .scaleX(1f)
+                    .scaleY(1f)
+                    .setDuration(380L)
+                    .setInterpolator(android.view.animation.OvershootInterpolator(1.35f))
+                    .start()
+            }
+        }
         scrollToBottom()
         return Triple(headerTv, bodyTv) { snapshot -> frozenLogsSnapshot = snapshot }
     }
