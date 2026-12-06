@@ -1469,6 +1469,11 @@ class MainActivity : AppCompatActivity() {
         hideKeyboard()
         isFocusMenuOpen = true
 
+        // Сбрасываем возможный масштаб от applySpringTouch до замера координат
+        item.bubbleView.animate().cancel()
+        item.bubbleView.scaleX = 1f
+        item.bubbleView.scaleY = 1f
+
         // Мягкий блюр всего интерфейса на Android 12+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val r = dp(18).toFloat()
@@ -1485,6 +1490,8 @@ class MainActivity : AppCompatActivity() {
         val origH = item.bubbleView.height.coerceAtLeast(dp(40))
 
         focusOverlay.removeAllViews()
+        focusOverlay.clipChildren = false
+        focusOverlay.clipToPadding = false
         focusOverlay.visibility = View.VISIBLE
 
         val scrim = View(this).apply {
@@ -1500,12 +1507,7 @@ class MainActivity : AppCompatActivity() {
         scrim.animate().alpha(1f).setDuration(200L).start()
 
         // Чёткая копия сообщения поверх блюра с включённым выделением текста
-        val maxPreviewH = (contentRoot.height * 0.50f).toInt().coerceAtLeast(dp(180))
-        val previewScroll = ScrollView(this).apply {
-            isVerticalScrollBarEnabled = false
-            overScrollMode = View.OVER_SCROLL_NEVER
-        }
-
+        val maxPreviewH = (contentRoot.height * 0.52f).toInt().coerceAtLeast(dp(180))
         val previewBubble: View = if (item.isUser) {
             TextView(this).apply {
                 text = item.getBody()
@@ -1526,7 +1528,7 @@ class MainActivity : AppCompatActivity() {
         } else {
             LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
-                setPadding(dp(16), dp(14), dp(16), dp(14))
+                setPadding(dp(16), dp(13), dp(16), dp(13))
                 background = GradientDrawable().apply {
                     setColor(pal.surfaceContainer)
                     cornerRadii = floatArrayOf(
@@ -1541,7 +1543,7 @@ class MainActivity : AppCompatActivity() {
                     textSize = 13f
                     typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
                     setTextColor(pal.primary)
-                    setPadding(0, 0, 0, dp(6))
+                    setPadding(0, 0, 0, dp(5))
                 })
                 addView(TextView(this@MainActivity).apply {
                     text = item.getBody()
@@ -1553,13 +1555,29 @@ class MainActivity : AppCompatActivity() {
                 })
             }
         }
-        previewScroll.addView(previewBubble)
 
-        val previewH = minOf(origH, maxPreviewH)
+        previewBubble.measure(
+            View.MeasureSpec.makeMeasureSpec(origW, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+        )
+        val actualBubbleH = previewBubble.measuredHeight.coerceAtLeast(origH)
+        val needsScroll = actualBubbleH > maxPreviewH
+        val previewH = if (needsScroll) maxPreviewH else actualBubbleH
+
         val previewHolder = FrameLayout(this).apply {
             elevation = dp(10).toFloat()
-            layoutParams = FrameLayout.LayoutParams(origW, previewH)
-            addView(previewScroll, FrameLayout.LayoutParams(origW, FrameLayout.LayoutParams.WRAP_CONTENT))
+            clipChildren = false
+            clipToPadding = false
+            if (needsScroll) {
+                val previewScroll = ScrollView(this@MainActivity).apply {
+                    isVerticalScrollBarEnabled = false
+                    overScrollMode = View.OVER_SCROLL_NEVER
+                    addView(previewBubble, FrameLayout.LayoutParams(origW, FrameLayout.LayoutParams.WRAP_CONTENT))
+                }
+                addView(previewScroll, FrameLayout.LayoutParams(origW, previewH))
+            } else {
+                addView(previewBubble, FrameLayout.LayoutParams(origW, FrameLayout.LayoutParams.WRAP_CONTENT))
+            }
         }
 
         // Компактное меню действий
@@ -1637,8 +1655,8 @@ class MainActivity : AppCompatActivity() {
         val menuW = menuCard.measuredWidth.coerceAtLeast(dp(210))
         val menuH = menuCard.measuredHeight
         val gap = dp(10)
-        val safeTop = dp(24)
-        val safeBottom = contentRoot.height - dp(24)
+        val safeTop = dp(20)
+        val safeBottom = contentRoot.height - dp(20)
 
         var targetBubbleY = origY.coerceAtLeast(safeTop)
         if (targetBubbleY + previewH + gap + menuH > safeBottom) {
@@ -1651,11 +1669,17 @@ class MainActivity : AppCompatActivity() {
             origX.coerceIn(dp(16), contentRoot.width - menuW - dp(16))
         }
 
-        previewHolder.x = origX.toFloat()
-        previewHolder.y = origY.toFloat()
-        menuCard.layoutParams = FrameLayout.LayoutParams(menuW, ViewGroup.LayoutParams.WRAP_CONTENT)
-        menuCard.x = menuX.toFloat()
-        menuCard.y = menuY.toFloat()
+        previewHolder.layoutParams = FrameLayout.LayoutParams(
+            origW,
+            if (needsScroll) previewH else ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply {
+            leftMargin = origX
+            topMargin = targetBubbleY
+        }
+        menuCard.layoutParams = FrameLayout.LayoutParams(menuW, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            leftMargin = menuX
+            topMargin = menuY
+        }
 
         focusHiddenBubble = item.bubbleView
         item.bubbleView.alpha = 0f
@@ -1663,8 +1687,9 @@ class MainActivity : AppCompatActivity() {
         focusOverlay.addView(previewHolder)
         focusOverlay.addView(menuCard)
 
+        previewHolder.translationY = (origY - targetBubbleY).toFloat()
         previewHolder.animate()
-            .y(targetBubbleY.toFloat())
+            .translationY(0f)
             .scaleX(1.015f)
             .scaleY(1.015f)
             .setDuration(240L)
