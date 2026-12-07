@@ -1,27 +1,430 @@
 package com.boogie.agent
 
+import android.animation.ValueAnimator
+import android.annotation.SuppressLint
+import android.content.Context
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
+import android.graphics.RadialGradient
+import android.graphics.RectF
+import android.graphics.RenderEffect
+import android.graphics.RenderNode
+import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.appcompat.app.AlertDialog
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 import android.graphics.drawable.GradientDrawable
+import android.os.Build
 import android.os.Bundle
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.animation.OvershootInterpolator
 import android.widget.*
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
-import com.google.android.material.switchmaterial.SwitchMaterial
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 class SettingsActivity : AppCompatActivity() {
     private var apiKeysSummaryTv: TextView? = null
+    private var isCapturingBlurSource: Boolean = false
+
+    private enum class BlurEdge { TOP, BOTTOM }
+
+    private inner class ObservableSettingsContainer(ctx: Context) : LinearLayout(ctx) {
+        var onFrameDrawn: (() -> Unit)? = null
+        override fun dispatchDraw(canvas: Canvas) {
+            super.dispatchDraw(canvas)
+            if (!isCapturingBlurSource) {
+                onFrameDrawn?.invoke()
+            }
+        }
+    }
+
+    private inner class SettingsProgressiveBlurView(
+        ctx: Context,
+        private val edge: BlurEdge,
+        private val sourceView: View,
+        private val tintColor: Int
+    ) : View(ctx) {
+        private var lastW = 0
+        private var lastH = 0
+        private var bleedPx = 0
+        private val myLoc = IntArray(2)
+        private val srcLoc = IntArray(2)
+
+        private var sourceNodeObj: Any? = null
+        private var band1NodeObj: Any? = null
+        private var band2NodeObj: Any? = null
+        private var band3NodeObj: Any? = null
+        private var band4NodeObj: Any? = null
+
+        private var mask1Paint: Paint? = null
+        private var mask2Paint: Paint? = null
+        private var mask3Paint: Paint? = null
+        private var mask4Paint: Paint? = null
+        private var tintPaint: Paint? = null
+        private var fallbackPaint: Paint? = null
+
+        private fun withAlpha(color: Int, a: Float): Int {
+            val alphaInt = (a * 255f).toInt().coerceIn(0, 255)
+            return Color.argb(alphaInt, Color.red(color), Color.green(color), Color.blue(color))
+        }
+
+        private fun makeSmoothMaskPaint(
+            hf: Float,
+            startPx: Float,
+            endPx: Float,
+            power: Double = 1.0
+        ): Paint {
+            val steps = 24
+            val stops = FloatArray(steps + 1)
+            val colors = IntArray(steps + 1)
+            val span = (endPx - startPx).coerceAtLeast(1f)
+            for (i in 0..steps) {
+                val yNorm = i.toFloat() / steps.toFloat()
+                stops[i] = yNorm
+                val distPx = if (edge == BlurEdge.TOP) (1f - yNorm) * hf else yNorm * hf
+                val u = ((distPx - startPx) / span).coerceIn(0f, 1f)
+                val smooth = u * u * (3f - 2f * u)
+                val eased = if (power == 1.0) smooth else Math.pow(smooth.toDouble(), power).toFloat()
+                colors[i] = Color.argb((eased * 255f).toInt().coerceIn(0, 255), 0, 0, 0)
+            }
+            return Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
+                shader = LinearGradient(0f, 0f, 0f, hf, colors, stops, Shader.TileMode.CLAMP)
+            }
+        }
+
+        private fun makeSmoothTintPaint(
+            hf: Float,
+            startPx: Float,
+            maxAlpha: Float,
+            power: Double
+        ): Paint {
+            val steps = 24
+            val stops = FloatArray(steps + 1)
+            val colors = IntArray(steps + 1)
+            val span = (hf - startPx).coerceAtLeast(1f)
+            for (i in 0..steps) {
+                val yNorm = i.toFloat() / steps.toFloat()
+                stops[i] = yNorm
+                val distPx = if (edge == BlurEdge.TOP) (1f - yNorm) * hf else yNorm * hf
+                val u = ((distPx - startPx) / span).coerceIn(0f, 1f)
+                val smooth = u * u * (3f - 2f * u)
+                val alpha = Math.pow(smooth.toDouble(), power).toFloat() * maxAlpha
+                colors[i] = withAlpha(tintColor, alpha)
+            }
+            return Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = LinearGradient(0f, 0f, 0f, hf, colors, stops, Shader.TileMode.CLAMP)
+            }
+        }
+
+        @SuppressLint("NewApi")
+        private fun ensureResources(w: Int, h: Int) {
+            if (w == lastW && h == lastH && tintPaint != null) return
+            lastW = w
+            lastH = h
+            val hf = h.toFloat().coerceAtLeast(1f)
+            val d = resources.displayMetrics.density
+            bleedPx = (32f * d).toInt()
+            val recH = h + bleedPx
+
+            mask1Paint = makeSmoothMaskPaint(hf, 0f, minOf(44f * d, hf), power = 1.35)
+            mask2Paint = makeSmoothMaskPaint(hf, minOf(16f * d, hf * 0.35f), minOf(62f * d, hf), power = 1.1)
+            mask3Paint = makeSmoothMaskPaint(hf, minOf(32f * d, hf * 0.55f), minOf(82f * d, hf), power = 1.0)
+            mask4Paint = makeSmoothMaskPaint(hf, minOf(48f * d, hf * 0.72f), minOf(102f * d, hf), power = 1.0)
+            tintPaint = makeSmoothTintPaint(hf, minOf(14f * d, hf * 0.25f), maxAlpha = 0.95f, power = 1.35)
+            fallbackPaint = makeSmoothTintPaint(hf, 0f, maxAlpha = 0.97f, power = 1.2)
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val src = (sourceNodeObj as? RenderNode) ?: RenderNode("setBlurSrc").also { sourceNodeObj = it }
+                val b1 = (band1NodeObj as? RenderNode) ?: RenderNode("setBlurB1").also { band1NodeObj = it }
+                val b2 = (band2NodeObj as? RenderNode) ?: RenderNode("setBlurB2").also { band2NodeObj = it }
+                val b3 = (band3NodeObj as? RenderNode) ?: RenderNode("setBlurB3").also { band3NodeObj = it }
+                val b4 = (band4NodeObj as? RenderNode) ?: RenderNode("setBlurB4").also { band4NodeObj = it }
+
+                src.setPosition(0, 0, w, recH)
+                b1.setPosition(0, 0, w, recH)
+                b2.setPosition(0, 0, w, recH)
+                b3.setPosition(0, 0, w, recH)
+                b4.setPosition(0, 0, w, recH)
+
+                b1.setRenderEffect(RenderEffect.createBlurEffect(2.2f * d, 2.2f * d, Shader.TileMode.CLAMP))
+                b2.setRenderEffect(RenderEffect.createBlurEffect(6.0f * d, 6.0f * d, Shader.TileMode.CLAMP))
+                b3.setRenderEffect(RenderEffect.createBlurEffect(13.0f * d, 13.0f * d, Shader.TileMode.CLAMP))
+                b4.setRenderEffect(RenderEffect.createBlurEffect(24.0f * d, 24.0f * d, Shader.TileMode.CLAMP))
+            }
+        }
+
+        @SuppressLint("NewApi")
+        override fun onDraw(canvas: Canvas) {
+            val w = width
+            val h = height
+            if (w <= 0 || h <= 0) return
+            ensureResources(w, h)
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                canvas.isHardwareAccelerated &&
+                sourceView.width > 0 &&
+                sourceView.height > 0
+            ) {
+                val src = sourceNodeObj as? RenderNode
+                val b1 = band1NodeObj as? RenderNode
+                val b2 = band2NodeObj as? RenderNode
+                val b3 = band3NodeObj as? RenderNode
+                val b4 = band4NodeObj as? RenderNode
+                if (src != null && b1 != null && b2 != null && b3 != null && b4 != null) {
+                    try {
+                        getLocationInWindow(myLoc)
+                        sourceView.getLocationInWindow(srcLoc)
+                        val dx = (srcLoc[0] - myLoc[0]).toFloat()
+                        val dy = (srcLoc[1] - myLoc[1]).toFloat()
+                        val recH = h + bleedPx
+                        val yShift = if (edge == BlurEdge.BOTTOM) bleedPx.toFloat() else 0f
+
+                        val rec = src.beginRecording(w, recH)
+                        rec.drawColor(tintColor)
+                        rec.translate(dx, dy + yShift)
+                        isCapturingBlurSource = true
+                        try {
+                            sourceView.draw(rec)
+                        } finally {
+                            isCapturingBlurSource = false
+                        }
+                        src.endRecording()
+
+                        fun drawBlurBand(node: RenderNode, maskPaint: Paint) {
+                            val bRec = node.beginRecording(w, recH)
+                            bRec.drawRenderNode(src)
+                            node.endRecording()
+                            val save = canvas.saveLayer(0f, 0f, w.toFloat(), h.toFloat(), null)
+                            if (yShift != 0f) {
+                                canvas.save()
+                                canvas.translate(0f, -yShift)
+                                canvas.drawRenderNode(node)
+                                canvas.restore()
+                            } else {
+                                canvas.drawRenderNode(node)
+                            }
+                            canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), maskPaint)
+                            canvas.restoreToCount(save)
+                        }
+
+                        drawBlurBand(b1, mask1Paint!!)
+                        drawBlurBand(b2, mask2Paint!!)
+                        drawBlurBand(b3, mask3Paint!!)
+                        drawBlurBand(b4, mask4Paint!!)
+                        canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), tintPaint!!)
+                        return
+                    } catch (_: Throwable) {
+                        isCapturingBlurSource = false
+                    }
+                }
+            }
+            fallbackPaint?.let { canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), it) }
+        }
+    }
+
+    private fun blendColors(c1: Int, c2: Int, ratio: Float): Int {
+        val t = ratio.coerceIn(0f, 1f)
+        val inv = 1f - t
+        val a = (Color.alpha(c1) * inv + Color.alpha(c2) * t).toInt().coerceIn(0, 255)
+        val r = (Color.red(c1) * inv + Color.red(c2) * t).toInt().coerceIn(0, 255)
+        val g = (Color.green(c1) * inv + Color.green(c2) * t).toInt().coerceIn(0, 255)
+        val b = (Color.blue(c1) * inv + Color.blue(c2) * t).toInt().coerceIn(0, 255)
+        return Color.argb(a, r, g, b)
+    }
+
+    private inner class Md3eToggleView(
+        ctx: Context,
+        initialChecked: Boolean
+    ) : View(ctx) {
+        private var checkedState: Boolean = initialChecked
+        private var progress: Float = if (initialChecked) 1f else 0f
+        private var animator: ValueAnimator? = null
+        private val d = resources.displayMetrics.density
+
+        private val trackFillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val trackDepthPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val trackRimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 1.6f * d
+        }
+        private val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val thumbOuterPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val thumbInnerPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val thumbHighlightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 0.9f * d
+        }
+        private val trackRect = RectF()
+        private val rimRect = RectF()
+
+        fun isCheckedNow(): Boolean = checkedState
+
+        fun setCheckedState(checked: Boolean, animate: Boolean) {
+            if (checkedState == checked && animator == null) return
+            checkedState = checked
+            val target = if (checked) 1f else 0f
+            animator?.cancel()
+            if (!animate) {
+                progress = target
+                invalidate()
+                return
+            }
+            animator = ValueAnimator.ofFloat(progress, target).apply {
+                duration = 230L
+                interpolator = OvershootInterpolator(0.85f)
+                addUpdateListener {
+                    progress = it.animatedValue as Float
+                    invalidate()
+                }
+                start()
+            }
+        }
+
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            setMeasuredDimension((56f * d).toInt(), (32f * d).toInt())
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            val w = width.toFloat()
+            val h = height.toFloat()
+            if (w <= 0f || h <= 0f) return
+
+            val cp = progress.coerceIn(0f, 1f)
+            val offTrack = blendColors(surfaceContainerHigh, outlineVariant, 0.42f)
+            val onTrack = primaryColor
+            val trackColor = blendColors(offTrack, onTrack, cp)
+            val rimColor = blendColors(trackColor, Color.BLACK, 0.24f)
+
+            val pad = 1.0f * d
+            trackRect.set(pad, pad, w - pad, h - pad)
+            val radius = trackRect.height() / 2f
+
+            // Основной скруглённый трек
+            trackFillPaint.color = trackColor
+            canvas.drawRoundRect(trackRect, radius, radius, trackFillPaint)
+
+            // Лёгкая внутренняя тень трека сверху вниз для мягкой глубины
+            trackDepthPaint.shader = LinearGradient(
+                0f, trackRect.top, 0f, trackRect.bottom,
+                intArrayOf(
+                    Color.argb(42, 0, 0, 0),
+                    Color.argb(0, 0, 0, 0),
+                    Color.argb(18, 255, 255, 255)
+                ),
+                floatArrayOf(0f, 0.42f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawRoundRect(trackRect, radius, radius, trackDepthPaint)
+
+            // Чёткий тёмный контур по краю трека (как на референсе)
+            val rimInset = pad + trackRimPaint.strokeWidth / 2f
+            rimRect.set(rimInset, rimInset, w - rimInset, h - rimInset)
+            trackRimPaint.color = rimColor
+            canvas.drawRoundRect(rimRect, rimRect.height() / 2f, rimRect.height() / 2f, trackRimPaint)
+
+            // Геометрия объёмного круглого бегунка
+            val thumbR = (h / 2f) - 3.3f * d
+            val minCx = h / 2f
+            val maxCx = w - h / 2f
+            val cx = (minCx + (maxCx - minCx) * progress).coerceIn(minCx - 1.5f * d, maxCx + 1.5f * d)
+            val cy = h / 2f
+
+            // Мягкая аппаратная тень под бегунком
+            val shY = cy + 1.6f * d
+            val shR = thumbR + 3.2f * d
+            shadowPaint.shader = RadialGradient(
+                cx, shY, shR,
+                intArrayOf(
+                    Color.argb(105, 0, 0, 0),
+                    Color.argb(58, 0, 0, 0),
+                    Color.TRANSPARENT
+                ),
+                floatArrayOf(0f, 0.66f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawCircle(cx, shY, shR, shadowPaint)
+
+            // Внешнее кольцо бегунка в тонах MD3E
+            val thumbOff = blendColors(onSurface, onSurfaceVariant, 0.25f)
+            val thumbOn = blendColors(Color.WHITE, onSecondaryContainer, 0.16f)
+            val thumbBase = blendColors(thumbOff, thumbOn, cp)
+            thumbOuterPaint.color = thumbBase
+            canvas.drawCircle(cx, cy, thumbR, thumbOuterPaint)
+
+            // Внутренний мягкий рельеф диска бегунка (эффект как на примере)
+            val innerR = thumbR * 0.80f
+            thumbInnerPaint.shader = LinearGradient(
+                cx, cy - innerR, cx, cy + innerR,
+                blendColors(thumbBase, Color.BLACK, 0.08f),
+                blendColors(thumbBase, Color.WHITE, 0.35f),
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawCircle(cx, cy, innerR, thumbInnerPaint)
+
+            // Тонкий световой блик по внешнему ободку
+            thumbHighlightPaint.color = Color.argb(130, 255, 255, 255)
+            canvas.drawCircle(cx, cy, thumbR - 0.45f * d, thumbHighlightPaint)
+        }
+    }
+
+    private inner class Md3eSwitchRow(
+        ctx: Context,
+        label: String,
+        initialChecked: Boolean,
+        bottomPadDp: Int = 6
+    ) : LinearLayout(ctx) {
+        private val toggle = Md3eToggleView(ctx, initialChecked)
+        private var onChanged: ((View, Boolean) -> Unit)? = null
+
+        var isChecked: Boolean
+            get() = toggle.isCheckedNow()
+            set(value) {
+                toggle.setCheckedState(value, animate = false)
+            }
+
+        fun setOnCheckedChangeListener(listener: (View, Boolean) -> Unit) {
+            onChanged = listener
+        }
+
+        init {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            isClickable = true
+            isFocusable = true
+            setPadding(0, dp(4), 0, dp(bottomPadDp))
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
+
+            addView(TextView(ctx).apply {
+                text = label
+                setTextColor(onSurface)
+                textSize = 14.5f
+                layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginEnd = dp(12)
+                }
+            })
+            addView(toggle)
+
+            setOnClickListener {
+                val next = !toggle.isCheckedNow()
+                toggle.setCheckedState(next, animate = true)
+                performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                onChanged?.invoke(this, next)
+            }
+        }
+    }
 
 
     private lateinit var prefs: PrefsManager
@@ -89,18 +492,21 @@ class SettingsActivity : AppCompatActivity() {
         window.navigationBarColor = bgSurface
         prefs = PrefsManager(this)
 
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
+        val root = FrameLayout(this).apply {
             setBackgroundColor(bgSurface)
             fitsSystemWindows = true
-            setPadding(dp(16), dp(14), dp(16), dp(14))
         }
 
-        // Верхняя панель экрана настроек
+        // Верхняя панель экрана настроек (лежит поверх прогрессивного блюра)
         val topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(2), 0, dp(14))
+            setPadding(dp(16), dp(12), dp(16), dp(10))
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP
+            )
         }
 
         val backBtn = TextView(this).apply {
@@ -147,20 +553,44 @@ class SettingsActivity : AppCompatActivity() {
         topBar.addView(backBtn)
         topBar.addView(titleCol)
         topBar.addView(topSaveBtn)
-        root.addView(topBar)
 
-        // Прокручиваемое тело настроек
+        // Прокручиваемое тело настроек (уходит под верхнее и нижнее размытие)
         val scroll = ScrollView(this).apply {
             isVerticalScrollBarEnabled = false
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                0,
-                1f
+            clipToPadding = false
+            overScrollMode = View.OVER_SCROLL_ALWAYS
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
             )
         }
-        val content = LinearLayout(this).apply {
+        val content = ObservableSettingsContainer(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(0, dp(2), 0, dp(24))
+            clipToPadding = false
+            setPadding(dp(16), dp(86), dp(16), dp(68))
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+
+        val topBlurView = SettingsProgressiveBlurView(this, BlurEdge.TOP, content, bgSurface).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                dp(96),
+                Gravity.TOP
+            )
+        }
+        val bottomBlurView = SettingsProgressiveBlurView(this, BlurEdge.BOTTOM, content, bgSurface).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                dp(66),
+                Gravity.BOTTOM
+            )
+        }
+        content.onFrameDrawn = {
+            topBlurView.invalidate()
+            bottomBlurView.invalidate()
         }
 
         fun makeSection(title: String, subtitle: String? = null): LinearLayout {
@@ -235,20 +665,18 @@ class SettingsActivity : AppCompatActivity() {
 
         // 1. Поведение
         val behaviorSec = makeSection("Поведение")
-        val autoSendSwitch = SwitchMaterial(this).apply {
-            text = "Отправлять сообщения без подтверждения"
-            setTextColor(onSurface)
-            textSize = 14.5f
-            isChecked = prefs.autoSendMessages
-            setPadding(0, dp(2), 0, dp(8))
-        }
-        val hideWaitsSwitch = SwitchMaterial(this).apply {
-            text = "Скрывать ожидания в отчёте"
-            setTextColor(onSurface)
-            textSize = 14.5f
-            isChecked = prefs.hideWaitsInReport
-            setPadding(0, dp(2), 0, dp(2))
-        }
+        val autoSendSwitch = Md3eSwitchRow(
+            this,
+            "Отправлять сообщения без подтверждения",
+            prefs.autoSendMessages,
+            bottomPadDp = 10
+        )
+        val hideWaitsSwitch = Md3eSwitchRow(
+            this,
+            "Скрывать ожидания в отчёте",
+            prefs.hideWaitsInReport,
+            bottomPadDp = 2
+        )
         behaviorSec.addView(autoSendSwitch)
         behaviorSec.addView(hideWaitsSwitch)
         content.addView(behaviorSec)
@@ -478,12 +906,12 @@ class SettingsActivity : AppCompatActivity() {
             "Резервное копирование",
             "Экспорт и перенос настроек, памяти и истории чатов в один JSON-файл"
         )
-        val includeKeysSwitch = SwitchMaterial(this).apply {
-            text = "Включать API-ключи в бэкап"
-            setTextColor(onSurface)
-            textSize = 14.5f
-            isChecked = prefs.backupIncludeApiKeys
-            setPadding(0, dp(2), 0, dp(10))
+        val includeKeysSwitch = Md3eSwitchRow(
+            this,
+            "Включать API-ключи в бэкап",
+            prefs.backupIncludeApiKeys,
+            bottomPadDp = 12
+        ).apply {
             setOnCheckedChangeListener { _, checked -> prefs.backupIncludeApiKeys = checked }
         }
         val backupBtnRow = LinearLayout(this).apply {
@@ -615,7 +1043,7 @@ class SettingsActivity : AppCompatActivity() {
         }
         content.addView(bottomSaveBtn)
 
-        topBar.setBackgroundColor(bgSurface)
+        topBar.background = null
         topBar.clipChildren = false
         topBar.clipToPadding = false
 
@@ -623,7 +1051,7 @@ class SettingsActivity : AppCompatActivity() {
         fun updateTopSaveVisibility(animate: Boolean) {
             if (bottomSaveBtn.height == 0 || scroll.height == 0) return
             val scrollBottom = scroll.scrollY + scroll.height
-            val shouldHide = scrollBottom >= bottomSaveBtn.top + dp(18)
+            val shouldHide = scrollBottom >= bottomSaveBtn.top + dp(56)
             if (shouldHide == topSaveHidden) return
             topSaveHidden = shouldHide
             val offX = (topSaveBtn.width.coerceAtLeast(dp(110)) + dp(36)).toFloat()
@@ -756,12 +1184,51 @@ class SettingsActivity : AppCompatActivity() {
         aboutCard.addView(authorBtn)
         content.addView(aboutCard)
 
+        fun syncSettingsPadding() {
+            val topBarH = topBar.height
+            if (topBarH > 0) {
+                val targetTopBlurH = topBarH + dp(38)
+                val lp = topBlurView.layoutParams
+                if (lp.height != targetTopBlurH) {
+                    lp.height = targetTopBlurH
+                    topBlurView.layoutParams = lp
+                }
+            }
+            val topPad = (topBarH + dp(12)).coerceAtLeast(dp(74))
+            val botPad = dp(68)
+            if (content.paddingTop != topPad || content.paddingBottom != botPad) {
+                content.setPadding(dp(16), topPad, dp(16), botPad)
+            }
+            topBlurView.invalidate()
+            bottomBlurView.invalidate()
+        }
+
         scroll.addView(content)
         root.addView(scroll)
+        root.addView(topBlurView)
+        root.addView(bottomBlurView)
+        root.addView(topBar)
         setContentView(root)
-        scroll.setOnScrollChangeListener { _, _, _, _, _ -> updateTopSaveVisibility(true) }
-        scroll.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> updateTopSaveVisibility(true) }
-        scroll.post { updateTopSaveVisibility(false) }
+
+        topBar.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> syncSettingsPadding() }
+        root.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            topBlurView.invalidate()
+            bottomBlurView.invalidate()
+        }
+        scroll.setOnScrollChangeListener { _, _, _, _, _ ->
+            updateTopSaveVisibility(true)
+            topBlurView.invalidate()
+            bottomBlurView.invalidate()
+        }
+        scroll.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            updateTopSaveVisibility(true)
+            topBlurView.invalidate()
+            bottomBlurView.invalidate()
+        }
+        scroll.post {
+            syncSettingsPadding()
+            updateTopSaveVisibility(false)
+        }
     }
 
     private fun showImportConfirmDialog(preview: BackupPreview) {
