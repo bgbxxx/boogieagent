@@ -100,8 +100,8 @@ class CloudRevealController(
                     if (waitingIndicator) {
                         val phase = ((sin(pulseStep * 0.16) + 1.0) * 0.5).toFloat()
                         val idx = (2 + phase * 6f).toInt().coerceIn(0, BUCKETS - 1)
-                        val ssb = SpannableStringBuilder("•••")
-                        ssb.setSpan(CloudSpan(bucketStyles[idx]), 0, 3, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+                        val ssb = SpannableStringBuilder("\u2002•••\u2002")
+                        ssb.setSpan(CloudSpan(bucketStyles[idx]), 1, 4, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
                         bodyTv.setText(ssb, TextView.BufferType.SPANNABLE)
                         pulseStep++
                     }

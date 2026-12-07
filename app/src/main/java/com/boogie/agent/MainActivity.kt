@@ -850,6 +850,19 @@ class MainActivity : AppCompatActivity() {
             AgentState.logs.collect { stepList ->
                 val bodyTv = activeLiveBodyTv
                 if (bodyTv != null && stepList.isNotEmpty() && activeTaskSessionId == activeSessionId) {
+                    val hasRealAction = stepList.any { entry ->
+                        val low = entry.trim().lowercase()
+                        low.isNotEmpty() &&
+                            !low.startsWith("принял задачу") &&
+                            !low.startsWith("думаю") &&
+                            !low.startsWith("анализирую") &&
+                            !low.startsWith("подготовка") &&
+                            !low.startsWith("отправляю запрос")
+                    }
+                    if (!hasRealAction) return@collect
+                    activeTypewriter?.cancel()
+                    activeTypewriter = null
+                    activeLiveHeaderTv?.text = "Выполнение задачи..."
                     bodyTv.text = buildString {
                         appendLine("Выполняю задачу...")
                         appendLine()
@@ -1861,10 +1874,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startLiveReportCard() {
-        val (hTv, bTv, freezeFn) = createAgentCardViews("Выполнение задачи...", "Подготовка к запуску...", true)
+        val (hTv, bTv, freezeFn) = createAgentCardViews("Niobi", "", true)
         activeLiveHeaderTv = hTv
         activeLiveBodyTv = bTv
         activeLiveFreezeLogs = freezeFn
+        startTypewriter(bTv, showCursor = true)
     }
 
     private fun attachModeSwitchBar(

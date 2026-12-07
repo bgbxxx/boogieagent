@@ -1968,8 +1968,24 @@ while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMi
                 agentTargetPackage = action.packageName
                 val ok = launchAppSmart(action.packageName)
                 AgentState.addLog(if (ok) "Открыл приложение: ${action.packageName}" else "Не удалось найти приложение: ${action.packageName}")
-                waitForUiUpdate(1100L, 160L)
-                if (ok) ensureMiniWindowIfNeeded()
+                if (ok) {
+                    val waitStart = System.currentTimeMillis()
+                    while (System.currentTimeMillis() - waitStart < 1600L) {
+                        val curPkg = getActiveRootWindow()?.packageName?.toString().orEmpty()
+                        if (curPkg.isNotEmpty() &&
+                            curPkg != packageName &&
+                            curPkg != "com.android.systemui" &&
+                            !RomAdapter.isLauncherPackage(curPkg)
+                        ) {
+                            break
+                        }
+                        delay(120L)
+                    }
+                    delay(240L)
+                    ensureMiniWindowIfNeeded()
+                } else {
+                    waitForUiUpdate(1100L, 160L)
+                }
                 return true
             }
             "click" -> {
@@ -2208,8 +2224,13 @@ while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMi
                     "тг", "телег", "exteragram", "вк", "whatsapp", "чат", "диалог", "избранн", "сообщен", "@"
                 ).any { goalL.contains(it) }
                 val goalNoReport = goalL
-                    .replace(Regex("напиши[^,.;]*в отч[её]т\\w*"), "")
-                    .replace(Regex("в отч[её]т\\w*[^,.;]*напиши"), "")
+                    .replace(Regex("напиши(?:\\s+(?:мне|сюда|кратк\\w*|коротк\\w*|небольш\\w*|подробн\\w*|общ\\w*|в))*\\s+(?:отч[её]т|итог|вывод|резюме|результат|ответ)\\w*"), "")
+                    .replace(Regex("(?:в отч[её]т|итог|вывод|резюме)\\w*[^,.;]*напиши"), "")
+                    .let { cleaned ->
+                        if (!mentionsChat) {
+                            cleaned.replace(Regex("напиши\\s+(?:мне\\s+)?(?:что|как|какой|какая|какие|сколько|где|когда)\\b"), "")
+                        } else cleaned
+                    }
                 val wantsSendMsg = (goalNoReport.contains("напиши") || goalNoReport.contains("отправ") ||
                     goalNoReport.contains("скинь") || goalNoReport.contains("передай")) &&
                     (!goalL.contains("в отч") || mentionsChat)
