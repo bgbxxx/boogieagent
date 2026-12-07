@@ -20,7 +20,9 @@ import java.util.concurrent.atomic.AtomicInteger
 data class DirectChatResult(
     val reply: String,
     val detailedLogs: String,
-    val isError: Boolean = false
+    val isError: Boolean = false,
+    val suggestSwitchToAgent: Boolean = false,
+    val suggestedAgentGoal: String = ""
 )
 
 object GeminiChatClient {
@@ -36,7 +38,8 @@ object GeminiChatClient {
     private const val MODEL_429_COOLDOWN_MS = 300_000L
 
     private val searchDisabledUntilMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
-    private const val SEARCH_COOLDOWN_MS = 600_000L
+    private const val SEARCH_COOLDOWN_MS = 900_000L
+    private val SWITCH_AGENT_REGEX = Regex("""\[\[\s*SWITCH_TO_AGENT(?:\s*:\s*([^\]]*))?\s*\]\]""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(8, TimeUnit.SECONDS)
@@ -46,6 +49,32 @@ object GeminiChatClient {
         .build()
 
     private fun ts(): String = SimpleDateFormat("HH:mm:ss.SSS", Locale.US).format(Date())
+
+    private fun sanitizeStreamingReply(raw: String): String {
+        val fullIdx = raw.indexOf("[[SWITCH_TO_AGENT", ignoreCase = true)
+        var s = if (fullIdx >= 0) raw.substring(0, fullIdx) else raw
+        val tagPrefix = "[[SWITCH_TO_AGENT"
+        val maxCheck = minOf(tagPrefix.length, s.length)
+        for (len in maxCheck downTo 1) {
+            if (s.takeLast(len).equals(tagPrefix.substring(0, len), ignoreCase = true)) {
+                s = s.substring(0, s.length - len)
+                break
+            }
+        }
+        return s.trimEnd()
+    }
+
+    private fun parseFinalReply(raw: String, fallbackPrompt: String): Triple<String, Boolean, String> {
+        val match = SWITCH_AGENT_REGEX.find(raw)
+        if (match == null) {
+            return Triple(raw.trim(), false, "")
+        }
+        val goal = match.groupValues.getOrNull(1)?.trim().orEmpty().ifEmpty { fallbackPrompt.trim() }
+        val clean = raw.replace(SWITCH_AGENT_REGEX, "").trim().ifEmpty {
+            "В режиме чата я не могу управлять смартфоном — для выполнения этого действия нужен режим Агента."
+        }
+        return Triple(clean, true, goal)
+    }
 
     private fun summarizeApiError(errBody: String): String {
         try {
@@ -124,6 +153,13 @@ object GeminiChatClient {
             } else {
                 appendLine("Доступа к поиску в интернете сейчас нет. Если не уверен в фактах, названиях треков, датах или новостях — честно скажи об этом и ни в коем случае не выдумывай их.")
             }
+            appendLine("ВАЖНО О ГРАНИЦАХ РЕЖИМА ЧАТА:")
+            appendLine("- Сейчас ты НЕ можешь управлять смартфоном: ставить будильники и таймеры, открывать приложения, отправлять сообщения в Telegram/ВК, звонить, менять настройки, смотреть экран или шторку уведомлений.")
+            appendLine("- КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНО притворяться или утверждать, что ты выполнил действие на телефоне (никогда не пиши «поставил будильник», «открыл приложение», «отправил сообщение» и т.п.)!")
+            appendLine("- Если пользователь просит выполнить действие на смартфоне (включая короткое уточнение по контексту, например «в 7» после вопроса про будильник), честно и кратко ответь, что в режиме чата это сделать невозможно, и В САМОМ КОНЦЕ ответа с новой строки добавь служебный маркер строго в формате:")
+            appendLine("[[SWITCH_TO_AGENT: понятная полная формулировка задачи для агента]]")
+            appendLine("Пример: если речь шла о будильнике на 7 утра, честно скажи, что в режиме чата поставить будильник нельзя, и добавь в конце: [[SWITCH_TO_AGENT: Поставь будильник на 07:00]]")
+            appendLine("- Для обычных вопросов, бесед, советов и учёбы маркер НЕ добавляй.")
             if (mem.isNotEmpty()) {
                 appendLine("Контекст и память о пользователе:")
                 appendLine(mem)
@@ -224,12 +260,13 @@ object GeminiChatClient {
                 }
 
                 val isVertex = GeminiKeyValidator.isVertexOnlyKey(apiKey)
+                val searchBucket = if (isVertex) "vertex" else "aistudio"
                 val effModel = if (isVertex) GeminiKeyValidator.mapModelForVertex(model) else model
                 val url = GeminiKeyValidator.buildGenerateUrl(model, apiKey, stream = true)
                 val tag = if (isVertex) " [vertex]" else ""
 
                 var shouldDelay = false
-                var attemptSearch = modelAllowsSearch && (searchDisabledUntilMs[keySlot] ?: 0L) <= System.currentTimeMillis()
+                var attemptSearch = modelAllowsSearch && (searchDisabledUntilMs[searchBucket] ?: 0L) <= System.currentTimeMillis()
                 var fellBackFromSearch = false
                 var retryWithoutSearch: Boolean
 
@@ -260,6 +297,10 @@ object GeminiChatClient {
                                     retryWithoutSearch = true
                                     return@use
                                 }
+                                if (fellBackFromSearch && code != 429) {
+                                    searchDisabledUntilMs[searchBucket] = System.currentTimeMillis() + SEARCH_COOLDOWN_MS
+                                    log("[CHAT-SEARCH] Откат подтвердил лимит google_search — отключаю поиск ($searchBucket) на 15 мин")
+                                }
                                 lastError = "HTTP $code ($effModel): $errSnippet"
                                 when (code) {
                                     429 -> {
@@ -285,8 +326,8 @@ object GeminiChatClient {
                             }
 
                             if (fellBackFromSearch) {
-                                searchDisabledUntilMs[keySlot] = System.currentTimeMillis() + SEARCH_COOLDOWN_MS
-                                log("[CHAT-SEARCH] Без поиска ответ прошёл — отключаю google_search для $effModel (ключ #${keyIdx + 1}) на 10 мин")
+                                searchDisabledUntilMs[searchBucket] = System.currentTimeMillis() + SEARCH_COOLDOWN_MS
+                                log("[CHAT-SEARCH] Без поиска ответ прошёл — отключаю google_search ($searchBucket) на 15 мин")
                             }
 
                             modelOverloadedUntilMs.remove(model)
@@ -311,7 +352,7 @@ object GeminiChatClient {
                                     val chunkText = extractTextFromChunk(dataStr)
                                     if (chunkText.isNotEmpty()) {
                                         acc.append(chunkText)
-                                        val snapshot = acc.toString()
+                                        val snapshot = sanitizeStreamingReply(acc.toString())
                                         withContext(Dispatchers.Main) { onDelta(snapshot) }
                                     }
                                 } else if (!gotSse) {
@@ -325,22 +366,32 @@ object GeminiChatClient {
                                 val singleText = extractTextFromChunk(rawStr)
                                 if (singleText.isNotEmpty()) {
                                     acc.append(singleText)
-                                    val snapshot = acc.toString()
+                                    val snapshot = sanitizeStreamingReply(acc.toString())
                                     withContext(Dispatchers.Main) { onDelta(snapshot) }
                                 }
                             }
 
-                            val finalReply = acc.toString().trim()
-                            if (finalReply.isNotEmpty()) {
+                            val rawFinal = acc.toString().trim()
+                            if (rawFinal.isNotEmpty()) {
+                                val (cleanReply, suggestAgent, agentGoal) = parseFinalReply(rawFinal, userPrompt)
                                 if (searchQueries.isNotEmpty()) {
                                     log("[CHAT-SEARCH] запросы: ${searchQueries.joinToString(" | ")}")
                                 }
                                 if (searchSources.isNotEmpty()) {
                                     log("[CHAT-SEARCH] источники: ${searchSources.take(5).joinToString(" ; ")}")
                                 }
-                                log("[CHAT-API] <- HTTP 200 (${System.currentTimeMillis() - startMs}ms) ; $effModel ; chars=${finalReply.length}")
-                                log("[CHAT-RESP] Gemini: $finalReply")
-                                gotReply = DirectChatResult(finalReply, logBuf.toString(), isError = false)
+                                if (suggestAgent) {
+                                    log("[CHAT-MODE] предложено переключение на Агента: $agentGoal")
+                                }
+                                log("[CHAT-API] <- HTTP 200 (${System.currentTimeMillis() - startMs}ms) ; $effModel ; chars=${cleanReply.length}")
+                                log("[CHAT-RESP] Gemini: $cleanReply")
+                                gotReply = DirectChatResult(
+                                    reply = cleanReply,
+                                    detailedLogs = logBuf.toString(),
+                                    isError = false,
+                                    suggestSwitchToAgent = suggestAgent,
+                                    suggestedAgentGoal = agentGoal
+                                )
                                 return@use
                             } else {
                                 lastError = "Пустой ответ от модели ($effModel)"
@@ -348,6 +399,10 @@ object GeminiChatClient {
                             }
                         }
                     } catch (e: Exception) {
+                        if (fellBackFromSearch && (e is java.net.SocketTimeoutException || e is java.io.InterruptedIOException)) {
+                            searchDisabledUntilMs[searchBucket] = System.currentTimeMillis() + SEARCH_COOLDOWN_MS
+                            log("[CHAT-SEARCH] Откат подтвердил лимит google_search — отключаю поиск ($searchBucket) на 15 мин")
+                        }
                         lastError = e.message ?: "Ошибка соединения"
                         log("[CHAT-EXC] $effModel ; ${e.javaClass.simpleName}: $lastError")
                         if (e is java.net.SocketTimeoutException || e is java.io.InterruptedIOException) {

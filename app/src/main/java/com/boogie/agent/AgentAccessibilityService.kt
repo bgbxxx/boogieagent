@@ -2122,6 +2122,24 @@ while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMi
                 delay(550L)
                 return true
             }
+            "suggest_chat" -> {
+                val msg = action.report.trim().ifEmpty {
+                    "Сейчас включён режим Агента для управления смартфоном — для обычного общения и вопросов лучше переключиться в режим Чата."
+                }
+                val goalPrompt = AgentState.currentGoal.trim()
+                AgentState.addDetailedOnly("[MODE] suggest_chat | goal=$goalPrompt | report=${msg.take(140).replace("\n", " ")}")
+                stopUiDiffWatch(clearLog = false)
+                AgentState.finishTask(
+                    report = msg,
+                    aborted = false,
+                    suggestSwitchToChat = true,
+                    suggestedChatPrompt = goalPrompt
+                )
+                if (getActiveRootWindow()?.packageName?.toString() != packageName) {
+                    returnToAgentApp()
+                }
+                return false
+            }
             "done" -> {
                 val goalL = AgentState.currentGoal.lowercase()
                 if (goalL.contains("шторк") && !openedNotificationsInGoal && blockedPrematureDoneCount < 2) {

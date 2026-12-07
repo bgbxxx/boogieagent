@@ -28,7 +28,9 @@ enum class Status {
 
 data class TaskReport(
     val report: String,
-    val detailedLogs: String
+    val detailedLogs: String,
+    val suggestSwitchToChat: Boolean = false,
+    val suggestedChatPrompt: String = ""
 )
 
 data class AgentAction(
@@ -169,9 +171,14 @@ object AgentState {
         }
     }
 
-    fun finishTask(report: String, aborted: Boolean = false) {
+    fun finishTask(
+        report: String,
+        aborted: Boolean = false,
+        suggestSwitchToChat: Boolean = false,
+        suggestedChatPrompt: String = ""
+    ) {
         val snapshot = getDetailedLogSnapshot()
-        _finalReport.value = TaskReport(report, snapshot)
+        _finalReport.value = TaskReport(report, snapshot, suggestSwitchToChat, suggestedChatPrompt)
         _pendingAction.value = null
         _status.value = if (aborted) Status.ABORTED else Status.COMPLETED
     }

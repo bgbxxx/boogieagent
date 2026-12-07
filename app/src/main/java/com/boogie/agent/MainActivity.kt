@@ -865,15 +865,17 @@ class MainActivity : AppCompatActivity() {
             AgentState.finalReport.collect { taskReport ->
                 if (taskReport != null && taskReport.report.isNotBlank()) {
                     val targetSid = activeTaskSessionId ?: activeSessionId
+                    val cardHeader = if (taskReport.suggestSwitchToChat) "Niobi" else "Отчёт о выполнении"
                     ChatHistoryStore.appendAgentReport(
-                        this@MainActivity, targetSid, "Отчёт о выполнении",
+                        this@MainActivity, targetSid, cardHeader,
                         taskReport.report, taskReport.detailedLogs
                     )
                     if (targetSid == activeSessionId) {
                         val bTv = activeLiveBodyTv
                         val hTv = activeLiveHeaderTv
+                        val targetBodyTv: TextView
                         if (bTv != null && hTv != null) {
-                            hTv.text = "Отчёт о выполнении"
+                            hTv.text = cardHeader
                             activeLiveFreezeLogs?.invoke(taskReport.detailedLogs)
                             activeLiveHeaderTv = null
                             activeLiveBodyTv = null
@@ -881,13 +883,14 @@ class MainActivity : AppCompatActivity() {
                             val tw = startTypewriter(bTv, showCursor = false)
                             tw.updateTarget(taskReport.report)
                             tw.streamCompleted = true
+                            targetBodyTv = bTv
                         } else {
                             if (hasPlaceholderCard) {
                                 clearChatViews()
                                 hasPlaceholderCard = false
                             }
                             val (_, createdBodyTv, _) = createAgentCardViews(
-                                "Отчёт о выполнении",
+                                cardHeader,
                                 "",
                                 showCopyLogs = true,
                                 initialFrozenLogs = taskReport.detailedLogs
@@ -895,6 +898,16 @@ class MainActivity : AppCompatActivity() {
                             val tw = startTypewriter(createdBodyTv, showCursor = false)
                             tw.updateTarget(taskReport.report)
                             tw.streamCompleted = true
+                            targetBodyTv = createdBodyTv
+                        }
+                        if (taskReport.suggestSwitchToChat) {
+                            (targetBodyTv.parent as? LinearLayout)?.let { card ->
+                                attachModeSwitchBar(
+                                    card = card,
+                                    targetIsAgent = false,
+                                    promptToRun = taskReport.suggestedChatPrompt
+                                )
+                            }
                         }
                     }
                     activeTaskSessionId = null
@@ -1063,6 +1076,15 @@ class MainActivity : AppCompatActivity() {
                     freezeLogsFn(res.detailedLogs)
                     tw.updateTarget(res.reply)
                     tw.finishAndAwait()
+                    if (res.suggestSwitchToAgent && !res.isError) {
+                        (bodyTv.parent as? LinearLayout)?.let { card ->
+                            attachModeSwitchBar(
+                                card = card,
+                                targetIsAgent = true,
+                                promptToRun = res.suggestedAgentGoal.ifBlank { prompt }
+                            )
+                        }
+                    }
                 } else {
                     tw.cancel()
                 }
@@ -1843,6 +1865,109 @@ class MainActivity : AppCompatActivity() {
         activeLiveHeaderTv = hTv
         activeLiveBodyTv = bTv
         activeLiveFreezeLogs = freezeFn
+    }
+
+    private fun attachModeSwitchBar(
+        card: LinearLayout,
+        targetIsAgent: Boolean,
+        promptToRun: String
+    ) {
+        val existing = card.findViewWithTag<View>("mode_switch_bar")
+        if (existing != null) card.removeView(existing)
+
+        val bar = LinearLayout(this).apply {
+            tag = "mode_switch_bar"
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            isClickable = true
+            setPadding(dp(12), dp(8), dp(8), dp(8))
+            background = GradientDrawable().apply {
+                setColor(pal.surfaceContainerHigh)
+                cornerRadius = dp(16).toFloat()
+                setStroke(dp(1), pal.outlineVariant)
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(10)
+            }
+        }
+
+        val labelTv = TextView(this).apply {
+            text = "Сменить режим?"
+            textSize = 13f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setTextColor(pal.onSurface)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(8)
+            }
+        }
+
+        val yesBtn = ImageView(this).apply {
+            setImageResource(R.drawable.ic_check)
+            setColorFilter(pal.onPrimary)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            contentDescription = if (targetIsAgent) "Переключить на Агента" else "Переключить на Чат"
+            setPadding(dp(7), dp(7), dp(7), dp(7))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(pal.primary)
+            }
+            layoutParams = LinearLayout.LayoutParams(dp(34), dp(34))
+            applySpringTouch(this)
+        }
+
+        val noBtn = ImageView(this).apply {
+            setImageResource(R.drawable.ic_close)
+            setColorFilter(pal.onSurfaceVariant)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            contentDescription = "Оставить текущий режим"
+            setPadding(dp(7), dp(7), dp(7), dp(7))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(pal.surfaceContainer)
+                setStroke(dp(1), pal.outlineVariant)
+            }
+            layoutParams = LinearLayout.LayoutParams(dp(34), dp(34)).apply {
+                marginStart = dp(8)
+            }
+            applySpringTouch(this)
+        }
+
+        yesBtn.setOnClickListener {
+            yesBtn.isEnabled = false
+            noBtn.isEnabled = false
+            bar.visibility = View.GONE
+            isChatMode = !targetIsAgent
+            updateModeUi()
+            val cleanPrompt = promptToRun.trim()
+            if (cleanPrompt.isNotEmpty()) {
+                if (targetIsAgent) {
+                    launchAgentGoal(cleanPrompt)
+                } else {
+                    sendDirectChatMessage(cleanPrompt)
+                }
+            }
+        }
+
+        noBtn.setOnClickListener {
+            yesBtn.isEnabled = false
+            noBtn.isEnabled = false
+            bar.animate()
+                .alpha(0f)
+                .setDuration(150L)
+                .withEndAction { bar.visibility = View.GONE }
+                .start()
+        }
+
+        bar.addView(labelTv)
+        bar.addView(yesBtn)
+        bar.addView(noBtn)
+        bar.alpha = 0f
+        card.addView(bar)
+        bar.animate().alpha(1f).setDuration(180L).start()
+        scrollToBottomIfNearEnd()
     }
 
     private fun appendAgentCard(

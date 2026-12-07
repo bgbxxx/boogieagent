@@ -285,10 +285,10 @@ class DrawerController(
                     onSelectSession(session.id)
                     drawerLayout.closeDrawer(GravityCompat.START)
                 }
-                setOnLongClickListener {
+                setOnLongClickListener { v ->
                     performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                    animate().scaleX(1f).scaleY(1f).setDuration(120L).start()
-                    onExportSessionLogs(session.id)
+                    v.animate().scaleX(1f).scaleY(1f).setDuration(120L).start()
+                    showSessionActionsPopup(v, session)
                     true
                 }
             }
@@ -339,6 +339,62 @@ class DrawerController(
             row.addView(delBtn)
             sessionsContainer.addView(row)
         }
+    }
+
+    private fun showSessionActionsPopup(anchor: View, session: ChatSession) {
+        val card = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(6), dp(6), dp(6), dp(6))
+            background = GradientDrawable().apply {
+                setColor(pal.surfaceContainerHigh)
+                cornerRadius = dp(18).toFloat()
+                setStroke(dp(1), pal.outlineVariant)
+            }
+            elevation = dp(10).toFloat()
+        }
+
+        var popup: android.widget.PopupWindow? = null
+
+        val logsRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(14), dp(11), dp(18), dp(11))
+            background = GradientDrawable().apply {
+                setColor(pal.surfaceContainer)
+                cornerRadius = dp(13).toFloat()
+            }
+            applySpringTouch(this)
+            setOnClickListener {
+                popup?.dismiss()
+                onExportSessionLogs(session.id)
+            }
+        }
+        logsRow.addView(ImageView(activity).apply {
+            setImageResource(R.drawable.ic_logs)
+            setColorFilter(pal.primary)
+            layoutParams = LinearLayout.LayoutParams(dp(18), dp(18)).apply {
+                marginEnd = dp(10)
+            }
+        })
+        logsRow.addView(TextView(activity).apply {
+            text = "Логи"
+            textSize = 14f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setTextColor(pal.onSurface)
+        })
+        card.addView(logsRow)
+
+        popup = android.widget.PopupWindow(
+            card,
+            android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
+            android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
+            true
+        ).apply {
+            isOutsideTouchable = true
+            elevation = dp(12).toFloat()
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+        }
+        popup.showAsDropDown(anchor, dp(14), -dp(4))
     }
 
     private fun confirmDelete(session: ChatSession) {
