@@ -1289,11 +1289,32 @@ class AgentAccessibilityService : AccessibilityService() {
         delay(minSettleMs)
     }
 
+    private fun hasActiveAgentTask(): Boolean {
+        val st = AgentState.status.value
+        return st == Status.RUNNING ||
+            st == Status.PAUSED ||
+            st == Status.AWAITING_APPROVAL ||
+            st == Status.WAITING_FOR_REPLY ||
+            loopJob?.isActive == true
+    }
+
     override fun onInterrupt() {
-        stopAgent("Служба Accessibility прервана системой")
+        if (hasActiveAgentTask()) {
+            AgentState.addDetailedOnly("[A11Y] Системный onInterrupt() проигнорирован (служба активна)")
+        }
+    }
+
+    override fun onUnbind(intent: android.content.Intent?): Boolean {
+        if (hasActiveAgentTask() || keyProvisionJob != null) {
+            stopAgent("Служба Accessibility отключена системой")
+        }
+        return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
+        if (hasActiveAgentTask() || keyProvisionJob != null) {
+            stopAgent("Служба Accessibility остановлена системой")
+        }
         stopUiDiffWatch(clearLog = true)
         instance = null
         nodeMap.clear()
@@ -1582,9 +1603,13 @@ class AgentAccessibilityService : AccessibilityService() {
             stopKeyProvisioning()
             return
         }
+        val wasActive = hasActiveAgentTask()
         stopUiDiffWatch(clearLog = false)
         loopJob?.cancel()
         nodeMap.clear()
+        if (!wasActive) {
+            return
+        }
         val mb = lastMiniWindowBounds
         AgentState.addDetailedOnly("[STOP] reason=$reason | steps=${AgentState.stepCount} | targetPkg=$agentTargetPackage | miniRect=${mb.left},${mb.top}-${mb.right},${mb.bottom}")
         val report = buildString {
