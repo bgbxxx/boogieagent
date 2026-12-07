@@ -1377,7 +1377,7 @@ class AgentAccessibilityService : AccessibilityService() {
         return Pair(trimmed, "")
     }
 
-    fun startGoal(goal: String, incomingReply: String? = null) {
+    fun startGoal(goal: String, incomingReply: String? = null, attachments: List<ChatAttachment> = emptyList()) {
         currentIncomingReply = incomingReply ?: ""
         hasCompletedWaitReply = !incomingReply.isNullOrBlank()
         stopUiDiffWatch(clearLog = (incomingReply == null))
@@ -1406,10 +1406,17 @@ class AgentAccessibilityService : AccessibilityService() {
             val (cleanGoal, payload) = extractAttachedPayload(goal)
             AgentState.attachedPayload = payload
             AgentState.currentGoal = cleanGoal
+            if (attachments.isNotEmpty()) {
+                val (attCtx, attMedia) = AttachmentManager.buildAgentPayload(attachments)
+                AgentState.attachedFilesContext = attCtx
+                AgentState.attachedInlineMedia = attMedia
+                AgentState.addDetailedOnly("[ATTACH] вложения (${attachments.size}): ${attachments.joinToString(", ") { "${it.name} (${AttachmentManager.formatSize(it.sizeBytes)})" }}")
+            }
+            val attNote = if (attachments.isNotEmpty()) " [вложений: ${attachments.size}]" else ""
             if (payload.isNotBlank()) {
-                AgentState.addLog("Принял задачу: $cleanGoal (прикреплён текст: ${payload.length} симв.)")
+                AgentState.addLog("Принял задачу: $cleanGoal (прикреплён текст: ${payload.length} симв.)$attNote")
             } else {
-                AgentState.addLog("Принял задачу: $cleanGoal")
+                AgentState.addLog("Принял задачу: $cleanGoal$attNote")
             }
             logSessionDiagnostics()
 

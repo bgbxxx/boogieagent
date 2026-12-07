@@ -40,7 +40,9 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.GravityCompat
 import androidx.drawerlayout.widget.DrawerLayout
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainActivity : AppCompatActivity() {
 
@@ -294,6 +296,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var chipsScrollRef: View
     private lateinit var controlBarRef: View
     private lateinit var inputDockRef: View
+    private lateinit var attachmentsPreviewScroll: HorizontalScrollView
+    private lateinit var attachmentsPreviewRow: LinearLayout
+    private val pendingAttachments = mutableListOf<ChatAttachment>()
+    private var pendingCameraFile: java.io.File? = null
 
     private var isChatMode: Boolean = false
     private var isChatStreaming: Boolean = false
@@ -327,6 +333,42 @@ class MainActivity : AppCompatActivity() {
                 ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
                 ?.firstOrNull()?.trim().orEmpty()
             if (spoken.isNotEmpty()) appendDictatedText(spoken)
+        }
+    }
+
+    private val pickImagesLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (!uris.isNullOrEmpty()) importAttachmentUris(uris)
+    }
+
+    private val pickFilesLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (!uris.isNullOrEmpty()) importAttachmentUris(uris)
+    }
+
+    private val takePhotoLauncher = registerForActivityResult(
+        ActivityResultContracts.TakePicture()
+    ) { ok ->
+        val camFile = pendingCameraFile
+        pendingCameraFile = null
+        if (ok && camFile != null) {
+            lifecycleScope.launch {
+                val att = withContext(Dispatchers.IO) { AttachmentManager.importCameraFile(this@MainActivity, camFile) }
+                if (att != null) {
+                    if (pendingAttachments.size >= 6) {
+                        Toast.makeText(this@MainActivity, "Максимум 6 вложений за раз", Toast.LENGTH_SHORT).show()
+                    } else {
+                        pendingAttachments.add(att)
+                        refreshPendingAttachmentsUi()
+                    }
+                } else {
+                    Toast.makeText(this@MainActivity, "Не удалось обработать фото", Toast.LENGTH_SHORT).show()
+                }
+            }
+        } else {
+            camFile?.delete()
         }
     }
 
@@ -699,6 +741,40 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener { launchVoiceDictation() }
         }
 
+        val attachBtn = LinearLayout(this).apply {
+            gravity = Gravity.CENTER
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(pal.surfaceContainerHigh)
+                setStroke(dp(1), pal.outlineVariant)
+            }
+            layoutParams = LinearLayout.LayoutParams(dp(38), dp(38)).apply { marginEnd = dp(4) }
+            contentDescription = "Прикрепить фото или файл"
+            applySpringTouch(this)
+            addView(ImageView(this@MainActivity).apply {
+                setImageResource(R.drawable.ic_add)
+                setColorFilter(pal.onSurfaceVariant)
+                layoutParams = LinearLayout.LayoutParams(dp(20), dp(20))
+            })
+            setOnClickListener { v -> showAttachPopup(v) }
+        }
+
+        attachmentsPreviewScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            visibility = View.GONE
+            clipToPadding = false
+            setPadding(dp(2), 0, dp(2), dp(8))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+        attachmentsPreviewRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        attachmentsPreviewScroll.addView(attachmentsPreviewRow)
+
         runBtn = createIconCircleButton(R.drawable.ic_arrow_up, pal.primary, pal.onPrimary, 40, 21).apply {
             (layoutParams as LinearLayout.LayoutParams).marginStart = dp(4)
             contentDescription = "Отправить"
@@ -708,11 +784,23 @@ class MainActivity : AppCompatActivity() {
             alpha = 0f
             setOnClickListener {
                 val prompt = goalInput.text.toString().trim()
-                if (prompt.isEmpty()) return@setOnClickListener
+                val atts = pendingAttachments.toList()
+                if (prompt.isEmpty() && atts.isEmpty()) return@setOnClickListener
+                if (isChatMode && isChatStreaming) {
+                    Toast.makeText(this@MainActivity, "Дождись завершения текущего ответа", Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
+                if (!isChatMode && AgentAccessibilityService.instance == null) {
+                    Toast.makeText(this@MainActivity, "Сначала включи Спец. возможности!", Toast.LENGTH_LONG).show()
+                    showPermissionsDialog()
+                    return@setOnClickListener
+                }
+                pendingAttachments.clear()
+                refreshPendingAttachmentsUi()
                 if (isChatMode) {
-                    sendDirectChatMessage(prompt)
+                    sendDirectChatMessage(prompt, atts)
                 } else {
-                    launchAgentGoal(prompt)
+                    launchAgentGoal(prompt, atts)
                 }
             }
         }
@@ -720,12 +808,13 @@ class MainActivity : AppCompatActivity() {
         goalInput.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
-                updateSendButtonVisibility(!s.isNullOrBlank())
+                updateSendButtonVisibility(!s.isNullOrBlank() || pendingAttachments.isNotEmpty())
             }
             override fun afterTextChanged(s: Editable?) {}
         })
 
         inputDock.addView(modeToggleBtn)
+        inputDock.addView(attachBtn)
         inputDock.addView(goalInput)
         inputDock.addView(micBtn)
         inputDock.addView(runBtn)
@@ -733,6 +822,7 @@ class MainActivity : AppCompatActivity() {
 
         bottomContent.addView(controlBar)
         bottomContent.addView(chipsScroll)
+        bottomContent.addView(attachmentsPreviewScroll)
         bottomContent.addView(inputDock)
         bottomOverlay.addView(bottomContent)
 
@@ -1021,11 +1111,14 @@ class MainActivity : AppCompatActivity() {
         messageItems.clear()
     }
 
-    private fun launchAgentGoal(goal: String) {
+    private fun launchAgentGoal(goal: String, attachments: List<ChatAttachment> = emptyList()) {
         if (AgentAccessibilityService.instance == null) {
             Toast.makeText(this, "Сначала включи Спец. возможности!", Toast.LENGTH_LONG).show()
             showPermissionsDialog()
             return
+        }
+        val effectiveGoal = goal.trim().ifEmpty {
+            if (attachments.isNotEmpty()) "Проанализируй прикреплённые материалы и выполни задачу" else return
         }
         startOverlayIfPermitted()
         goalInput.setText("")
@@ -1034,14 +1127,14 @@ class MainActivity : AppCompatActivity() {
             hasPlaceholderCard = false
         }
         activeTaskSessionId = activeSessionId
-        ChatHistoryStore.appendUserMessage(this, activeSessionId, goal)
-        appendUserBubble(goal)
+        ChatHistoryStore.appendUserMessage(this, activeSessionId, goal.trim(), attachments)
+        appendUserBubble(goal.trim(), attachments)
         startLiveReportCard()
         drawerController.refreshSessions(activeSessionId)
-        AgentAccessibilityService.instance?.startGoal(goal)
+        AgentAccessibilityService.instance?.startGoal(effectiveGoal, attachments = attachments)
     }
 
-    private fun sendDirectChatMessage(prompt: String) {
+    private fun sendDirectChatMessage(prompt: String, attachments: List<ChatAttachment> = emptyList()) {
         if (isChatStreaming) {
             Toast.makeText(this, "Дождись завершения текущего ответа", Toast.LENGTH_SHORT).show()
             return
@@ -1055,8 +1148,8 @@ class MainActivity : AppCompatActivity() {
             hasPlaceholderCard = false
         }
 
-        ChatHistoryStore.appendUserMessage(this, targetSessionId, prompt)
-        appendUserBubble(prompt)
+        ChatHistoryStore.appendUserMessage(this, targetSessionId, prompt, attachments)
+        appendUserBubble(prompt, attachments)
         drawerController.refreshSessions(targetSessionId)
 
         val (headerTv, bodyTv, freezeLogsFn) = createAgentCardViews("Gemini", "", showCopyLogs = true)
@@ -1070,6 +1163,7 @@ class MainActivity : AppCompatActivity() {
                     prefs = prefs,
                     history = priorHistory,
                     userPrompt = prompt,
+                    attachments = attachments,
                     onDelta = { snapshot ->
                         if (activeSessionId == targetSessionId) {
                             tw.updateTarget(snapshot)
@@ -1094,7 +1188,8 @@ class MainActivity : AppCompatActivity() {
                             attachModeSwitchBar(
                                 card = card,
                                 targetIsAgent = true,
-                                promptToRun = res.suggestedAgentGoal.ifBlank { prompt }
+                                promptToRun = res.suggestedAgentGoal.ifBlank { prompt },
+                                attachmentsToPass = attachments
                             )
                         }
                     }
@@ -1253,7 +1348,7 @@ class MainActivity : AppCompatActivity() {
         }
         session.messages.forEach { msg ->
             if (msg.role == "user") {
-                appendUserBubble(msg.body, animate = false)
+                appendUserBubble(msg.body, msg.attachments, animate = false)
             } else {
                 appendAgentCard(
                     msg.header.ifBlank { "Отчёт о выполнении" },
@@ -1791,7 +1886,237 @@ class MainActivity : AppCompatActivity() {
             .start()
     }
 
-    private fun appendUserBubble(text: String, animate: Boolean = true) {
+    private fun showAttachPopup(anchor: View) {
+        hideKeyboard()
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(6), dp(6), dp(6), dp(6))
+            background = GradientDrawable().apply {
+                setColor(pal.surfaceContainerHigh)
+                cornerRadius = dp(20).toFloat()
+                setStroke(dp(1), pal.outlineVariant)
+            }
+            elevation = dp(12).toFloat()
+        }
+        var popup: PopupWindow? = null
+
+        fun addAttachOption(iconRes: Int, title: String, onPick: () -> Unit) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(14), dp(11), dp(18), dp(11))
+                background = GradientDrawable().apply {
+                    setColor(pal.surfaceContainer)
+                    cornerRadius = dp(14).toFloat()
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(4) }
+                applySpringTouch(this)
+                setOnClickListener {
+                    popup?.dismiss()
+                    onPick()
+                }
+            }
+            row.addView(ImageView(this).apply {
+                setImageResource(iconRes)
+                setColorFilter(pal.primary)
+                layoutParams = LinearLayout.LayoutParams(dp(20), dp(20)).apply { marginEnd = dp(10) }
+            })
+            row.addView(TextView(this).apply {
+                text = title
+                textSize = 14f
+                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                setTextColor(pal.onSurface)
+            })
+            card.addView(row)
+        }
+
+        addAttachOption(R.drawable.ic_attach_photo, "Фото / Галерея") {
+            try {
+                pickImagesLauncher.launch(arrayOf("image/*"))
+            } catch (_: Exception) {
+                Toast.makeText(this, "Не удалось открыть галерею", Toast.LENGTH_SHORT).show()
+            }
+        }
+        addAttachOption(R.drawable.ic_attach_camera, "Камера") {
+            try {
+                val (uri, file) = AttachmentManager.createTempCameraTarget(this)
+                pendingCameraFile = file
+                takePhotoLauncher.launch(uri)
+            } catch (_: Exception) {
+                pendingCameraFile = null
+                Toast.makeText(this, "Камера недоступна", Toast.LENGTH_SHORT).show()
+            }
+        }
+        addAttachOption(R.drawable.ic_attach_file, "Файл / Документ") {
+            try {
+                pickFilesLauncher.launch(arrayOf("*/*"))
+            } catch (_: Exception) {
+                Toast.makeText(this, "Не удалось открыть выбор файлов", Toast.LENGTH_SHORT).show()
+            }
+        }
+
+        card.measure(
+            View.MeasureSpec.makeMeasureSpec(dp(260), View.MeasureSpec.AT_MOST),
+            View.MeasureSpec.makeMeasureSpec(dp(300), View.MeasureSpec.AT_MOST)
+        )
+        popup = PopupWindow(
+            card,
+            card.measuredWidth.coerceAtLeast(dp(200)),
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            true
+        ).apply {
+            isOutsideTouchable = true
+            elevation = dp(12).toFloat()
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+        }
+        val yOff = -(anchor.height + card.measuredHeight + dp(10))
+        popup.showAsDropDown(anchor, 0, yOff)
+    }
+
+    private fun importAttachmentUris(uris: List<Uri>) {
+        lifecycleScope.launch {
+            var added = 0
+            var skipped = 0
+            for (u in uris) {
+                if (pendingAttachments.size >= 6) {
+                    skipped++
+                    continue
+                }
+                val att = withContext(Dispatchers.IO) { AttachmentManager.importFromUri(this@MainActivity, u) }
+                if (att != null) {
+                    pendingAttachments.add(att)
+                    added++
+                } else {
+                    skipped++
+                }
+            }
+            refreshPendingAttachmentsUi()
+            if (skipped > 0) {
+                val msg = if (pendingAttachments.size >= 6) {
+                    "Максимум 6 вложений за одно сообщение"
+                } else {
+                    "Не удалось прикрепить часть файлов (лимит 18 МБ)"
+                }
+                Toast.makeText(this@MainActivity, msg, Toast.LENGTH_SHORT).show()
+            } else if (added > 0) {
+                goalInput.requestFocus()
+            }
+        }
+    }
+
+    private fun refreshPendingAttachmentsUi() {
+        attachmentsPreviewRow.removeAllViews()
+        if (pendingAttachments.isEmpty()) {
+            attachmentsPreviewScroll.visibility = View.GONE
+            updateSendButtonVisibility(!goalInput.text.isNullOrBlank())
+            return
+        }
+        attachmentsPreviewScroll.visibility = View.VISIBLE
+        for (att in pendingAttachments) {
+            val itemWrap = FrameLayout(this).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { marginEnd = dp(8) }
+            }
+            if (att.isImage) {
+                val thumbBox = FrameLayout(this).apply {
+                    background = GradientDrawable().apply {
+                        setColor(pal.surfaceContainerHigh)
+                        cornerRadius = dp(16).toFloat()
+                        setStroke(dp(1), pal.outlineVariant)
+                    }
+                    clipToOutline = true
+                    outlineProvider = object : android.view.ViewOutlineProvider() {
+                        override fun getOutline(view: View, outline: android.graphics.Outline) {
+                            outline.setRoundRect(0, 0, view.width, view.height, dp(16).toFloat())
+                        }
+                    }
+                    layoutParams = FrameLayout.LayoutParams(dp(62), dp(62))
+                    setOnClickListener { AttachmentManager.openAttachment(this@MainActivity, att, pal) }
+                }
+                val iv = ImageView(this).apply {
+                    scaleType = ImageView.ScaleType.CENTER_CROP
+                    layoutParams = FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                        FrameLayout.LayoutParams.MATCH_PARENT
+                    )
+                }
+                AttachmentManager.loadThumbnail(att.localPath, 200)?.let { iv.setImageBitmap(it) }
+                thumbBox.addView(iv)
+                itemWrap.addView(thumbBox)
+            } else {
+                val chip = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dp(10), dp(10), dp(26), dp(10))
+                    background = GradientDrawable().apply {
+                        setColor(pal.surfaceContainerHigh)
+                        cornerRadius = dp(16).toFloat()
+                        setStroke(dp(1), pal.outlineVariant)
+                    }
+                    layoutParams = FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.WRAP_CONTENT,
+                        dp(54)
+                    )
+                    setOnClickListener { AttachmentManager.openAttachment(this@MainActivity, att, pal) }
+                }
+                chip.addView(ImageView(this).apply {
+                    setImageResource(R.drawable.ic_attach_file)
+                    setColorFilter(pal.primary)
+                    layoutParams = LinearLayout.LayoutParams(dp(18), dp(18)).apply { marginEnd = dp(7) }
+                })
+                val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                col.addView(TextView(this).apply {
+                    text = att.name
+                    textSize = 12.5f
+                    typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                    setTextColor(pal.onSurface)
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.MIDDLE
+                    maxWidth = dp(135)
+                })
+                col.addView(TextView(this).apply {
+                    text = AttachmentManager.formatSize(att.sizeBytes)
+                    textSize = 10.5f
+                    setTextColor(pal.onSurfaceVariant)
+                })
+                chip.addView(col)
+                itemWrap.addView(chip)
+            }
+
+            val rmBtn = ImageView(this).apply {
+                setImageResource(R.drawable.ic_close)
+                setColorFilter(pal.onSurface)
+                setPadding(dp(3), dp(3), dp(3), dp(3))
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(pal.bgSurface)
+                    setStroke(dp(1), pal.outlineVariant)
+                }
+                layoutParams = FrameLayout.LayoutParams(dp(20), dp(20), Gravity.TOP or Gravity.END).apply {
+                    topMargin = dp(3)
+                    marginEnd = dp(3)
+                }
+                setOnClickListener {
+                    pendingAttachments.removeAll { it.id == att.id }
+                    refreshPendingAttachmentsUi()
+                }
+            }
+            itemWrap.addView(rmBtn)
+            attachmentsPreviewRow.addView(itemWrap)
+        }
+        updateSendButtonVisibility(true)
+    }
+
+    private fun appendUserBubble(
+        text: String,
+        attachments: List<ChatAttachment> = emptyList(),
+        animate: Boolean = true
+    ) {
         val promptText = text
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -1806,31 +2131,143 @@ class MainActivity : AppCompatActivity() {
         val slot = FrameLayout(this).apply {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
-        val bubble = TextView(this).apply {
-            this.text = promptText
-            textSize = 15f
-            setTextColor(pal.onPrimary)
-            setTextIsSelectable(false)
-            setPadding(dp(18), dp(13), dp(18), dp(13))
-            background = GradientDrawable().apply {
-                setColor(pal.primary)
-                cornerRadii = floatArrayOf(
-                    dp(24).toFloat(), dp(24).toFloat(), dp(24).toFloat(), dp(24).toFloat(),
-                    dp(6).toFloat(), dp(6).toFloat(), dp(24).toFloat(), dp(24).toFloat()
-                )
-            }
-            layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.END
+        val maxBubbleW = (resources.displayMetrics.widthPixels * 0.78f).toInt()
+        val bubbleBg = GradientDrawable().apply {
+            setColor(pal.primary)
+            cornerRadii = floatArrayOf(
+                dp(24).toFloat(), dp(24).toFloat(), dp(24).toFloat(), dp(24).toFloat(),
+                dp(6).toFloat(), dp(6).toFloat(), dp(24).toFloat(), dp(24).toFloat()
             )
-            maxWidth = (resources.displayMetrics.widthPixels * 0.78f).toInt()
         }
+
+        val bubble: View = if (attachments.isEmpty()) {
+            TextView(this).apply {
+                this.text = promptText
+                textSize = 15f
+                setTextColor(pal.onPrimary)
+                setTextIsSelectable(false)
+                setPadding(dp(18), dp(13), dp(18), dp(13))
+                background = bubbleBg
+                layoutParams = FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    Gravity.END
+                )
+                maxWidth = maxBubbleW
+            }
+        } else {
+            MaxWidthLinearLayout(this, maxBubbleW).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+                background = bubbleBg
+                layoutParams = FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    Gravity.END
+                )
+
+                val imgAtts = attachments.filter { it.isImage }
+                val fileAtts = attachments.filter { !it.isImage }
+
+                if (imgAtts.isNotEmpty()) {
+                    val imgScroll = HorizontalScrollView(this@MainActivity).apply {
+                        isHorizontalScrollBarEnabled = false
+                        layoutParams = LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.WRAP_CONTENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT
+                        ).apply {
+                            if (fileAtts.isNotEmpty() || promptText.isNotBlank()) bottomMargin = dp(8)
+                        }
+                    }
+                    val imgRow = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL }
+                    val thumbSize = if (imgAtts.size == 1) dp(180) else dp(116)
+                    imgAtts.forEachIndexed { i, att ->
+                        val holder = FrameLayout(this@MainActivity).apply {
+                            clipToOutline = true
+                            outlineProvider = object : android.view.ViewOutlineProvider() {
+                                override fun getOutline(view: View, outline: android.graphics.Outline) {
+                                    outline.setRoundRect(0, 0, view.width, view.height, dp(14).toFloat())
+                                }
+                            }
+                            layoutParams = LinearLayout.LayoutParams(thumbSize, thumbSize).apply {
+                                if (i < imgAtts.lastIndex) marginEnd = dp(6)
+                            }
+                            setOnClickListener { AttachmentManager.openAttachment(this@MainActivity, att, pal) }
+                        }
+                        val iv = ImageView(this@MainActivity).apply {
+                            scaleType = ImageView.ScaleType.CENTER_CROP
+                            layoutParams = FrameLayout.LayoutParams(
+                                FrameLayout.LayoutParams.MATCH_PARENT,
+                                FrameLayout.LayoutParams.MATCH_PARENT
+                            )
+                        }
+                        val bmp = AttachmentManager.loadThumbnail(att.localPath, 420)
+                        if (bmp != null) {
+                            iv.setImageBitmap(bmp)
+                        } else {
+                            iv.setBackgroundColor(pal.surfaceContainer)
+                        }
+                        holder.addView(iv)
+                        imgRow.addView(holder)
+                    }
+                    imgScroll.addView(imgRow)
+                    addView(imgScroll)
+                }
+
+                fileAtts.forEachIndexed { idx, att ->
+                    val chip = LinearLayout(this@MainActivity).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        setPadding(dp(10), dp(7), dp(12), dp(7))
+                        background = GradientDrawable().apply {
+                            setColor(Color.argb(38, Color.red(pal.onPrimary), Color.green(pal.onPrimary), Color.blue(pal.onPrimary)))
+                            cornerRadius = dp(12).toFloat()
+                        }
+                        layoutParams = LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.WRAP_CONTENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT
+                        ).apply {
+                            if (idx < fileAtts.lastIndex || promptText.isNotBlank()) bottomMargin = dp(6)
+                        }
+                        setOnClickListener { AttachmentManager.openAttachment(this@MainActivity, att, pal) }
+                    }
+                    chip.addView(ImageView(this@MainActivity).apply {
+                        setImageResource(R.drawable.ic_attach_file)
+                        setColorFilter(pal.onPrimary)
+                        layoutParams = LinearLayout.LayoutParams(dp(16), dp(16)).apply { marginEnd = dp(6) }
+                    })
+                    chip.addView(TextView(this@MainActivity).apply {
+                        text = "${att.name} (${AttachmentManager.formatSize(att.sizeBytes)})"
+                        textSize = 12.5f
+                        typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                        setTextColor(pal.onPrimary)
+                        maxLines = 1
+                        ellipsize = TextUtils.TruncateAt.MIDDLE
+                        maxWidth = maxBubbleW - dp(56)
+                    })
+                    addView(chip)
+                }
+
+                if (promptText.isNotBlank()) {
+                    addView(TextView(this@MainActivity).apply {
+                        this.text = promptText
+                        textSize = 15f
+                        setTextColor(pal.onPrimary)
+                        setTextIsSelectable(false)
+                        setPadding(dp(4), dp(2), dp(4), dp(2))
+                    })
+                }
+            }
+        }
+
         applySpringTouch(bubble)
         slot.addView(bubble)
         row.addView(checkBox)
         row.addView(slot)
 
+        val fallbackLabel = attachments.joinToString(", ") { att ->
+            if (att.isImage) "📷 ${att.name}" else "📎 ${att.name}"
+        }
         val ref = MessageItemRef(
             id = nextMessageItemId++,
             isUser = true,
@@ -1838,7 +2275,7 @@ class MainActivity : AppCompatActivity() {
             bubbleView = bubble,
             checkBoxView = checkBox,
             getHeader = { "Вы" },
-            getBody = { promptText },
+            getBody = { promptText.ifBlank { fallbackLabel } },
             hasLogs = false,
             getLogs = { "" }
         )
@@ -1884,7 +2321,8 @@ class MainActivity : AppCompatActivity() {
     private fun attachModeSwitchBar(
         card: LinearLayout,
         targetIsAgent: Boolean,
-        promptToRun: String
+        promptToRun: String,
+        attachmentsToPass: List<ChatAttachment> = emptyList()
     ) {
         val existing = card.findViewWithTag<View>("mode_switch_bar")
         if (existing != null) card.removeView(existing)
@@ -1956,11 +2394,11 @@ class MainActivity : AppCompatActivity() {
             isChatMode = !targetIsAgent
             updateModeUi()
             val cleanPrompt = promptToRun.trim()
-            if (cleanPrompt.isNotEmpty()) {
+            if (cleanPrompt.isNotEmpty() || attachmentsToPass.isNotEmpty()) {
                 if (targetIsAgent) {
-                    launchAgentGoal(cleanPrompt)
+                    launchAgentGoal(cleanPrompt, attachmentsToPass)
                 } else {
-                    sendDirectChatMessage(cleanPrompt)
+                    sendDirectChatMessage(cleanPrompt, attachmentsToPass)
                 }
             }
         }

@@ -36,7 +36,7 @@ android {
         minSdk = 29
         targetSdk = 34
         versionCode = (System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1)
-        versionName = "1.6.${getShortCommitHash()}-beta"
+        versionName = "1.7.${getShortCommitHash()}-beta"
         buildConfigField("String", "BOOTSTRAP_KEYS_ENC", "\"${encodeBootstrapKeys()}\"")
     }
 

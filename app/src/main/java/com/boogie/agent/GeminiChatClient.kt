@@ -43,9 +43,9 @@ object GeminiChatClient {
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(16, TimeUnit.SECONDS)
-        .writeTimeout(12, TimeUnit.SECONDS)
-        .callTimeout(45, TimeUnit.SECONDS)
+        .readTimeout(24, TimeUnit.SECONDS)
+        .writeTimeout(24, TimeUnit.SECONDS)
+        .callTimeout(60, TimeUnit.SECONDS)
         .build()
 
     private fun ts(): String = SimpleDateFormat("HH:mm:ss.SSS", Locale.US).format(Date())
@@ -125,6 +125,7 @@ object GeminiChatClient {
         prefs: PrefsManager,
         history: List<ChatMessage>,
         userPrompt: String,
+        attachments: List<ChatAttachment> = emptyList(),
         onDelta: (String) -> Unit
     ): DirectChatResult = withContext(Dispatchers.IO) {
         val logBuf = StringBuilder()
@@ -134,7 +135,10 @@ object GeminiChatClient {
             liveLogSnapshot = logBuf.toString()
         }
 
-        log("[CHAT-REQ] Вы: ${userPrompt.trim()}")
+        val attSummary = if (attachments.isNotEmpty()) {
+            " | вложения(${attachments.size}): " + attachments.joinToString(", ") { "${it.name} (${AttachmentManager.formatSize(it.sizeBytes)})" }
+        } else ""
+        log("[CHAT-REQ] Вы: ${userPrompt.trim()}$attSummary")
 
         val keys = prefs.getApiKeysList()
         if (keys.isEmpty()) {
@@ -165,24 +169,52 @@ object GeminiChatClient {
                 appendLine("Контекст и память о пользователе:")
                 appendLine(mem)
             }
+            appendLine("Если пользователь прикрепил фото, скриншот, PDF, аудио или текстовый файл — внимательно анализируй именно его содержимое и не выдумывай детали, которых там нет.")
             append("Отвечай по делу, ясно и на языке пользователя (обычно по-русски). Не выводи служебный JSON действий.")
         }
 
         val contents = JSONArray()
-        val recent = history.filter { it.body.isNotBlank() }.takeLast(16)
-        for (m in recent) {
+        val recent = history.filter { it.body.isNotBlank() || it.attachments.isNotEmpty() }.takeLast(16)
+        val inlineCutoff = (recent.size - 4).coerceAtLeast(0)
+        for ((idx, m) in recent.withIndex()) {
             val role = if (m.role == "user") "user" else "model"
-            contents.put(JSONObject().apply {
-                put("role", role)
-                put("parts", JSONArray().put(JSONObject().put("text", m.body)))
-            })
+            val partsArr = JSONArray()
+            if (m.attachments.isNotEmpty()) {
+                AttachmentManager.buildGeminiParts(
+                    attachments = m.attachments,
+                    includeInlineBinary = idx >= inlineCutoff
+                ).forEach { partsArr.put(it) }
+            }
+            if (m.body.isNotBlank()) {
+                partsArr.put(JSONObject().put("text", m.body))
+            }
+            if (partsArr.length() > 0) {
+                contents.put(JSONObject().apply {
+                    put("role", role)
+                    put("parts", partsArr)
+                })
+            }
         }
-        val lastIsSameUser = recent.lastOrNull()?.let { it.role == "user" && it.body.trim() == userPrompt.trim() } == true
+        val lastIsSameUser = recent.lastOrNull()?.let {
+            it.role == "user" && it.body.trim() == userPrompt.trim() && it.attachments.size == attachments.size
+        } == true
         if (!lastIsSameUser) {
-            contents.put(JSONObject().apply {
-                put("role", "user")
-                put("parts", JSONArray().put(JSONObject().put("text", userPrompt)))
-            })
+            val curParts = JSONArray()
+            if (attachments.isNotEmpty()) {
+                AttachmentManager.buildGeminiParts(attachments, includeInlineBinary = true).forEach { curParts.put(it) }
+            }
+            val effectivePrompt = userPrompt.trim().ifEmpty {
+                if (attachments.isNotEmpty()) "Проанализируй прикреплённые материалы и помоги по их содержимому." else ""
+            }
+            if (effectivePrompt.isNotEmpty()) {
+                curParts.put(JSONObject().put("text", effectivePrompt))
+            }
+            if (curParts.length() > 0) {
+                contents.put(JSONObject().apply {
+                    put("role", "user")
+                    put("parts", curParts)
+                })
+            }
         }
 
         fun buildPayload(useSearch: Boolean): String {

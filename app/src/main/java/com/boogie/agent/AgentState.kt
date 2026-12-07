@@ -84,6 +84,8 @@ object AgentState {
     @Volatile var expectedPackage: String = ""
     @Volatile var taskScratchpad: String = ""
     @Volatile var attachedPayload: String = ""
+    @Volatile var attachedFilesContext: String = ""
+    @Volatile var attachedInlineMedia: List<Pair<String, String>> = emptyList()
     @Volatile var awaitingClipboardKey: Boolean = false
     @Volatile var pendingCapturedKey: String = ""
     @Volatile var isKeyProvisioningActive: Boolean = false
@@ -207,6 +209,8 @@ object AgentState {
         expectedPackage = ""
         taskScratchpad = ""
         attachedPayload = ""
+        attachedFilesContext = ""
+        attachedInlineMedia = emptyList()
         synchronized(logLock) {
             actionLog.clear()
             detailedActionLog.clear()

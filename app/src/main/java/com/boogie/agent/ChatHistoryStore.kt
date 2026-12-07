@@ -11,7 +11,8 @@ data class ChatMessage(
     val header: String = "",
     val body: String = "",
     val detailedLogs: String = "",
-    val timestamp: Long = System.currentTimeMillis()
+    val timestamp: Long = System.currentTimeMillis(),
+    val attachments: List<ChatAttachment> = emptyList()
 )
 
 data class ChatSession(
@@ -77,6 +78,11 @@ object ChatHistoryStore {
                 put("body", m.body)
                 put("detailedLogs", m.detailedLogs.take(MAX_LOG_CHARS))
                 put("timestamp", m.timestamp)
+                if (m.attachments.isNotEmpty()) {
+                    val attArr = JSONArray()
+                    m.attachments.forEach { attArr.put(it.toJson()) }
+                    put("attachments", attArr)
+                }
             })
         }
         return JSONObject().apply {
@@ -98,13 +104,21 @@ object ChatHistoryStore {
         if (arr != null) {
             for (i in 0 until arr.length()) {
                 val m = arr.optJSONObject(i) ?: continue
+                val attList = mutableListOf<ChatAttachment>()
+                val attArr = m.optJSONArray("attachments")
+                if (attArr != null) {
+                    for (j in 0 until attArr.length()) {
+                        attArr.optJSONObject(j)?.let { ChatAttachment.fromJson(it) }?.let { attList.add(it) }
+                    }
+                }
                 msgs.add(
                     ChatMessage(
                         role = m.optString("role", "agent"),
                         header = m.optString("header", ""),
                         body = m.optString("body", ""),
                         detailedLogs = m.optString("detailedLogs", ""),
-                        timestamp = m.optLong("timestamp", updatedAt)
+                        timestamp = m.optLong("timestamp", updatedAt),
+                        attachments = attList
                     )
                 )
             }
@@ -154,7 +168,12 @@ object ChatHistoryStore {
         }
     }
 
-    fun appendUserMessage(context: Context, sessionId: String, text: String) {
+    fun appendUserMessage(
+        context: Context,
+        sessionId: String,
+        text: String,
+        attachments: List<ChatAttachment> = emptyList()
+    ) {
         synchronized(lock) {
             val list = ensureLoaded(context)
             val now = System.currentTimeMillis()
@@ -163,10 +182,11 @@ object ChatHistoryStore {
             ).also { list.add(0, it) }
 
             if (session.title == "Новый чат" || session.messages.none { it.role == "user" }) {
-                val cleanTitle = text.replace("\n", " ").replace(Regex("\\s+"), " ").trim()
+                val fallbackAtt = attachments.firstOrNull()?.let { if (it.isImage) "Фото: ${it.name}" else "Файл: ${it.name}" }.orEmpty()
+                val cleanTitle = text.replace("\n", " ").replace(Regex("\\s+"), " ").trim().ifEmpty { fallbackAtt }
                 session.title = if (cleanTitle.length > 38) cleanTitle.take(38) + "…" else cleanTitle.ifEmpty { "Чат" }
             }
-            session.messages.add(ChatMessage(role = "user", body = text, timestamp = now))
+            session.messages.add(ChatMessage(role = "user", body = text, timestamp = now, attachments = attachments))
             session.updatedAt = now
             list.sortByDescending { it.updatedAt }
             persistLocked(context, list)
