@@ -477,7 +477,9 @@ class AgentAccessibilityService : AccessibilityService() {
         fun findSmallWindowBtn(nodes: List<AccessibilityNodeInfo>): AccessibilityNodeInfo? {
             return nodes.firstOrNull { n ->
                 if (!isSmallCandidate(n)) return@firstOrNull false
-                val td = ((n.text?.toString() ?: "") + " " + (n.contentDescription?.toString() ?: "") + " " + (n.viewIdResourceName ?: "")).lowercase().trim()
+                val idLow = (n.viewIdResourceName ?: "").lowercase()
+                if (ignoreIds.any { idLow.contains(it) }) return@firstOrNull false
+                val td = ((n.text?.toString() ?: "") + " " + (n.contentDescription?.toString() ?: "") + " " + idLow).lowercase().trim()
                 td.isNotEmpty() && smallWinTextKeys.any { td.contains(it) }
             }
         }
