@@ -2237,7 +2237,7 @@ class MainActivity : AppCompatActivity() {
                         layoutParams = LinearLayout.LayoutParams(dp(16), dp(16)).apply { marginEnd = dp(6) }
                     })
                     chip.addView(TextView(this@MainActivity).apply {
-                        text = "${att.name} (${AttachmentManager.formatSize(att.sizeBytes)})"
+                        this.text = "${att.name} (${AttachmentManager.formatSize(att.sizeBytes)})"
                         textSize = 12.5f
                         typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
                         setTextColor(pal.onPrimary)
