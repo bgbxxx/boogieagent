@@ -352,6 +352,12 @@ object GeminiChatClient {
                                 val errBody = body?.string().orEmpty()
                                 val errSnippet = summarizeApiError(errBody)
                                 log("[CHAT-API] <- HTTP $code (${System.currentTimeMillis() - startMs}ms) ; $effModel ; $errSnippet")
+                                if (code == 403 && (errBody.contains("<html", ignoreCase = true) || errBody.contains("<!DOCTYPE html", ignoreCase = true))) {
+                                    val geoErr = "Доступ к Google API заблокирован (HTTP 403 — проверь VPN/прокси)."
+                                    log("[CHAT-ERR] $geoErr")
+                                    gotReply = DirectChatResult(geoErr, logBuf.toString(), isError = true)
+                                    return@use
+                                }
                                 if (attemptSearch && (code == 400 || code == 403 || code == 429)) {
                                     log("[CHAT-SEARCH] $effModel вернула HTTP $code с google_search — пробую без поиска")
                                     if (code == 400) modelAllowsSearch = false
@@ -502,6 +508,11 @@ object GeminiChatClient {
                         }
                         lastError = e.message ?: "Ошибка соединения"
                         log("[CHAT-EXC] $effModel ; ${e.javaClass.simpleName}: $lastError")
+                        if (e is java.net.UnknownHostException) {
+                            val dnsErr = "Нет связи с Google API (проверь интернет или VPN/прокси)."
+                            log("[CHAT-ERR] $dnsErr")
+                            return@withContext DirectChatResult(dnsErr, logBuf.toString(), isError = true)
+                        }
                         if (e is java.net.SocketTimeoutException || e is java.io.InterruptedIOException) {
                             overloadErrors++
                             timedOut = true

@@ -557,6 +557,10 @@ $chatStyleRule
             client.newCall(req).execute().use { resp ->
                 val body = resp.body?.string() ?: return emptyList()
                 if (!resp.isSuccessful) {
+                    if (resp.code == 403 && (body.contains("<html", ignoreCase = true) || body.contains("<!DOCTYPE html", ignoreCase = true))) {
+                        AgentState.addDetailedOnly("[API] HTML HTTP 403 (геоблок/VPN) — прерываю перебор моделей")
+                        return@withContext Result.failure(Exception("Доступ к Google API заблокирован (HTTP 403 — проверь VPN/прокси)"))
+                    }
                     AgentState.addDetailedOnly("[API] GET /models -> HTTP ${resp.code}: ${body.take(160).replace("\n", " ")}")
                     return emptyList()
                 }
