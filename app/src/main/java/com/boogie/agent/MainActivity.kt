@@ -474,6 +474,12 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                 marginEnd = dp(8)
             }
+            applySpringTouch(this)
+            setOnClickListener {
+                ModelPickerDialog.show(this@MainActivity, prefs) {
+                    refreshModelSubtitle()
+                }
+            }
         }
         titleCol.addView(TextView(this).apply {
             text = "Niobi"
@@ -483,7 +489,7 @@ class MainActivity : AppCompatActivity() {
             letterSpacing = -0.02f
         })
         subtitleTv = TextView(this).apply {
-            text = prefs.modelName
+            text = if (prefs.modelSelectionMode == "auto") "Авто-выбор ▾" else "${prefs.modelName} ▾"
             textSize = 11.5f
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
@@ -1362,11 +1368,17 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun refreshModelSubtitle() {
+        val label = if (prefs.modelSelectionMode == "auto") "Авто-выбор ▾" else "${prefs.modelName} ▾"
+        val drawerLabel = if (prefs.modelSelectionMode == "auto") "Авто-выбор" else prefs.modelName
+        if (::subtitleTv.isInitialized) subtitleTv.text = label
+        if (::drawerController.isInitialized) drawerController.updateModelSubtitle(drawerLabel)
+    }
+
     override fun onResume() {
         super.onResume()
-        if (::subtitleTv.isInitialized) subtitleTv.text = prefs.modelName
+        refreshModelSubtitle()
         if (::drawerController.isInitialized) {
-            drawerController.updateModelSubtitle(prefs.modelName)
             drawerController.refreshSessions(activeSessionId)
         }
     }
