@@ -61,9 +61,7 @@ object GeminiChatClient {
             .replace(GEN_IMAGE_REGEX, "🎨 Генерирую изображение...")
         val openFileIdx = s.indexOf("[[FILE:", ignoreCase = true)
         if (openFileIdx >= 0) {
-            s = s.substring(0, openFileIdx).trimEnd() + "
-
-📄 Создаю файл..."
+            s = s.substring(0, openFileIdx).trimEnd() + "\n\n📄 Создаю файл..."
         }
         for (marker in listOf("[[SWITCH_TO_AGENT", "[[GEN_IMAGE")) {
             val idx = s.indexOf(marker, ignoreCase = true)
@@ -457,9 +455,7 @@ object GeminiChatClient {
                                         genAtts.add(genImg)
                                         log("[CHAT-IMG] сгенерировано изображение: ${genImg.name} (${AttachmentManager.formatSize(genImg.sizeBytes)})")
                                     } else {
-                                        imgFailNote = "
-
-(Не удалось сгенерировать изображение — модель генерации сейчас перегружена или недоступна на текущих ключах.)"
+                                        imgFailNote = "\n\n(Не удалось сгенерировать изображение — модель генерации сейчас перегружена или недоступна на текущих ключах.)"
                                     }
                                 }
 

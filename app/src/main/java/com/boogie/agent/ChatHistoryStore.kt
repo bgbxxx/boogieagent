@@ -193,13 +193,20 @@ object ChatHistoryStore {
         }
     }
 
-    fun appendAgentReport(context: Context, sessionId: String, header: String, body: String, detailedLogs: String) {
+    fun appendAgentReport(
+        context: Context,
+        sessionId: String,
+        header: String,
+        body: String,
+        detailedLogs: String,
+        attachments: List<ChatAttachment> = emptyList()
+    ) {
         synchronized(lock) {
             val list = ensureLoaded(context)
             val now = System.currentTimeMillis()
             val session = list.firstOrNull { it.id == sessionId } ?: return
             session.messages.add(
-                ChatMessage("agent", header, body, detailedLogs.take(MAX_LOG_CHARS), now)
+                ChatMessage("agent", header, body, detailedLogs.take(MAX_LOG_CHARS), now, attachments)
             )
             session.updatedAt = now
             list.sortByDescending { it.updatedAt }

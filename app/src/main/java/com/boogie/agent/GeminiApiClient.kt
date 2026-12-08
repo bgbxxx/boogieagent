@@ -166,7 +166,7 @@ $chatStyleRule
             }
             if (AgentState.attachedFilesContext.isNotBlank()) {
                 appendLine("ПРИКРЕПЛЁННЫЕ ПОЛЬЗОВАТЕЛЕМ ФАЙЛЫ И МАТЕРИАЛЫ:\n${AgentState.attachedFilesContext}")
-                appendLine("ВАЖНО: Если пользователь просит ОТПРАВИТЬ или ПЕРЕСЛАТЬ прикреплённое фото/файл в мессенджер (Telegram/exteraGram/VK и т.д.) — НЕ выбирай случайное фото из галереи! Вызови действие {"action": "share_attachment", "packageName": "org.telegram.messenger"} (или нужный пакет), оно напрямую передаст прикреплённый файл в приложение, где останется выбрать чат и нажать Отправить.")
+                appendLine("ВАЖНО: Если пользователь просит ОТПРАВИТЬ или ПЕРЕСЛАТЬ прикреплённое фото/файл в мессенджер (Telegram/exteraGram/VK и т.д.) — НЕ выбирай случайное фото из галереи! Вызови действие {\"action\": \"share_attachment\", \"packageName\": \"org.telegram.messenger\"} (или нужный пакет), оно напрямую передаст прикреплённый файл в приложение, где останется выбрать чат и нажать Отправить.")
             }
             if (AgentState.taskScratchpad.isNotBlank()) {
                 appendLine("СОХРАНЁННЫЕ ДАННЫЕ ПО ТЕКУЩЕЙ ЗАДАЧЕ (SCRATCHPAD):\n${AgentState.taskScratchpad}")
