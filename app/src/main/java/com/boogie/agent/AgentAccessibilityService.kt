@@ -55,6 +55,7 @@ class AgentAccessibilityService : AccessibilityService() {
     private var lastMiniWindowBounds: Rect = Rect()
     @Volatile private var pendingMiniWindowApply: Boolean = false
     @Volatile private var goalEditedWhilePaused: Boolean = false
+    @Volatile private var activeApiJob: Job? = null
     @Volatile private var forceNextVision: Boolean = false
     @Volatile private var prevStepUiJson: String = ""
     private var prevVisualSamples: IntArray? = null
@@ -1408,6 +1409,7 @@ class AgentAccessibilityService : AccessibilityService() {
             AgentState.currentGoal = cleanGoal
             if (attachments.isNotEmpty()) {
                 val (attCtx, attMedia) = AttachmentManager.buildAgentPayload(attachments)
+                AgentState.attachedFiles = attachments
                 AgentState.attachedFilesContext = attCtx
                 AgentState.attachedInlineMedia = attMedia
                 AgentState.addDetailedOnly("[ATTACH] вложения (${attachments.size}): ${attachments.joinToString(", ") { "${it.name} (${AttachmentManager.formatSize(it.sizeBytes)})" }}")
@@ -1509,6 +1511,10 @@ class AgentAccessibilityService : AccessibilityService() {
         lastActionSig = ""
         repeatCount = 0
         goalEditedWhilePaused = true
+        if (activeApiJob != null) {
+            gemini.cancelActiveRequest()
+            activeApiJob?.cancel()
+        }
         lastTypedText = ""
         stopUiDiffWatch(clearLog = true)
         forceNextVision = true
@@ -1614,6 +1620,8 @@ class AgentAccessibilityService : AccessibilityService() {
         }
         val wasActive = hasActiveAgentTask()
         stopUiDiffWatch(clearLog = false)
+        gemini.cancelActiveRequest()
+        activeApiJob?.cancel()
         loopJob?.cancel()
         nodeMap.clear()
         if (!wasActive) {
@@ -1694,7 +1702,13 @@ class AgentAccessibilityService : AccessibilityService() {
             if (needVision && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 AgentState.setStatus(Status.RUNNING, "Шаг ${AgentState.stepCount}: Vision-анализ...")
                 val t0 = System.currentTimeMillis()
-                screenshotB64 = captureScreenshotBase64()
+                val cropCandidate = if (
+                    activePkg != "com.android.systemui" &&
+                    isWindowFloating(activeRect) &&
+                    activeRect.width() >= 180 &&
+                    activeRect.height() >= 180
+                ) Rect(activeRect) else null
+                screenshotB64 = captureScreenshotBase64(cropCandidate)
                 shotMs = System.currentTimeMillis() - t0
             }
             val diffPts = if (screenshotB64 != null) countVisualDiffPoints(prevVisualSamples, lastCapturedVisualSamples) else -1
@@ -1744,21 +1758,42 @@ class AgentAccessibilityService : AccessibilityService() {
             if (nodeCount == 0) {
                 AgentState.addDetailedOnly("[WINS] ${describeOpenWindows()}")
             }
-            val result = gemini.decideNextStep(
-                goal = AgentState.currentGoal,
-                uiDumpJson = uiJson,
-                historySummary = historyText,
-                incomingReply = replyContext,
-                screenshotBase64 = screenshotB64,
-                screenWidth = realW,
-                screenHeight = realH,
-                uiDiffTimeline = formatUiDiffTimeline(),
-                isMessenger = isCurrentWindowMessenger(),
-                isGroupChat = isCurrentChatGroup(activeRoot),
-                hasBlindListRows = hasBlindListRows,
-                noEffectCount = consecutiveNoEffectSteps,
-                lastStepFeedback = lastStepFeedback
-            )
+            val result = try {
+                kotlinx.coroutines.coroutineScope {
+                    val reqDeferred = async {
+                        gemini.decideNextStep(
+                            goal = AgentState.currentGoal,
+                            uiDumpJson = uiJson,
+                            historySummary = historyText,
+                            incomingReply = replyContext,
+                            screenshotBase64 = screenshotB64,
+                            screenWidth = realW,
+                            screenHeight = realH,
+                            uiDiffTimeline = formatUiDiffTimeline(),
+                            isMessenger = isCurrentWindowMessenger(),
+                            isGroupChat = isCurrentChatGroup(activeRoot),
+                            hasBlindListRows = hasBlindListRows,
+                            noEffectCount = consecutiveNoEffectSteps,
+                            lastStepFeedback = lastStepFeedback
+                        )
+                    }
+                    activeApiJob = reqDeferred
+                    try {
+                        reqDeferred.await()
+                    } finally {
+                        if (activeApiJob === reqDeferred) activeApiJob = null
+                    }
+                }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                if (!currentCoroutineContext().isActive) throw ce
+                if (goalEditedWhilePaused) {
+                    AgentState.addDetailedOnly("[GOAL] Прервал устаревший API-запрос — пересчитываю с обновлённой задачей")
+                    AgentState.stepCount = (AgentState.stepCount - 1).coerceAtLeast(0)
+                    forceNextVision = true
+                    continue
+                }
+                throw ce
+            }
             replyContext = null
 
             val actionsBatch = result.getOrElse { err ->
@@ -1969,6 +2004,61 @@ while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMi
                 val ok = executeDial(action.text)
                 AgentState.addLog(if (ok) "Открыл набор номера: ${action.text}" else "Не удалось открыть звонилку")
                 delay(600)
+                return true
+            }
+            "share_attachment" -> {
+                val files = AgentState.attachedFiles
+                if (files.isEmpty()) {
+                    AgentState.addLog("Нет прикреплённых файлов для отправки")
+                    return true
+                }
+                val idx = action.text.trim().toIntOrNull()?.minus(1)?.coerceIn(0, files.lastIndex) ?: 0
+                val att = files[idx]
+                val file = java.io.File(att.localPath)
+                if (!file.exists()) {
+                    AgentState.addLog("Прикреплённый файл не найден: ${att.name}")
+                    return true
+                }
+                try {
+                    val uri = androidx.core.content.FileProvider.getUriForFile(
+                        this,
+                        "$packageName.fileprovider",
+                        file
+                    )
+                    val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                        type = att.mimeType
+                        putExtra(Intent.EXTRA_STREAM, uri)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    val reqPkg = action.packageName.trim()
+                    val resolvedPkg = when {
+                        reqPkg.contains("telegram", ignoreCase = true) || reqPkg.contains("exteragram", ignoreCase = true) || reqPkg.equals("tg", ignoreCase = true) -> {
+                            listOf("com.exteragram.messenger", "org.telegram.messenger", "org.thunderdog.challegram")
+                                .firstOrNull { p -> packageManager.getLaunchIntentForPackage(p) != null }
+                                ?: reqPkg
+                        }
+                        reqPkg.isNotEmpty() -> reqPkg
+                        else -> ""
+                    }
+                    if (resolvedPkg.isNotEmpty()) {
+                        sendIntent.setPackage(resolvedPkg)
+                        agentTargetPackage = resolvedPkg
+                    }
+                    val targetIntent = if (resolvedPkg.isNotEmpty() && sendIntent.resolveActivity(packageManager) != null) {
+                        sendIntent
+                    } else {
+                        sendIntent.setPackage(null)
+                        Intent.createChooser(sendIntent, "Отправить ${att.name}").apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                    }
+                    startActivity(targetIntent)
+                    AgentState.addLog("Передал вложение «${att.name}» в ${resolvedPkg.ifEmpty { "выбор приложения" }}")
+                    waitForUiUpdate(1200L, 260L)
+                    ensureMiniWindowIfNeeded()
+                } catch (e: Exception) {
+                    AgentState.addLog("Не удалось передать вложение: ${e.message}")
+                }
                 return true
             }
             "open_app" -> {
@@ -2241,7 +2331,11 @@ while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMi
                 val wantsSendMsg = (goalNoReport.contains("напиши") || goalNoReport.contains("отправ") ||
                     goalNoReport.contains("скинь") || goalNoReport.contains("передай")) &&
                     (!goalL.contains("в отч") || mentionsChat)
-                if (wantsSendMsg && !hasSentMessageInTask) {
+                val looksLikeMediaSent = AgentState.attachedFiles.isNotEmpty() && (
+                    formatUiDiffTimeline().lowercase().let { it.contains("отправлено") || it.contains("отправка") || it.contains("sent") } ||
+                    AgentState.taskScratchpad.lowercase().let { it.contains("отправлен") || it.contains("sent") }
+                )
+                if (wantsSendMsg && !hasSentMessageInTask && !looksLikeMediaSent) {
                     if (!prefs.autoSendMessages && lastTypedText.isNotEmpty()) {
                         val sendNode = findSendButtonNode(getActiveRootWindow())
                         if (sendNode != null) {
@@ -2294,12 +2388,12 @@ while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMi
         }
     }
 
-    private suspend fun captureScreenshotBase64(): String? {
+    private suspend fun captureScreenshotBase64(cropRect: Rect? = null): String? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
         val overlay = OverlayService.instance
         overlay?.setHiddenForCapture(true)
         return try {
-            withTimeoutOrNull(3000L) {
+            withTimeoutOrNull(2200L) {
             suspendCancellableCoroutine { cont ->
                 try {
                     takeScreenshot(
@@ -2322,13 +2416,42 @@ while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMi
 
                                     val origW = softBmp.width.coerceAtLeast(1)
                                     val origH = softBmp.height.coerceAtLeast(1)
-                                    val targetW = 720
-                                    val scale = targetW.toFloat() / origW
-                                    val targetH = (origH * scale).toInt().coerceAtLeast(1)
-                                    val rawScaled = Bitmap.createScaledBitmap(softBmp, targetW, targetH, true)
-                                    softBmp.recycle()
+                                    val pad = 16
+                                    val rawCropL = if (cropRect != null) (cropRect.left - pad).coerceIn(0, origW - 1) else 0
+                                    val rawCropT = if (cropRect != null) (cropRect.top - pad).coerceIn(0, origH - 1) else 0
+                                    val rawCropR = if (cropRect != null) (cropRect.right + pad).coerceIn(rawCropL + 1, origW) else origW
+                                    val rawCropB = if (cropRect != null) (cropRect.bottom + pad).coerceIn(rawCropT + 1, origH) else origH
+                                    val rawCropW = rawCropR - rawCropL
+                                    val rawCropH = rawCropB - rawCropT
+                                    val isCropped = cropRect != null &&
+                                        rawCropW >= 160 && rawCropH >= 160 &&
+                                        (rawCropW < origW * 0.90f || rawCropH < origH * 0.90f)
+
+                                    val srcL = if (isCropped) rawCropL else 0
+                                    val srcT = if (isCropped) rawCropT else 0
+                                    val srcW = if (isCropped) rawCropW else origW
+                                    val srcH = if (isCropped) rawCropH else origH
+                                    val srcR = srcL + srcW
+                                    val srcB = srcT + srcH
+
+                                    val workBmp = if (isCropped) {
+                                        Bitmap.createBitmap(softBmp, srcL, srcT, srcW, srcH).also { softBmp.recycle() }
+                                    } else {
+                                        softBmp
+                                    }
+
+                                    var targetW = 720
+                                    var scale = targetW.toFloat() / srcW
+                                    var targetH = (srcH * scale).toInt().coerceAtLeast(1)
+                                    if (isCropped && targetH > 1360) {
+                                        scale = 1360f / srcH
+                                        targetH = 1360
+                                        targetW = (srcW * scale).toInt().coerceAtLeast(1)
+                                    }
+                                    val rawScaled = Bitmap.createScaledBitmap(workBmp, targetW, targetH, true)
+                                    workBmp.recycle()
                                     val scaled = if (rawScaled.isMutable) rawScaled else rawScaled.copy(Bitmap.Config.ARGB_8888, true).also { rawScaled.recycle() }
-                                    lastCapturedVisualSamples = sampleVisualGrid(scaled, origW, origH)
+                                    lastCapturedVisualSamples = sampleVisualGrid(scaled, srcL, srcT, srcW, srcH)
 
                                     val canvas = android.graphics.Canvas(scaled)
                                     val linePaint = android.graphics.Paint().apply {
@@ -2357,10 +2480,15 @@ while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMi
                                         strokeWidth = 1.0f
                                         isAntiAlias = false
                                     }
-                                    var gx = 100
-                                    while (gx < origW) {
-                                        val sx = gx * scale
-                                        val major = (gx % 200 == 0)
+                                    val gridStep = if (isCropped) 50 else 100
+                                    val majorStep = if (isCropped) 100 else 200
+                                    if (isCropped) {
+                                        AgentState.addDetailedOnly("[VISION] crop=$srcL,$srcT-$srcR,$srcB -> ${targetW}x${targetH} (step=${gridStep}px)")
+                                    }
+                                    var gx = ((srcL / gridStep) + 1) * gridStep
+                                    while (gx < srcR) {
+                                        val sx = (gx - srcL) * scale
+                                        val major = (gx % majorStep == 0)
                                         canvas.drawLine(sx, 0f, sx, targetH.toFloat(), if (major) linePaint else minorPaint)
                                         if (major) {
                                             val lbl = "x$gx"
@@ -2369,19 +2497,21 @@ while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMi
                                             drawTag(lbl, lx, 28f)
                                             drawTag(lbl, lx, targetH - 8f)
                                         }
-                                        gx += 100
+                                        gx += gridStep
                                     }
-                                    var gy = 100
-                                    while (gy < origH) {
-                                        val sy = gy * scale
-                                        val major = (gy % 200 == 0)
+                                    var gy = ((srcT / gridStep) + 1) * gridStep
+                                    while (gy < srcB) {
+                                        val sy = (gy - srcT) * scale
+                                        val major = (gy % majorStep == 0)
                                         canvas.drawLine(0f, sy, targetW.toFloat(), sy, if (major) linePaint else minorPaint)
-                                        val lbl = "y$gy"
-                                        val tw = txtPaint.measureText(lbl)
-                                        val ty = (sy + 8f).coerceIn(30f, targetH - 10f)
-                                        drawTag(lbl, 6f, ty)
-                                        drawTag(lbl, targetW - tw - 6f, ty)
-                                        gy += 100
+                                        if (!isCropped || major) {
+                                            val lbl = "y$gy"
+                                            val tw = txtPaint.measureText(lbl)
+                                            val ty = (sy + 8f).coerceIn(30f, targetH - 10f)
+                                            drawTag(lbl, 6f, ty)
+                                            drawTag(lbl, targetW - tw - 6f, ty)
+                                        }
+                                        gy += gridStep
                                     }
 
                                     val baos = ByteArrayOutputStream()
@@ -2412,7 +2542,13 @@ while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMi
         }
     }
 
-    private fun sampleVisualGrid(bmp: Bitmap, origW: Int, origH: Int): IntArray {
+    private fun sampleVisualGrid(
+        bmp: Bitmap,
+        originX: Int,
+        originY: Int,
+        spanOrigW: Int,
+        spanOrigH: Int
+    ): IntArray {
         val cols = 24
         val rows = 36
         val out = IntArray(cols * rows)
@@ -2425,10 +2561,10 @@ while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMi
         var idx = 0
         for (r in 0 until rows) {
             val py = (yStart + ((r + 0.5f) * spanY / rows).toInt()).coerceIn(0, h - 1)
-            val realY = ((py.toFloat() / h) * origH).toInt()
+            val realY = originY + ((py.toFloat() / h) * spanOrigH).toInt()
             for (c in 0 until cols) {
                 val px = (((c + 0.5f) * w) / cols).toInt().coerceIn(0, w - 1)
-                val realX = ((px.toFloat() / w) * origW).toInt()
+                val realX = originX + ((px.toFloat() / w) * spanOrigW).toInt()
                 out[idx++] = if (overlay?.intersectsPoint(realX, realY) == true) 0 else bmp.getPixel(px, py)
             }
         }

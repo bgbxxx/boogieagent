@@ -1,6 +1,9 @@
 package com.boogie.agent
 
+import android.content.ContentValues
 import android.content.Context
+import android.os.Environment
+import android.provider.MediaStore
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -434,6 +437,82 @@ object AttachmentManager {
         return Pair(textBuf.toString().trim(), media)
     }
 
+    fun createGeneratedTextFile(context: Context, rawFileName: String, content: String): ChatAttachment? {
+        return try {
+            val cleanName = rawFileName.trim().substringAfterLast('/').substringAfterLast('\\').ifBlank { "file.txt" }
+            val safe = sanitizeFileName(cleanName)
+            val id = UUID.randomUUID().toString()
+            val dest = File(attachmentsDir(context), "${id}_$safe")
+            dest.writeText(content, Charsets.UTF_8)
+            val ext = cleanName.substringAfterLast('.', "").lowercase(Locale.US)
+            val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+                ?: if (ext in textExtensions) "text/plain" else "text/plain"
+            ChatAttachment(
+                id = id,
+                name = cleanName,
+                mimeType = mime,
+                localPath = dest.absolutePath,
+                sizeBytes = dest.length(),
+                isImage = false
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun createGeneratedImageFile(context: Context, base64Data: String, mimeType: String): ChatAttachment? {
+        return try {
+            val bytes = Base64.decode(base64Data, Base64.DEFAULT)
+            if (bytes.isEmpty()) return null
+            val ext = when {
+                mimeType.contains("png", ignoreCase = true) -> "png"
+                mimeType.contains("webp", ignoreCase = true) -> "webp"
+                else -> "jpg"
+            }
+            val id = UUID.randomUUID().toString()
+            val stamp = java.text.SimpleDateFormat("HHmmss", Locale.US).format(java.util.Date())
+            val displayName = "Niobi_$stamp.$ext"
+            val dest = File(attachmentsDir(context), "${id}_$displayName")
+            dest.writeBytes(bytes)
+            ChatAttachment(
+                id = id,
+                name = displayName,
+                mimeType = mimeType.ifBlank { "image/$ext" },
+                localPath = dest.absolutePath,
+                sizeBytes = dest.length(),
+                isImage = true
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun saveToPublicStorage(context: Context, att: ChatAttachment): String? {
+        return try {
+            val src = File(att.localPath)
+            if (!src.exists()) return null
+            val resolver = context.contentResolver
+            val folder = if (att.isImage) "${Environment.DIRECTORY_PICTURES}/Niobi" else "${Environment.DIRECTORY_DOWNLOADS}/Niobi"
+            val collection = if (att.isImage) {
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+            } else {
+                MediaStore.Downloads.EXTERNAL_CONTENT_URI
+            }
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, att.name)
+                put(MediaStore.MediaColumns.MIME_TYPE, att.mimeType)
+                put(MediaStore.MediaColumns.RELATIVE_PATH, folder)
+            }
+            val uri = resolver.insert(collection, values) ?: return null
+            resolver.openOutputStream(uri)?.use { out ->
+                src.inputStream().use { inp -> inp.copyTo(out) }
+            } ?: return null
+            "$folder/${att.name}"
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     fun openAttachment(activity: AppCompatActivity, att: ChatAttachment, pal: ExpressivePalette) {
         val file = File(att.localPath)
         if (!file.exists()) {
@@ -498,6 +577,16 @@ object AttachmentManager {
                 gravity = Gravity.END
                 setPadding(0, dp(12), 0, 0)
             }
+            btnRow.addView(makeActionBtn(activity, "Сохранить", pal.secondaryContainer, pal.onSecondaryContainer, dp) {
+                val saved = saveToPublicStorage(activity, att)
+                Toast.makeText(
+                    activity,
+                    if (saved != null) "Сохранено: $saved" else "Не удалось сохранить файл",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }.apply {
+                (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(8)
+            })
             btnRow.addView(makeActionBtn(activity, "Поделиться", pal.secondaryContainer, pal.onSecondaryContainer, dp) {
                 shareFile()
             }.apply {
@@ -563,6 +652,16 @@ object AttachmentManager {
                 gravity = Gravity.END
                 setPadding(0, dp(12), 0, 0)
             }
+            btnRow.addView(makeActionBtn(activity, "Сохранить", pal.secondaryContainer, pal.onSecondaryContainer, dp) {
+                val saved = saveToPublicStorage(activity, att)
+                Toast.makeText(
+                    activity,
+                    if (saved != null) "Сохранено: $saved" else "Не удалось сохранить файл",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }.apply {
+                (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(8)
+            })
             btnRow.addView(makeActionBtn(activity, "Поделиться", pal.secondaryContainer, pal.onSecondaryContainer, dp) {
                 shareFile()
             }.apply {

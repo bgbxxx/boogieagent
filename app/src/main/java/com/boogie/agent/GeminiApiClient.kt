@@ -2,6 +2,8 @@ package com.boogie.agent
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -35,6 +37,15 @@ class GeminiApiClient(private val prefs: PrefsManager) {
         .callTimeout(24, TimeUnit.SECONDS)
         .build()
 
+    @Volatile private var cancelRequested: Boolean = false
+
+    fun cancelActiveRequest() {
+        cancelRequested = true
+        try {
+            client.dispatcher.cancelAll()
+        } catch (_: Exception) {}
+    }
+
     suspend fun decideNextStep(
         goal: String,
         uiDumpJson: String,
@@ -50,6 +61,7 @@ class GeminiApiClient(private val prefs: PrefsManager) {
         noEffectCount: Int = 0,
         lastStepFeedback: String = ""
     ): Result<List<AgentAction>> = withContext(Dispatchers.IO) {
+        cancelRequested = false
         val keys = prefs.getApiKeysList()
         if (keys.isEmpty()) {
             return@withContext Result.failure(Exception("Не добавлен ни один API-ключ Gemini!"))
@@ -89,7 +101,7 @@ ${prefs.systemProfileSummary}
 ПРАВИЛА РАБОТЫ:
 0. ПРОВЕРКА РЕЖИМА (ПЕРВЫМ ДЕЛОМ): Ты — агент управления экраном, а НЕ обычный чат-бот. Если ГЛАВНАЯ ЦЕЛЬ — это обычный разговор, объяснение термина/темы, совет или вопрос на общие знания, НЕ требующий открывать приложения, браузер, мессенджеры, ставить будильник/таймер или смотреть экран — КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНО отвечать по существу через "done"! Сразу верни ЕДИНСТВЕННЫЙ шаг {"action": "suggest_chat", "report": "Сейчас включён режим Агента для управления смартфоном — для такого вопроса лучше переключиться в режим Чата."}.
 1. Элементы экрана передаются в сжатом JSON: "i"=nodeId ("n1","n2"...), "t"=текст, "d"=описание, "c":1=кликабельно, "e":1=поле ввода, "k"=статус переключателя, "x","y"=центр. Для "click" и "type" ВСЕГДА указывай "nodeId" из поля "i" (например "n12") И координаты "x", "y"!
-2. Если приложен скриншот экрана (Vision-режим), на него нанесена координатная сетка с РЕАЛЬНЫМИ пикселями экрана (жёлтые подписи x200..x${screenWidth} сверху/снизу с тонкими линиями каждые 100 px и y100..y${screenHeight} слева/справа с шагом 100 px). ВСЕГДА считывай "x" и "y" строго по этой сетке (КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНО отдавать нормализованные числа 0..1000!). Для клика по объекту на скриншоте без узла в JSON оставляй "nodeId": "". В играх (шахматы и т.п.): ходи кликами (фигура -> целевая клетка), НЕ нажимай нижнюю панель истории ходов, стрелки прокрутки, «Отменить» и «Сдаться». Если ход из 2 кликов не сработал или на экране есть подсветка допустимых ходов (например, серые точки в шахматах) — сделай ОДИН click по выбранной фигуре, чтобы на следующем скриншоте увидеть доступные поля и не гадать вслепую! В "scratchpad" записывай ТОЛЬКО реально видимые на текущем скриншоте факты, а не задуманный ход. КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНО вызывать "done", пока экран явно не покажет завершение/победу/мат. Если ждёшь ход бота — ставь wait не больше 3 секунд, а если ответ соперника уже виден — сразу ходи сам.
+2. Если приложен скриншот экрана (Vision-режим), на него нанесена координатная сетка с РЕАЛЬНЫМИ пикселями экрана (жёлтые подписи x200..x${screenWidth} сверху/снизу с тонкими линиями каждые 100 px и y100..y${screenHeight} слева/справа с шагом 100 px). ВСЕГДА считывай "x" и "y" строго по этой сетке (для мини-окна кадр приближен и обрезан по окну, но жёлтые подписи x/y всё равно показывают РЕАЛЬНЫЕ координаты экрана; КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНО отдавать нормализованные числа 0..1000!). Для клика по объекту на скриншоте без узла в JSON оставляй "nodeId": "". В играх (шахматы и т.п.): ходи кликами (фигура -> целевая клетка), НЕ нажимай нижнюю панель истории ходов, стрелки прокрутки, «Отменить» и «Сдаться». Если ход из 2 кликов не сработал или на экране есть подсветка допустимых ходов (например, серые точки в шахматах) — сделай ОДИН click по выбранной фигуре, чтобы на следующем скриншоте увидеть доступные поля и не гадать вслепую! В "scratchpad" записывай ТОЛЬКО реально видимые на текущем скриншоте факты, а не задуманный ход. КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНО вызывать "done", пока экран явно не покажет завершение/победу/мат. Если ждёшь ход бота — ставь wait не больше 3 секунд, а если ответ соперника уже виден — сразу ходи сам.
 3. ПРОВЕРКА ЧАТА И ДИПЛИНКОВ: Если известен @username — открывай его напрямую через web_search с "text": "tg://resolve?domain=username" (без символа @). КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНО выдумывать или угадывать @username — используй диплинк ТОЛЬКО если точный @username явно есть в задаче или в памяти, иначе открывай ExteraGram через open_app и ищи по имени. АБСОЛЮТНЫЙ ЗАПРЕТ: если в истории уже есть "Открыл диалог по ссылке: tg://resolve?domain=...", ты УЖЕ внутри нужного чата (даже если в шапке написано совсем другое имя/никнейм, например "лён броуу")! КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНО нажимать "back" или выходить в поиск — сразу вводи сообщение через "type"! Если же ты открыл мессенджер без диплинка и в шапке открыт чужой чат или "Избранное", сначала нажми "back". После ввода имени в поиск кликай по строке найденного чата ниже в списке (без "e": 1).
 $chatStyleRule
 
@@ -154,6 +166,7 @@ $chatStyleRule
             }
             if (AgentState.attachedFilesContext.isNotBlank()) {
                 appendLine("ПРИКРЕПЛЁННЫЕ ПОЛЬЗОВАТЕЛЕМ ФАЙЛЫ И МАТЕРИАЛЫ:\n${AgentState.attachedFilesContext}")
+                appendLine("ВАЖНО: Если пользователь просит ОТПРАВИТЬ или ПЕРЕСЛАТЬ прикреплённое фото/файл в мессенджер (Telegram/exteraGram/VK и т.д.) — НЕ выбирай случайное фото из галереи! Вызови действие {"action": "share_attachment", "packageName": "org.telegram.messenger"} (или нужный пакет), оно напрямую передаст прикреплённый файл в приложение, где останется выбрать чат и нажать Отправить.")
             }
             if (AgentState.taskScratchpad.isNotBlank()) {
                 appendLine("СОХРАНЁННЫЕ ДАННЫЕ ПО ТЕКУЩЕЙ ЗАДАЧЕ (SCRATCHPAD):\n${AgentState.taskScratchpad}")
@@ -202,6 +215,7 @@ $chatStyleRule
 
         val apiBase = "https:" + "//generativelanguage.googleapis.com/v1beta/models"
         var discovered = false
+        var stormRetryUsed = false
         var modelIdx = 0
 
         while (modelIdx < modelsToTry.size) {
@@ -212,7 +226,9 @@ $chatStyleRule
             var rateLimitErrors = 0
             val allVertexKeys = keys.all { GeminiKeyValidator.isVertexOnlyKey(it) }
 
+            if (cancelRequested || !isActive) throw CancellationException("API request canceled")
             for (attempt in keys.indices) {
+                if (cancelRequested || !isActive) throw CancellationException("API request canceled")
                 val apiKey = prefs.getNextApiKey() ?: break
                 val keySlot = "$model|$apiKey"
                 if ((keyRateLimitedUntilMs[keySlot] ?: 0L) > System.currentTimeMillis()) {
@@ -436,6 +452,9 @@ $chatStyleRule
                         return@withContext Result.success(actionsList)
                     }
                 } catch (e: Exception) {
+                    if (e is CancellationException || cancelRequested || !isActive) {
+                        throw CancellationException("API request canceled")
+                    }
                     val durMs = System.currentTimeMillis() - reqStartMs
                     lastError = e
                     overloadErrors++
@@ -474,6 +493,23 @@ $chatStyleRule
                             if (m !in modelsToTry) modelsToTry.add(m)
                         }
                     }
+                }
+            }
+            if (modelIdx == modelsToTry.size && !stormRetryUsed && !cancelRequested && isActive) {
+                val msg = lastError.message.orEmpty()
+                val isOverloadStorm = msg.contains("503") ||
+                    msg.contains("timeout", ignoreCase = true) ||
+                    msg.contains("перегруж", ignoreCase = true)
+                if (isOverloadStorm) {
+                    stormRetryUsed = true
+                    AgentState.addDetailedOnly("[API] Шторм 503/таймаутов — жду 2.5с и делаю контрольный повтор быстрых моделей")
+                    delay(2500L)
+                    if (cancelRequested || !isActive) throw CancellationException("API request canceled")
+                    val retryList = listOf("gemini-3.5-flash-lite", "gemini-flash-lite-latest", prefs.modelName)
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() }
+                        .distinct()
+                    modelsToTry.addAll(retryList)
                 }
             }
         }

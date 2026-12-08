@@ -1160,6 +1160,7 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             try {
                 val res = GeminiChatClient.streamReply(
+                    context = this@MainActivity,
                     prefs = prefs,
                     history = priorHistory,
                     userPrompt = prompt,
@@ -1176,13 +1177,20 @@ class MainActivity : AppCompatActivity() {
                     sessionId = targetSessionId,
                     header = cardTitle,
                     body = res.reply,
-                    detailedLogs = res.detailedLogs
+                    detailedLogs = res.detailedLogs,
+                    attachments = res.generatedAttachments
                 )
                 if (activeSessionId == targetSessionId) {
                     headerTv.text = cardTitle
                     freezeLogsFn(res.detailedLogs)
                     tw.updateTarget(res.reply)
                     tw.finishAndAwait()
+                    if (res.generatedAttachments.isNotEmpty()) {
+                        (bodyTv.parent as? LinearLayout)?.let { card ->
+                            attachGeneratedAttachmentsToCard(card, res.generatedAttachments)
+                        }
+                        scrollToBottom()
+                    }
                     if (res.suggestSwitchToAgent && !res.isError) {
                         (bodyTv.parent as? LinearLayout)?.let { card ->
                             attachModeSwitchBar(
@@ -1355,7 +1363,8 @@ class MainActivity : AppCompatActivity() {
                     msg.body,
                     showCopyLogs = msg.detailedLogs.isNotBlank(),
                     frozenLogs = msg.detailedLogs,
-                    animate = false
+                    animate = false,
+                    attachments = msg.attachments
                 )
             }
         }
@@ -2255,6 +2264,11 @@ class MainActivity : AppCompatActivity() {
                         setTextColor(pal.onPrimary)
                         setTextIsSelectable(false)
                         setPadding(dp(4), dp(2), dp(4), dp(2))
+                        maxWidth = maxBubbleW - dp(24)
+                        layoutParams = LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.WRAP_CONTENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT
+                        )
                     })
                 }
             }
@@ -2427,9 +2441,132 @@ class MainActivity : AppCompatActivity() {
         body: String,
         showCopyLogs: Boolean = false,
         frozenLogs: String? = null,
-        animate: Boolean = true
+        animate: Boolean = true,
+        attachments: List<ChatAttachment> = emptyList()
     ) {
-        createAgentCardViews(header, body, showCopyLogs, frozenLogs, animate)
+        val (_, bodyTv, _) = createAgentCardViews(header, body, showCopyLogs, frozenLogs, animate)
+        if (attachments.isNotEmpty()) {
+            (bodyTv.parent as? LinearLayout)?.let { card ->
+                attachGeneratedAttachmentsToCard(card, attachments)
+            }
+        }
+    }
+
+    private fun attachGeneratedAttachmentsToCard(card: LinearLayout, attachments: List<ChatAttachment>) {
+        if (attachments.isEmpty()) return
+        val existing = card.findViewWithTag<View>("gen_attachments_box")
+        if (existing != null) card.removeView(existing)
+
+        val box = LinearLayout(this).apply {
+            tag = "gen_attachments_box"
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(10) }
+        }
+
+        val imgAtts = attachments.filter { it.isImage }
+        val fileAtts = attachments.filter { !it.isImage }
+
+        if (imgAtts.isNotEmpty()) {
+            imgAtts.forEachIndexed { idx, att ->
+                val holder = FrameLayout(this).apply {
+                    clipToOutline = true
+                    outlineProvider = object : android.view.ViewOutlineProvider() {
+                        override fun getOutline(view: View, outline: android.graphics.Outline) {
+                            outline.setRoundRect(0, 0, view.width, view.height, dp(16).toFloat())
+                        }
+                    }
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply {
+                        if (idx < imgAtts.lastIndex || fileAtts.isNotEmpty()) bottomMargin = dp(8)
+                    }
+                    setOnClickListener { AttachmentManager.openAttachment(this@MainActivity, att, pal) }
+                }
+                val iv = ImageView(this).apply {
+                    adjustViewBounds = true
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                    maxHeight = dp(280)
+                    layoutParams = FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                        FrameLayout.LayoutParams.WRAP_CONTENT
+                    )
+                }
+                AttachmentManager.loadThumbnail(att.localPath, 720)?.let { iv.setImageBitmap(it) }
+                holder.addView(iv)
+                box.addView(holder)
+            }
+        }
+
+        fileAtts.forEachIndexed { idx, att ->
+            val chip = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(12), dp(10), dp(10), dp(10))
+                background = GradientDrawable().apply {
+                    setColor(pal.surfaceContainerHigh)
+                    cornerRadius = dp(16).toFloat()
+                    setStroke(dp(1), pal.outlineVariant)
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    if (idx < fileAtts.lastIndex) bottomMargin = dp(6)
+                }
+                applySpringTouch(this)
+                setOnClickListener { AttachmentManager.openAttachment(this@MainActivity, att, pal) }
+            }
+            chip.addView(ImageView(this).apply {
+                setImageResource(R.drawable.ic_attach_file)
+                setColorFilter(pal.primary)
+                layoutParams = LinearLayout.LayoutParams(dp(20), dp(20)).apply { marginEnd = dp(9) }
+            })
+            val col = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            col.addView(TextView(this).apply {
+                text = att.name
+                textSize = 13.5f
+                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                setTextColor(pal.onSurface)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.MIDDLE
+            })
+            col.addView(TextView(this).apply {
+                text = "${AttachmentManager.formatSize(att.sizeBytes)} • Нажми для просмотра"
+                textSize = 11.5f
+                setTextColor(pal.onSurfaceVariant)
+            })
+            chip.addView(col)
+            val saveBtn = TextView(this).apply {
+                text = "Сохранить"
+                textSize = 12f
+                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                setTextColor(pal.onPrimary)
+                setPadding(dp(10), dp(6), dp(10), dp(6))
+                background = GradientDrawable().apply {
+                    setColor(pal.primary)
+                    cornerRadius = dp(12).toFloat()
+                }
+                setOnClickListener {
+                    val saved = AttachmentManager.saveToPublicStorage(this@MainActivity, att)
+                    Toast.makeText(
+                        this@MainActivity,
+                        if (saved != null) "Сохранено: $saved" else "Не удалось сохранить файл",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+            chip.addView(saveBtn)
+            box.addView(chip)
+        }
+
+        card.addView(box)
     }
 
     private fun createAgentCardViews(

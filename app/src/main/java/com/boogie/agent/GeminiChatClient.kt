@@ -1,5 +1,7 @@
 package com.boogie.agent
 
+import android.content.Context
+
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -22,7 +24,8 @@ data class DirectChatResult(
     val detailedLogs: String,
     val isError: Boolean = false,
     val suggestSwitchToAgent: Boolean = false,
-    val suggestedAgentGoal: String = ""
+    val suggestedAgentGoal: String = "",
+    val generatedAttachments: List<ChatAttachment> = emptyList()
 )
 
 object GeminiChatClient {
@@ -40,6 +43,8 @@ object GeminiChatClient {
     private val searchDisabledUntilMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private const val SEARCH_COOLDOWN_MS = 900_000L
     private val SWITCH_AGENT_REGEX = Regex("""\[\[\s*SWITCH_TO_AGENT(?:\s*:\s*([^\]]*))?\s*\]\]""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+    private val FILE_BLOCK_REGEX = Regex("""\[\[\s*FILE\s*:\s*([^\]]+)\s*\]\]\r?\n?(.*?)\r?\n?\[\[\s*/FILE\s*\]\]""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+    private val GEN_IMAGE_REGEX = Regex("""\[\[\s*GEN_IMAGE\s*:\s*([^\]]+)\s*\]\]""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(8, TimeUnit.SECONDS)
@@ -51,14 +56,26 @@ object GeminiChatClient {
     private fun ts(): String = SimpleDateFormat("HH:mm:ss.SSS", Locale.US).format(Date())
 
     private fun sanitizeStreamingReply(raw: String): String {
-        val fullIdx = raw.indexOf("[[SWITCH_TO_AGENT", ignoreCase = true)
-        var s = if (fullIdx >= 0) raw.substring(0, fullIdx) else raw
-        val tagPrefix = "[[SWITCH_TO_AGENT"
-        val maxCheck = minOf(tagPrefix.length, s.length)
-        for (len in maxCheck downTo 1) {
-            if (s.takeLast(len).equals(tagPrefix.substring(0, len), ignoreCase = true)) {
-                s = s.substring(0, s.length - len)
-                break
+        var s = raw
+            .replace(FILE_BLOCK_REGEX) { m -> "📄 Файл: ${m.groupValues[1].trim()}" }
+            .replace(GEN_IMAGE_REGEX, "🎨 Генерирую изображение...")
+        val openFileIdx = s.indexOf("[[FILE:", ignoreCase = true)
+        if (openFileIdx >= 0) {
+            s = s.substring(0, openFileIdx).trimEnd() + "
+
+📄 Создаю файл..."
+        }
+        for (marker in listOf("[[SWITCH_TO_AGENT", "[[GEN_IMAGE")) {
+            val idx = s.indexOf(marker, ignoreCase = true)
+            if (idx >= 0) s = s.substring(0, idx)
+        }
+        for (tagPrefix in listOf("[[SWITCH_TO_AGENT", "[[GEN_IMAGE", "[[FILE:")) {
+            val maxCheck = minOf(tagPrefix.length, s.length)
+            for (len in maxCheck downTo 1) {
+                if (s.takeLast(len).equals(tagPrefix.substring(0, len), ignoreCase = true)) {
+                    s = s.substring(0, s.length - len)
+                    break
+                }
             }
         }
         return s.trimEnd()
@@ -122,6 +139,7 @@ object GeminiChatClient {
     }
 
     suspend fun streamReply(
+        context: Context,
         prefs: PrefsManager,
         history: List<ChatMessage>,
         userPrompt: String,
@@ -170,6 +188,15 @@ object GeminiChatClient {
                 appendLine(mem)
             }
             appendLine("Если пользователь прикрепил фото, скриншот, PDF, аудио или текстовый файл — внимательно анализируй именно его содержимое и не выдумывай детали, которых там нет.")
+            appendLine("СОЗДАНИЕ И РЕДАКТИРОВАНИЕ ФАЙЛОВ:")
+            appendLine("- Если пользователь просит создать, сгенерировать или отредактировать файл, документ, код, таблицу (.csv), конфиг или текст — можешь вернуть готовый файл в блоке строго такого формата:")
+            appendLine("[[FILE:имя_файла.ext]]")
+            appendLine("полное содержимое файла")
+            appendLine("[[/FILE]]")
+            appendLine("- При редактировании прикреплённого файла возвращай полную обновлённую версию внутри [[FILE:...]][[/FILE]] и кратко поясни, что изменено.")
+            appendLine("ГЕНЕРАЦИЯ И РЕДАКТИРОВАНИЕ КАРТИНОК:")
+            appendLine("- Если пользователь просит нарисовать, сгенерировать или отредактировать изображение/фото — добавь в конце ответа маркер:")
+            appendLine("[[GEN_IMAGE: подробное описание желаемого изображения или правок на английском языке]]")
             append("Отвечай по делу, ясно и на языке пользователя (обычно по-русски). Не выводи служебный JSON действий.")
         }
 
@@ -406,7 +433,40 @@ object GeminiChatClient {
 
                             val rawFinal = acc.toString().trim()
                             if (rawFinal.isNotEmpty()) {
-                                val (cleanReply, suggestAgent, agentGoal) = parseFinalReply(rawFinal, userPrompt)
+                                val genAtts = mutableListOf<ChatAttachment>()
+                                var processedRaw = rawFinal
+                                for (m in FILE_BLOCK_REGEX.findAll(rawFinal)) {
+                                    val fname = m.groupValues[1].trim()
+                                    val fcontent = m.groupValues[2]
+                                    AttachmentManager.createGeneratedTextFile(context, fname, fcontent)?.let { att ->
+                                        genAtts.add(att)
+                                        log("[CHAT-FILE] создан файл: ${att.name} (${AttachmentManager.formatSize(att.sizeBytes)})")
+                                    }
+                                }
+                                processedRaw = processedRaw.replace(FILE_BLOCK_REGEX, "").trim()
+
+                                val imgMatch = GEN_IMAGE_REGEX.find(processedRaw)
+                                var imgFailNote = ""
+                                if (imgMatch != null) {
+                                    val imgPrompt = imgMatch.groupValues[1].trim()
+                                    processedRaw = processedRaw.replace(GEN_IMAGE_REGEX, "").trim()
+                                    val srcImg = attachments.lastOrNull { it.isImage }
+                                        ?: recent.reversed().flatMap { it.attachments }.firstOrNull { it.isImage }
+                                    val genImg = generateImage(context, prefs, imgPrompt, srcImg, ::log)
+                                    if (genImg != null) {
+                                        genAtts.add(genImg)
+                                        log("[CHAT-IMG] сгенерировано изображение: ${genImg.name} (${AttachmentManager.formatSize(genImg.sizeBytes)})")
+                                    } else {
+                                        imgFailNote = "
+
+(Не удалось сгенерировать изображение — модель генерации сейчас перегружена или недоступна на текущих ключах.)"
+                                    }
+                                }
+
+                                val (parsedClean, suggestAgent, agentGoal) = parseFinalReply(processedRaw, userPrompt)
+                                val cleanReply = (parsedClean + imgFailNote).trim().ifEmpty {
+                                    if (genAtts.isNotEmpty()) "Готово! Файл прикреплён ниже." else parsedClean
+                                }
                                 if (searchQueries.isNotEmpty()) {
                                     log("[CHAT-SEARCH] запросы: ${searchQueries.joinToString(" | ")}")
                                 }
@@ -416,14 +476,15 @@ object GeminiChatClient {
                                 if (suggestAgent) {
                                     log("[CHAT-MODE] предложено переключение на Агента: $agentGoal")
                                 }
-                                log("[CHAT-API] <- HTTP 200 (${System.currentTimeMillis() - startMs}ms) ; $effModel ; chars=${cleanReply.length}")
+                                log("[CHAT-API] <- HTTP 200 (${System.currentTimeMillis() - startMs}ms) ; $effModel ; chars=${cleanReply.length} ; genAtts=${genAtts.size}")
                                 log("[CHAT-RESP] Gemini: $cleanReply")
                                 gotReply = DirectChatResult(
                                     reply = cleanReply,
                                     detailedLogs = logBuf.toString(),
                                     isError = false,
                                     suggestSwitchToAgent = suggestAgent,
-                                    suggestedAgentGoal = agentGoal
+                                    suggestedAgentGoal = agentGoal,
+                                    generatedAttachments = genAtts
                                 )
                                 return@use
                             } else {
@@ -478,6 +539,72 @@ object GeminiChatClient {
         val failMsg = "Не удалось получить ответ от Gemini ($lastError)"
         log("[CHAT-ERR] $failMsg")
         return@withContext DirectChatResult(failMsg, logBuf.toString(), isError = true)
+    }
+
+    private fun generateImage(
+        context: Context,
+        prefs: PrefsManager,
+        prompt: String,
+        sourceImage: ChatAttachment?,
+        log: (String) -> Unit
+    ): ChatAttachment? {
+        val keys = prefs.getApiKeysList()
+        if (keys.isEmpty()) return null
+        val imgModels = listOf(
+            "gemini-2.5-flash-image-preview",
+            "gemini-2.5-flash-image",
+            "gemini-2.0-flash-exp-image-generation"
+        )
+        val parts = JSONArray()
+        if (sourceImage != null) {
+            AttachmentManager.buildGeminiParts(listOf(sourceImage), includeInlineBinary = true).forEach { parts.put(it) }
+        }
+        parts.put(JSONObject().put("text", prompt))
+        val payload = JSONObject().apply {
+            put("contents", JSONArray().put(JSONObject().apply {
+                put("role", "user")
+                put("parts", parts)
+            }))
+            put("generationConfig", JSONObject().apply {
+                put("responseModalities", JSONArray().put("IMAGE").put("TEXT"))
+            })
+        }.toString()
+
+        for (model in imgModels) {
+            for (attempt in 0 until minOf(keys.size, 3)) {
+                val apiKey = keys[Math.floorMod(keyCursor.getAndIncrement(), keys.size)]
+                if (GeminiKeyValidator.isVertexOnlyKey(apiKey)) continue
+                val url = GeminiKeyValidator.buildGenerateUrl(model, apiKey, stream = false)
+                log("[CHAT-IMG] -> $model ; src=${sourceImage?.name ?: "none"}")
+                val req = Request.Builder()
+                    .url(url)
+                    .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                    .build()
+                try {
+                    client.newCall(req).execute().use { resp ->
+                        val body = resp.body?.string().orEmpty()
+                        if (!resp.isSuccessful) {
+                            log("[CHAT-IMG] <- HTTP ${resp.code} ; $model ; ${summarizeApiError(body)}")
+                            if (resp.code == 404 || resp.code == 503) return@use
+                            return@use
+                        }
+                        val cands = JSONObject(body).optJSONArray("candidates") ?: return@use
+                        val pArr = cands.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts") ?: return@use
+                        for (i in 0 until pArr.length()) {
+                            val inline = pArr.optJSONObject(i)?.optJSONObject("inlineData") ?: continue
+                            val mime = inline.optString("mimeType", "image/png")
+                            val data = inline.optString("data", "")
+                            if (mime.startsWith("image/") && data.isNotEmpty()) {
+                                return AttachmentManager.createGeneratedImageFile(context, data, mime)
+                            }
+                        }
+                    }
+                } catch (e: Exception) {
+                    log("[CHAT-IMG] EXC $model ; ${e.javaClass.simpleName}: ${e.message}")
+                }
+            }
+        }
+        return null
     }
 
     private fun extractGroundingFromChunk(
