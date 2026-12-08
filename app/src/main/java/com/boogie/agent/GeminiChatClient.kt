@@ -448,8 +448,10 @@ object GeminiChatClient {
                                 if (imgMatch != null) {
                                     val imgPrompt = imgMatch.groupValues[1].trim()
                                     processedRaw = processedRaw.replace(GEN_IMAGE_REGEX, "").trim()
+                                    val wantsEditPrev = Regex("(отредактир|измен|исправ|добавь|убери|перекрас|сделай.*на|этом фото|этой картинк|прошл|edit|modify)", RegexOption.IGNORE_CASE)
+                                        .containsMatchIn(userPrompt)
                                     val srcImg = attachments.lastOrNull { it.isImage }
-                                        ?: recent.reversed().flatMap { it.attachments }.firstOrNull { it.isImage }
+                                        ?: if (wantsEditPrev) recent.reversed().flatMap { it.attachments }.firstOrNull { it.isImage } else null
                                     val genImg = generateImage(context, prefs, imgPrompt, srcImg, ::log)
                                     if (genImg != null) {
                                         genAtts.add(genImg)
@@ -576,12 +578,13 @@ object GeminiChatClient {
                     .url(url)
                     .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
                     .build()
+                var skipModel = false
                 try {
                     client.newCall(req).execute().use { resp ->
                         val body = resp.body?.string().orEmpty()
                         if (!resp.isSuccessful) {
                             log("[CHAT-IMG] <- HTTP ${resp.code} ; $model ; ${summarizeApiError(body)}")
-                            if (resp.code == 404 || resp.code == 503) return@use
+                            if (resp.code == 404 || resp.code == 503) skipModel = true
                             return@use
                         }
                         val cands = JSONObject(body).optJSONArray("candidates") ?: return@use
@@ -598,6 +601,7 @@ object GeminiChatClient {
                 } catch (e: Exception) {
                     log("[CHAT-IMG] EXC $model ; ${e.javaClass.simpleName}: ${e.message}")
                 }
+                if (skipModel) break
             }
         }
         return null

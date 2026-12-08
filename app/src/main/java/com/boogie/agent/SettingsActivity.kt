@@ -992,9 +992,25 @@ class SettingsActivity : AppCompatActivity() {
             ).apply { topMargin = dp(8) }
             setOnClickListener { RomAdapter.openBackgroundSettings(this@SettingsActivity) }
         }
+        val updateBtn = createPillButton("Проверить обновления (v${BuildConfig.VERSION_NAME})", surfaceContainerHigh, onSurface).apply {
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+            setOnClickListener {
+                text = "Проверяю GitHub Releases..."
+                isEnabled = false
+                UpdateChecker.checkAndShow(this@SettingsActivity) {
+                    text = "Проверить обновления (v${BuildConfig.VERSION_NAME})"
+                    isEnabled = true
+                }
+            }
+        }
         sysSec.addView(rescanBtn)
         sysSec.addView(oemBatteryBtn)
         sysSec.addView(onboardingBtn)
+        sysSec.addView(updateBtn)
         sysSec.addView(rescanStatusTv)
         content.addView(sysSec)
 

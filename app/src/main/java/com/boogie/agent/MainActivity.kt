@@ -1824,7 +1824,34 @@ class MainActivity : AppCompatActivity() {
             origX.coerceIn(dp(16), contentRoot.width - menuW - dp(16))
         }
 
-        previewHolder.layoutParams = FrameLayout.LayoutParams(
+        val snapHolder: View = try {
+            val bw = item.bubbleView.width
+            val bh = item.bubbleView.height
+            if (bw > 0 && bh > 0) {
+                val bmp = android.graphics.Bitmap.createBitmap(bw, bh, android.graphics.Bitmap.Config.ARGB_8888)
+                val canvas = android.graphics.Canvas(bmp)
+                item.bubbleView.draw(canvas)
+                val iv = ImageView(this).apply {
+                    setImageBitmap(bmp)
+                    scaleType = ImageView.ScaleType.FIT_XY
+                    layoutParams = ViewGroup.LayoutParams(bw, bh)
+                }
+                if (needsScroll) {
+                    ScrollView(this).apply {
+                        isVerticalScrollBarEnabled = false
+                        addView(iv)
+                    }
+                } else {
+                    iv
+                }
+            } else {
+                previewHolder
+            }
+        } catch (_: Exception) {
+            previewHolder
+        }
+
+        snapHolder.layoutParams = FrameLayout.LayoutParams(
             origW,
             if (needsScroll) previewH else ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply {
@@ -1839,11 +1866,11 @@ class MainActivity : AppCompatActivity() {
         focusHiddenBubble = item.bubbleView
         item.bubbleView.alpha = 0f
 
-        focusOverlay.addView(previewHolder)
+        focusOverlay.addView(snapHolder)
         focusOverlay.addView(menuCard)
 
-        previewHolder.translationY = (origY - targetBubbleY).toFloat()
-        previewHolder.animate()
+        snapHolder.translationY = (origY - targetBubbleY).toFloat()
+        snapHolder.animate()
             .translationY(0f)
             .scaleX(1.015f)
             .scaleY(1.015f)
