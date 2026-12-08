@@ -349,6 +349,71 @@ class MainActivity : AppCompatActivity() {
         if (!uris.isNullOrEmpty()) importAttachmentUris(uris)
     }
 
+    private val mediaPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { _ ->
+        openMediaPickerSheet()
+    }
+
+    private fun hasGalleryPermission(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            androidx.core.content.ContextCompat.checkSelfPermission(this, android.Manifest.permission.READ_MEDIA_IMAGES) == android.content.pm.PackageManager.PERMISSION_GRANTED ||
+                androidx.core.content.ContextCompat.checkSelfPermission(this, android.Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            androidx.core.content.ContextCompat.checkSelfPermission(this, android.Manifest.permission.READ_MEDIA_IMAGES) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        } else {
+            androidx.core.content.ContextCompat.checkSelfPermission(this, android.Manifest.permission.READ_EXTERNAL_STORAGE) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        }
+    }
+
+    private fun requestGalleryPermissionAndOpen() {
+        val perms = when {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE -> arrayOf(
+                android.Manifest.permission.READ_MEDIA_IMAGES,
+                android.Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED
+            )
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> arrayOf(
+                android.Manifest.permission.READ_MEDIA_IMAGES
+            )
+            else -> arrayOf(
+                android.Manifest.permission.READ_EXTERNAL_STORAGE
+            )
+        }
+        mediaPermissionLauncher.launch(perms)
+    }
+
+    private fun openMediaPickerSheet() {
+        hideKeyboard()
+        val remaining = (6 - pendingAttachments.size).coerceAtLeast(0)
+        MediaPickerSheet.show(
+            activity = this,
+            pal = pal,
+            hasGalleryAccess = hasGalleryPermission(),
+            maxSelectable = remaining,
+            onRequestGalleryPermission = { requestGalleryPermissionAndOpen() },
+            onPickFiles = {
+                try {
+                    pickFilesLauncher.launch(arrayOf("*/*"))
+                } catch (_: Exception) {
+                    Toast.makeText(this, "Не удалось открыть выбор файлов", Toast.LENGTH_SHORT).show()
+                }
+            },
+            onTakePhoto = {
+                try {
+                    val (uri, file) = AttachmentManager.createTempCameraTarget(this)
+                    pendingCameraFile = file
+                    takePhotoLauncher.launch(uri)
+                } catch (_: Exception) {
+                    pendingCameraFile = null
+                    Toast.makeText(this, "Камера недоступна", Toast.LENGTH_SHORT).show()
+                }
+            },
+            onDone = { uris ->
+                if (uris.isNotEmpty()) importAttachmentUris(uris)
+            }
+        )
+    }
+
     private val takePhotoLauncher = registerForActivityResult(
         ActivityResultContracts.TakePicture()
     ) { ok ->
@@ -763,7 +828,13 @@ class MainActivity : AppCompatActivity() {
                 setColorFilter(pal.onSurfaceVariant)
                 layoutParams = LinearLayout.LayoutParams(dp(20), dp(20))
             })
-            setOnClickListener { v -> showAttachPopup(v) }
+            setOnClickListener {
+                if (hasGalleryPermission()) {
+                    openMediaPickerSheet()
+                } else {
+                    requestGalleryPermissionAndOpen()
+                }
+            }
         }
 
         attachmentsPreviewScroll = HorizontalScrollView(this).apply {
