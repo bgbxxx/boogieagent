@@ -214,6 +214,31 @@ object ChatHistoryStore {
         }
     }
 
+    fun replaceLastAgentReport(
+        context: Context,
+        sessionId: String,
+        header: String,
+        body: String,
+        detailedLogs: String,
+        attachments: List<ChatAttachment> = emptyList()
+    ) {
+        synchronized(lock) {
+            val list = ensureLoaded(context)
+            val now = System.currentTimeMillis()
+            val session = list.firstOrNull { it.id == sessionId } ?: return
+            val updatedMsg = ChatMessage("agent", header, body, detailedLogs.take(MAX_LOG_CHARS), now, attachments)
+            val lastIdx = session.messages.indexOfLast { it.role != "user" }
+            if (lastIdx >= 0 && lastIdx == session.messages.lastIndex) {
+                session.messages[lastIdx] = updatedMsg
+            } else {
+                session.messages.add(updatedMsg)
+            }
+            session.updatedAt = now
+            list.sortByDescending { it.updatedAt }
+            persistLocked(context, list)
+        }
+    }
+
     fun deleteSession(context: Context, sessionId: String) {
         synchronized(lock) {
             val list = ensureLoaded(context)

@@ -197,7 +197,12 @@ $chatStyleRule
         var lastError: Exception = Exception("Неизвестная ошибка API")
         val nowMs = System.currentTimeMillis()
         val hasVertexKeys = keys.any { GeminiKeyValidator.isVertexOnlyKey(it) }
-        val baseModels = mutableListOf(prefs.modelName, "gemini-flash-latest", "gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-flash-lite-latest")
+        val scanned = prefs.getScannedModelsList().filter { !it.contains("image", ignoreCase = true) }
+        val baseModels = if (prefs.modelSelectionMode == "auto" && scanned.isNotEmpty()) {
+            (scanned + listOf(prefs.modelName, "gemini-flash-latest", "gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-flash-lite-latest")).toMutableList()
+        } else {
+            (listOf(prefs.modelName) + scanned + listOf("gemini-flash-latest", "gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-flash-lite-latest")).toMutableList()
+        }
         baseModels.addAll(cachedDiscoveredModels)
         if (hasVertexKeys) {
             baseModels.add("gemini-2.5-flash-lite")

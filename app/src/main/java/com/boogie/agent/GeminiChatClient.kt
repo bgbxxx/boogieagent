@@ -277,8 +277,8 @@ object GeminiChatClient {
         val nowMs = System.currentTimeMillis()
         val hasVertexKeys = keys.any { GeminiKeyValidator.isVertexOnlyKey(it) }
         val allVertexKeys = keys.all { GeminiKeyValidator.isVertexOnlyKey(it) }
-        val baseModels = mutableListOf(
-            primaryModel,
+        val scanned = prefs.getScannedModelsList().filter { !it.contains("image", ignoreCase = true) }
+        val defaults = listOf(
             "gemini-flash-latest",
             "gemini-3.8-flash",
             "gemini-3.7-flash",
@@ -286,6 +286,11 @@ object GeminiChatClient {
             "gemini-3.5-flash-lite",
             "gemini-flash-lite-latest"
         )
+        val baseModels = if (prefs.modelSelectionMode == "auto" && scanned.isNotEmpty()) {
+            (scanned + primaryModel + defaults).toMutableList()
+        } else {
+            (listOf(primaryModel) + scanned + defaults).toMutableList()
+        }
         if (hasVertexKeys) {
             baseModels.add("gemini-2.5-flash-lite")
             baseModels.add("gemini-2.5-flash")

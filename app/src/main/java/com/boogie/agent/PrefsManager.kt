@@ -52,6 +52,26 @@ class PrefsManager(context: Context) {
         get() = prefs.getString("model_name", "gemini-3.8-flash") ?: "gemini-3.8-flash"
         set(value) = prefs.edit().putString("model_name", value).apply()
 
+    var modelSelectionMode: String
+        get() = prefs.getString("model_selection_mode", "auto") ?: "auto"
+        set(value) = prefs.edit().putString("model_selection_mode", value).apply()
+
+    var scannedModelsRaw: String
+        get() = prefs.getString("scanned_models_raw", "") ?: ""
+        set(value) = prefs.edit().putString("scanned_models_raw", value).apply()
+
+    fun getScannedModelsList(): List<String> {
+        return scannedModelsRaw
+            .split(",", "\n")
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+    }
+
+    fun setScannedModelsList(models: List<String>) {
+        scannedModelsRaw = models.map { it.trim() }.filter { it.isNotEmpty() }.distinct().joinToString(",")
+    }
+
     var thinkingMode: String
         get() = prefs.getString("thinking_mode", "auto") ?: "auto"
         set(value) = prefs.edit().putString("thinking_mode", value).apply()

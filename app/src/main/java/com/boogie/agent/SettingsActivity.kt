@@ -801,8 +801,122 @@ class SettingsActivity : AppCompatActivity() {
         })
         refreshModelChips(prefs.modelName)
 
+        var selectedModelMode = prefs.modelSelectionMode.takeIf { it in listOf("auto", "manual") } ?: "auto"
+        val modelModeRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, dp(10))
+        }
+        val modelModeDescTv = TextView(this).apply {
+            textSize = 12f
+            setTextColor(onSurfaceVariant)
+            setPadding(dp(2), 0, dp(2), dp(10))
+        }
+        val modelModePills = mutableListOf<Pair<String, TextView>>()
+
+        fun refreshModelModeUi() {
+            modelModePills.forEach { (id, tv) ->
+                val active = id == selectedModelMode
+                tv.setTextColor(if (active) onPrimaryColor else onSurface)
+                (tv.background as? GradientDrawable)?.setColor(if (active) primaryColor else surfaceContainerHigh)
+            }
+            val isManual = selectedModelMode == "manual"
+            presetScroll.visibility = if (isManual) View.VISIBLE else View.GONE
+            modelInput.visibility = if (isManual) View.VISIBLE else View.GONE
+            modelModeDescTv.text = if (isManual) {
+                "Вручную: основной всегда используется выбранная ниже модель (при 503/429 сработает резерв)."
+            } else {
+                "Авто: Niobi сам выбирает лучшую доступную модель из ключа с учётом лимитов и перегрузок."
+            }
+        }
+
+        listOf("auto" to "Авто-выбор", "manual" to "Вручную").forEachIndexed { idx, (mId, mLabel) ->
+            val pill = TextView(this).apply {
+                text = mLabel
+                textSize = 13.5f
+                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                gravity = Gravity.CENTER
+                setPadding(dp(12), dp(9), dp(12), dp(9))
+                background = GradientDrawable().apply { cornerRadius = dp(18).toFloat() }
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    if (idx == 0) marginEnd = dp(8)
+                }
+                applySpringTouch(this)
+                setOnClickListener {
+                    selectedModelMode = mId
+                    refreshModelModeUi()
+                }
+            }
+            modelModePills.add(mId to pill)
+            modelModeRow.addView(pill)
+        }
+
+        val scanRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(10), 0, 0)
+        }
+        lateinit var pickScannedBtn: TextView
+        fun refreshScannedCountBtn() {
+            val cnt = prefs.getScannedModelsList().size
+            pickScannedBtn.text = if (cnt > 0) "Доступные ($cnt)" else "Список пуст"
+            pickScannedBtn.alpha = if (cnt > 0) 1f else 0.55f
+        }
+        val scanModelsBtn = createPillButton("Сканировать модели", secondaryContainer, onSecondaryContainer).apply {
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(8)
+            }
+            setOnClickListener {
+                text = "Сканирую..."
+                isEnabled = false
+                ModelScanner.scanAsync(prefs) { models, err ->
+                    runOnUiThread {
+                        text = "Сканировать модели"
+                        isEnabled = true
+                        refreshScannedCountBtn()
+                        if (err != null) {
+                            Toast.makeText(this@SettingsActivity, "Ошибка сканера: $err", Toast.LENGTH_SHORT).show()
+                        } else {
+                            Toast.makeText(this@SettingsActivity, "Найдено моделей: ${models.size}", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+            }
+        }
+        pickScannedBtn = createPillButton("Доступные", surfaceContainerHigh, onSurface).apply {
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            setOnClickListener {
+                val list = prefs.getScannedModelsList()
+                if (list.isEmpty()) {
+                    Toast.makeText(this@SettingsActivity, "Сначала нажми «Сканировать модели»", Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
+                AlertDialog.Builder(this@SettingsActivity)
+                    .setTitle("Доступные модели (${list.size})")
+                    .setItems(list.toTypedArray()) { _, which ->
+                        val chosen = list[which]
+                        selectedModelMode = "manual"
+                        modelInput.setText(chosen)
+                        modelInput.setSelection(chosen.length)
+                        refreshModelModeUi()
+                        Toast.makeText(this@SettingsActivity, "Выбрана модель: $chosen", Toast.LENGTH_SHORT).show()
+                    }
+                    .setNegativeButton("Отмена", null)
+                    .show()
+            }
+        }
+        refreshScannedCountBtn()
+        scanRow.addView(scanModelsBtn)
+        scanRow.addView(pickScannedBtn)
+
+        modelSec.addView(modelModeRow)
+        modelSec.addView(modelModeDescTv)
         modelSec.addView(presetScroll)
         modelSec.addView(modelInput)
+        modelSec.addView(scanRow)
+        refreshModelModeUi()
         content.addView(modelSec)
 
         // 3.5. Режим размышлений (thinkingBudget)
@@ -1031,6 +1145,7 @@ class SettingsActivity : AppCompatActivity() {
         val saveAction = {
             val chosenModel = modelInput.text.toString().trim().ifEmpty { "gemini-3.5-flash-lite" }
             prefs.modelName = chosenModel
+            prefs.modelSelectionMode = selectedModelMode
             prefs.thinkingMode = selectedThinkingMode
             // ключи управляются через ApiKeysActivity: prefs.apiKeysRaw = keysInput.text.toString()
             prefs.userMemory = memInput.text.toString()

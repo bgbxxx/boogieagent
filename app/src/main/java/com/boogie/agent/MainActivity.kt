@@ -315,6 +315,7 @@ class MainActivity : AppCompatActivity() {
 
     private var activeSessionId: String = ""
     private var activeTaskSessionId: String? = null
+    private var activeTaskReplaceLastReport: Boolean = false
     private var hasPlaceholderCard: Boolean = false
     private var activeLiveHeaderTv: TextView? = null
     private var activeLiveBodyTv: TextView? = null
@@ -969,17 +970,27 @@ class MainActivity : AppCompatActivity() {
                 if (taskReport != null && taskReport.report.isNotBlank()) {
                     val targetSid = activeTaskSessionId ?: activeSessionId
                     val cardHeader = if (taskReport.suggestSwitchToChat) "Niobi" else "Отчёт о выполнении"
-                    ChatHistoryStore.appendAgentReport(
-                        this@MainActivity, targetSid, cardHeader,
-                        taskReport.report, taskReport.detailedLogs
-                    )
+                    if (activeTaskReplaceLastReport) {
+                        ChatHistoryStore.replaceLastAgentReport(
+                            this@MainActivity, targetSid, cardHeader,
+                            taskReport.report, taskReport.detailedLogs
+                        )
+                    } else {
+                        ChatHistoryStore.appendAgentReport(
+                            this@MainActivity, targetSid, cardHeader,
+                            taskReport.report, taskReport.detailedLogs
+                        )
+                    }
+                    activeTaskReplaceLastReport = false
                     if (targetSid == activeSessionId) {
                         val bTv = activeLiveBodyTv
                         val hTv = activeLiveHeaderTv
+                        val savedFreezeFn = activeLiveFreezeLogs
                         val targetBodyTv: TextView
+                        val targetFreezeFn: ((String) -> Unit)?
                         if (bTv != null && hTv != null) {
                             hTv.text = cardHeader
-                            activeLiveFreezeLogs?.invoke(taskReport.detailedLogs)
+                            savedFreezeFn?.invoke(taskReport.detailedLogs)
                             activeLiveHeaderTv = null
                             activeLiveBodyTv = null
                             activeLiveFreezeLogs = null
@@ -987,12 +998,13 @@ class MainActivity : AppCompatActivity() {
                             tw.updateTarget(taskReport.report)
                             tw.streamCompleted = true
                             targetBodyTv = bTv
+                            targetFreezeFn = savedFreezeFn
                         } else {
                             if (hasPlaceholderCard) {
                                 clearChatViews()
                                 hasPlaceholderCard = false
                             }
-                            val (_, createdBodyTv, _) = createAgentCardViews(
+                            val (_, createdBodyTv, createdFreezeFn) = createAgentCardViews(
                                 cardHeader,
                                 "",
                                 showCopyLogs = true,
@@ -1002,13 +1014,15 @@ class MainActivity : AppCompatActivity() {
                             tw.updateTarget(taskReport.report)
                             tw.streamCompleted = true
                             targetBodyTv = createdBodyTv
+                            targetFreezeFn = createdFreezeFn
                         }
                         if (taskReport.suggestSwitchToChat) {
                             (targetBodyTv.parent as? LinearLayout)?.let { card ->
                                 attachModeSwitchBar(
                                     card = card,
                                     targetIsAgent = false,
-                                    promptToRun = taskReport.suggestedChatPrompt
+                                    promptToRun = taskReport.suggestedChatPrompt,
+                                    freezeLogsFn = targetFreezeFn
                                 )
                             }
                         }
@@ -1111,7 +1125,12 @@ class MainActivity : AppCompatActivity() {
         messageItems.clear()
     }
 
-    private fun launchAgentGoal(goal: String, attachments: List<ChatAttachment> = emptyList()) {
+    private fun launchAgentGoal(
+        goal: String,
+        attachments: List<ChatAttachment> = emptyList(),
+        reuseCard: LinearLayout? = null,
+        reuseFreezeLogs: ((String) -> Unit)? = null
+    ) {
         if (AgentAccessibilityService.instance == null) {
             Toast.makeText(this, "Сначала включи Спец. возможности!", Toast.LENGTH_LONG).show()
             showPermissionsDialog()
@@ -1127,20 +1146,47 @@ class MainActivity : AppCompatActivity() {
             hasPlaceholderCard = false
         }
         activeTaskSessionId = activeSessionId
-        ChatHistoryStore.appendUserMessage(this, activeSessionId, goal.trim(), attachments)
-        appendUserBubble(goal.trim(), attachments)
-        startLiveReportCard()
+        val reusedHeader = reuseCard?.getChildAt(0) as? TextView
+        val reusedBody = reuseCard?.getChildAt(1) as? TextView
+        if (reuseCard != null && reusedHeader != null && reusedBody != null) {
+            activeTaskReplaceLastReport = true
+            reuseCard.findViewWithTag<View>("gen_attachments_box")?.let { reuseCard.removeView(it) }
+            reusedHeader.text = "Niobi"
+            reusedBody.text = ""
+            activeLiveHeaderTv = reusedHeader
+            activeLiveBodyTv = reusedBody
+            activeLiveFreezeLogs = reuseFreezeLogs
+            startTypewriter(reusedBody, showCursor = true)
+        } else {
+            activeTaskReplaceLastReport = false
+            ChatHistoryStore.appendUserMessage(this, activeSessionId, goal.trim(), attachments)
+            appendUserBubble(goal.trim(), attachments)
+            startLiveReportCard()
+        }
         drawerController.refreshSessions(activeSessionId)
         AgentAccessibilityService.instance?.startGoal(effectiveGoal, attachments = attachments)
     }
 
-    private fun sendDirectChatMessage(prompt: String, attachments: List<ChatAttachment> = emptyList()) {
+    private fun sendDirectChatMessage(
+        prompt: String,
+        attachments: List<ChatAttachment> = emptyList(),
+        reuseCard: LinearLayout? = null,
+        reuseFreezeLogs: ((String) -> Unit)? = null
+    ) {
         if (isChatStreaming) {
             Toast.makeText(this, "Дождись завершения текущего ответа", Toast.LENGTH_SHORT).show()
             return
         }
         val targetSessionId = activeSessionId
-        val priorHistory = ChatHistoryStore.getSession(this, targetSessionId)?.messages?.toList().orEmpty()
+        val rawHistory = ChatHistoryStore.getSession(this, targetSessionId)?.messages?.toList().orEmpty()
+        val reusedHeader = reuseCard?.getChildAt(0) as? TextView
+        val reusedBody = reuseCard?.getChildAt(1) as? TextView
+        val isReusing = reuseCard != null && reusedHeader != null && reusedBody != null
+        val priorHistory = if (isReusing && rawHistory.lastOrNull()?.role != "user") {
+            rawHistory.dropLast(1)
+        } else {
+            rawHistory
+        }
 
         goalInput.setText("")
         if (hasPlaceholderCard) {
@@ -1148,11 +1194,26 @@ class MainActivity : AppCompatActivity() {
             hasPlaceholderCard = false
         }
 
-        ChatHistoryStore.appendUserMessage(this, targetSessionId, prompt, attachments)
-        appendUserBubble(prompt, attachments)
-        drawerController.refreshSessions(targetSessionId)
+        val headerTv: TextView
+        val bodyTv: TextView
+        val freezeLogsFn: (String) -> Unit
+        if (isReusing) {
+            reuseCard!!.findViewWithTag<View>("gen_attachments_box")?.let { reuseCard.removeView(it) }
+            reusedHeader!!.text = "Gemini"
+            reusedBody!!.text = ""
+            headerTv = reusedHeader
+            bodyTv = reusedBody
+            freezeLogsFn = reuseFreezeLogs ?: {}
+        } else {
+            ChatHistoryStore.appendUserMessage(this, targetSessionId, prompt, attachments)
+            appendUserBubble(prompt, attachments)
+            drawerController.refreshSessions(targetSessionId)
+            val created = createAgentCardViews("Gemini", "", showCopyLogs = true)
+            headerTv = created.first
+            bodyTv = created.second
+            freezeLogsFn = created.third
+        }
 
-        val (headerTv, bodyTv, freezeLogsFn) = createAgentCardViews("Gemini", "", showCopyLogs = true)
         val tw = startTypewriter(bodyTv, showCursor = true)
         isChatStreaming = true
         if (runBtn.visibility == View.VISIBLE) runBtn.alpha = 0.5f
@@ -1172,14 +1233,25 @@ class MainActivity : AppCompatActivity() {
                     }
                 )
                 val cardTitle = if (res.isError) "Ошибка Gemini" else "Gemini"
-                ChatHistoryStore.appendAgentReport(
-                    context = this@MainActivity,
-                    sessionId = targetSessionId,
-                    header = cardTitle,
-                    body = res.reply,
-                    detailedLogs = res.detailedLogs,
-                    attachments = res.generatedAttachments
-                )
+                if (isReusing) {
+                    ChatHistoryStore.replaceLastAgentReport(
+                        context = this@MainActivity,
+                        sessionId = targetSessionId,
+                        header = cardTitle,
+                        body = res.reply,
+                        detailedLogs = res.detailedLogs,
+                        attachments = res.generatedAttachments
+                    )
+                } else {
+                    ChatHistoryStore.appendAgentReport(
+                        context = this@MainActivity,
+                        sessionId = targetSessionId,
+                        header = cardTitle,
+                        body = res.reply,
+                        detailedLogs = res.detailedLogs,
+                        attachments = res.generatedAttachments
+                    )
+                }
                 if (activeSessionId == targetSessionId) {
                     headerTv.text = cardTitle
                     freezeLogsFn(res.detailedLogs)
@@ -1197,7 +1269,8 @@ class MainActivity : AppCompatActivity() {
                                 card = card,
                                 targetIsAgent = true,
                                 promptToRun = res.suggestedAgentGoal.ifBlank { prompt },
-                                attachmentsToPass = attachments
+                                attachmentsToPass = attachments,
+                                freezeLogsFn = freezeLogsFn
                             )
                         }
                     }
@@ -2363,7 +2436,8 @@ class MainActivity : AppCompatActivity() {
         card: LinearLayout,
         targetIsAgent: Boolean,
         promptToRun: String,
-        attachmentsToPass: List<ChatAttachment> = emptyList()
+        attachmentsToPass: List<ChatAttachment> = emptyList(),
+        freezeLogsFn: ((String) -> Unit)? = null
     ) {
         val existing = card.findViewWithTag<View>("mode_switch_bar")
         if (existing != null) card.removeView(existing)
@@ -2431,15 +2505,15 @@ class MainActivity : AppCompatActivity() {
         yesBtn.setOnClickListener {
             yesBtn.isEnabled = false
             noBtn.isEnabled = false
-            bar.visibility = View.GONE
+            card.removeView(bar)
             isChatMode = !targetIsAgent
             updateModeUi()
             val cleanPrompt = promptToRun.trim()
             if (cleanPrompt.isNotEmpty() || attachmentsToPass.isNotEmpty()) {
                 if (targetIsAgent) {
-                    launchAgentGoal(cleanPrompt, attachmentsToPass)
+                    launchAgentGoal(cleanPrompt, attachmentsToPass, reuseCard = card, reuseFreezeLogs = freezeLogsFn)
                 } else {
-                    sendDirectChatMessage(cleanPrompt, attachmentsToPass)
+                    sendDirectChatMessage(cleanPrompt, attachmentsToPass, reuseCard = card, reuseFreezeLogs = freezeLogsFn)
                 }
             }
         }

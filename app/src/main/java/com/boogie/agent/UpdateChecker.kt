@@ -65,11 +65,14 @@ object UpdateChecker {
                         }
                     }
 
-                    val currentVer = BuildConfig.VERSION_NAME
-                    val isSame = tag.isNotEmpty() && (
-                        currentVer.contains(tag.removePrefix("v"), ignoreCase = true) ||
-                        tag.contains(currentVer.substringBefore("-"), ignoreCase = true)
-                    )
+                    val currentVer = BuildConfig.VERSION_NAME.trim()
+                    val currentCore = currentVer.removePrefix("v").substringBefore("-")
+                    val commitHash = Regex("""\.([0-9a-f]{7})(?:-|$)""", RegexOption.IGNORE_CASE)
+                        .find(currentVer)?.groupValues?.getOrNull(1).orEmpty()
+                    val combinedRemote = "$tag $title $notes"
+                    val isSame = (currentCore.isNotEmpty() && combinedRemote.contains(currentCore, ignoreCase = true)) ||
+                        (commitHash.isNotEmpty() && combinedRemote.contains(commitHash, ignoreCase = true)) ||
+                        (tag.isNotEmpty() && currentVer.contains(tag.removePrefix("v"), ignoreCase = true))
 
                     activity.runOnUiThread {
                         onDone?.invoke()
