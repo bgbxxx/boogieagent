@@ -602,7 +602,7 @@ object GeminiChatClient {
                         val body = resp.body?.string().orEmpty()
                         if (!resp.isSuccessful) {
                             log("[CHAT-IMG] <- HTTP ${resp.code} ; $model ; ${summarizeApiError(body)}")
-                            if (resp.code == 404 || resp.code == 503) skipModel = true
+                            if (resp.code == 404 || resp.code == 503 || (resp.code == 429 && body.contains("limit: 0", ignoreCase = true))) skipModel = true
                             return@use
                         }
                         val cands = JSONObject(body).optJSONArray("candidates") ?: return@use
@@ -622,7 +622,46 @@ object GeminiChatClient {
                 if (skipModel) break
             }
         }
-        return null
+        return generateImageViaPollinations(context, prompt, log)
+    }
+
+    private fun generateImageViaPollinations(
+        context: Context,
+        prompt: String,
+        log: (String) -> Unit
+    ): ChatAttachment? {
+        return try {
+            val encoded = java.net.URLEncoder.encode(prompt.trim().take(500), "UTF-8").replace("+", "%20")
+            val seed = (System.currentTimeMillis() % 100000L).toInt()
+            val url = "https://image.pollinations.ai/prompt/$encoded?width=1024&height=1024&nologo=true&seed=$seed"
+            log("[CHAT-IMG] -> pollinations.ai (fallback)")
+            val imgClient = client.newBuilder()
+                .readTimeout(45, TimeUnit.SECONDS)
+                .callTimeout(55, TimeUnit.SECONDS)
+                .build()
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", "Niobi-Android/${BuildConfig.VERSION_NAME}")
+                .get()
+                .build()
+            imgClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    log("[CHAT-IMG] <- pollinations HTTP ${resp.code}")
+                    return null
+                }
+                val mime = resp.header("Content-Type")?.substringBefore(";")?.trim().orEmpty()
+                val bytes = resp.body?.bytes() ?: return null
+                if (bytes.size < 1024 || (!mime.startsWith("image/") && mime.isNotEmpty())) {
+                    log("[CHAT-IMG] <- pollinations invalid payload (${bytes.size}b, mime=$mime)")
+                    return null
+                }
+                val b64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+                AttachmentManager.createGeneratedImageFile(context, b64, mime.ifEmpty { "image/jpeg" })
+            }
+        } catch (e: Exception) {
+            log("[CHAT-IMG] EXC pollinations ; ${e.javaClass.simpleName}: ${e.message}")
+            null
+        }
     }
 
     private fun extractGroundingFromChunk(
