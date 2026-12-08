@@ -13,7 +13,8 @@ object ModelScanner {
 
     private val excludedTokens = listOf(
         "embedding", "aqa", "tts", "audio", "imagen", "veo",
-        "robotics", "computer-use", "deep-research", "vision-only", "learnlm"
+        "robotics", "computer-use", "deep-research", "vision-only", "learnlm",
+        "transcribe", "nano-banana"
     )
 
     fun scanAsync(

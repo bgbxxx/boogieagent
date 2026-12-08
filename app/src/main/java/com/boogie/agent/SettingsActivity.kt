@@ -893,18 +893,122 @@ class SettingsActivity : AppCompatActivity() {
                     Toast.makeText(this@SettingsActivity, "Сначала нажми «Сканировать модели»", Toast.LENGTH_SHORT).show()
                     return@setOnClickListener
                 }
-                AlertDialog.Builder(this@SettingsActivity)
-                    .setTitle("Доступные модели (${list.size})")
-                    .setItems(list.toTypedArray()) { _, which ->
-                        val chosen = list[which]
-                        selectedModelMode = "manual"
-                        modelInput.setText(chosen)
-                        modelInput.setSelection(chosen.length)
-                        refreshModelModeUi()
-                        Toast.makeText(this@SettingsActivity, "Выбрана модель: $chosen", Toast.LENGTH_SHORT).show()
+                val pal = DynamicTheme.getPalette(this@SettingsActivity)
+                val currentChosen = modelInput.text.toString().trim()
+                val card = LinearLayout(this@SettingsActivity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(18), dp(18), dp(18), dp(14))
+                    background = GradientDrawable().apply {
+                        setColor(pal.bgSurface)
+                        cornerRadius = dp(28).toFloat()
+                        setStroke(dp(1), pal.outlineVariant)
                     }
-                    .setNegativeButton("Отмена", null)
-                    .show()
+                }
+                card.addView(TextView(this@SettingsActivity).apply {
+                    text = "Доступные модели"
+                    textSize = 18f
+                    typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                    setTextColor(pal.onSurface)
+                })
+                card.addView(TextView(this@SettingsActivity).apply {
+                    text = "Найдено по ключу: ${list.size} • выбери основную модель"
+                    textSize = 12.5f
+                    setTextColor(pal.onSurfaceVariant)
+                    setPadding(0, dp(3), 0, dp(12))
+                })
+
+                val listScroll = ScrollView(this@SettingsActivity).apply {
+                    isVerticalScrollBarEnabled = false
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        (resources.displayMetrics.heightPixels * 0.52f).toInt()
+                    )
+                }
+                val listCol = LinearLayout(this@SettingsActivity).apply {
+                    orientation = LinearLayout.VERTICAL
+                }
+                var dlg: AlertDialog? = null
+
+                list.forEach { mName ->
+                    val isSelected = mName.equals(currentChosen, ignoreCase = true)
+                    val low = mName.lowercase()
+                    val badge = when {
+                        low.contains("image") -> "Image"
+                        low.contains("pro") -> "Pro"
+                        low.contains("lite") -> "Lite"
+                        low.contains("flash") -> "Flash"
+                        else -> ""
+                    }
+                    val row = LinearLayout(this@SettingsActivity).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        setPadding(dp(14), dp(12), dp(14), dp(12))
+                        background = GradientDrawable().apply {
+                            setColor(if (isSelected) pal.secondaryContainer else pal.surfaceContainer)
+                            cornerRadius = dp(18).toFloat()
+                            if (isSelected) setStroke(dp(1), pal.primary)
+                        }
+                        layoutParams = LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT
+                        ).apply { bottomMargin = dp(7) }
+                        applySpringTouch(this)
+                        setOnClickListener {
+                            selectedModelMode = "manual"
+                            modelInput.setText(mName)
+                            modelInput.setSelection(mName.length)
+                            refreshModelModeUi()
+                            dlg?.dismiss()
+                            Toast.makeText(this@SettingsActivity, "Выбрана модель: $mName", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                    row.addView(TextView(this@SettingsActivity).apply {
+                        text = mName
+                        textSize = 14f
+                        typeface = Typeface.create("sans-serif-medium", if (isSelected) Typeface.BOLD else Typeface.NORMAL)
+                        setTextColor(if (isSelected) pal.onSecondaryContainer else pal.onSurface)
+                        layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                            marginEnd = dp(8)
+                        }
+                    })
+                    if (badge.isNotEmpty()) {
+                        row.addView(TextView(this@SettingsActivity).apply {
+                            text = badge
+                            textSize = 11f
+                            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                            setTextColor(if (isSelected) pal.onPrimary else pal.onSurfaceVariant)
+                            setPadding(dp(8), dp(3), dp(8), dp(3))
+                            background = GradientDrawable().apply {
+                                setColor(if (isSelected) pal.primary else pal.surfaceContainerHigh)
+                                cornerRadius = dp(10).toFloat()
+                            }
+                        })
+                    }
+                    if (isSelected) {
+                        row.addView(ImageView(this@SettingsActivity).apply {
+                            setImageResource(R.drawable.ic_check)
+                            setColorFilter(pal.primary)
+                            layoutParams = LinearLayout.LayoutParams(dp(18), dp(18)).apply { marginStart = dp(8) }
+                        })
+                    }
+                    listCol.addView(row)
+                }
+                listScroll.addView(listCol)
+                card.addView(listScroll)
+
+                val footer = LinearLayout(this@SettingsActivity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.END
+                    setPadding(0, dp(12), 0, 0)
+                }
+                footer.addView(createPillButton("Закрыть", pal.surfaceContainerHigh, pal.onSurface).apply {
+                    setOnClickListener { dlg?.dismiss() }
+                })
+                card.addView(footer)
+
+                dlg = AlertDialog.Builder(this@SettingsActivity).setView(card).create()
+                dlg.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+                dlg.show()
             }
         }
         refreshScannedCountBtn()

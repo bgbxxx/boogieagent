@@ -460,6 +460,10 @@ $chatStyleRule
                     if (e is CancellationException || cancelRequested || !isActive) {
                         throw CancellationException("API request canceled")
                     }
+                    if (e is java.net.UnknownHostException) {
+                        AgentState.addDetailedOnly("[API] DNS недоступен (${e.message}) — прерываю перебор моделей")
+                        return@withContext Result.failure(Exception("Нет связи с API (проверь интернет или VPN)"))
+                    }
                     val durMs = System.currentTimeMillis() - reqStartMs
                     lastError = e
                     overloadErrors++

@@ -553,11 +553,13 @@ object GeminiChatClient {
     ): ChatAttachment? {
         val keys = prefs.getApiKeysList()
         if (keys.isEmpty()) return null
-        val imgModels = listOf(
-            "gemini-2.5-flash-image-preview",
-            "gemini-2.5-flash-image",
-            "gemini-2.0-flash-exp-image-generation"
-        )
+        val scannedImg = prefs.getScannedModelsList().filter { it.contains("image", ignoreCase = true) }
+        val imgModels = (scannedImg + listOf(
+            "gemini-3.1-flash-image",
+            "gemini-3.1-flash-lite-image",
+            "gemini-3-pro-image",
+            "gemini-2.5-flash-image"
+        )).distinct()
         val parts = JSONArray()
         if (sourceImage != null) {
             AttachmentManager.buildGeminiParts(listOf(sourceImage), includeInlineBinary = true).forEach { parts.put(it) }
