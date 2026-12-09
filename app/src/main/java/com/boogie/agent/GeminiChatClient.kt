@@ -25,7 +25,8 @@ data class DirectChatResult(
     val isError: Boolean = false,
     val suggestSwitchToAgent: Boolean = false,
     val suggestedAgentGoal: String = "",
-    val generatedAttachments: List<ChatAttachment> = emptyList()
+    val generatedAttachments: List<ChatAttachment> = emptyList(),
+    val providerName: String = "Gemini"
 )
 
 object GeminiChatClient {
@@ -156,9 +157,9 @@ object GeminiChatClient {
         } else ""
         log("[CHAT-REQ] Вы: ${userPrompt.trim()}$attSummary")
 
-        val keys = prefs.getApiKeysList()
-        if (keys.isEmpty()) {
-            val err = "Не заданы API-ключи Gemini. Открой Настройки (или импортируй бэкап) и добавь хотя бы один ключ."
+        val providers = prefs.getProviderCandidateOrder()
+        if (providers.isEmpty()) {
+            val err = "Не заданы API-ключи. Открой Настройки (или импортируй бэкап) и добавь ключ для Gemini, Groq, DeepSeek, OpenAI или Claude."
             log("[CHAT-ERR] Список API-ключей пуст")
             return@withContext DirectChatResult(err, logBuf.toString(), isError = true)
         }
@@ -242,69 +243,165 @@ object GeminiChatClient {
             }
         }
 
-        fun buildPayload(useSearch: Boolean): String {
-            return JSONObject().apply {
-                put("systemInstruction", JSONObject().apply {
-                    put("parts", JSONArray().put(JSONObject().put("text", buildSysPrompt(useSearch))))
-                })
-                put("contents", contents)
-                if (useSearch) {
-                    put("tools", JSONArray().put(JSONObject().put("google_search", JSONObject())))
+        fun finalizeChatText(
+            rawFinal: String,
+            provider: AiProvider,
+            modelLabel: String,
+            startMs: Long,
+            searchQueries: Set<String> = emptySet(),
+            searchSources: Set<String> = emptySet()
+        ): DirectChatResult {
+            val genAtts = mutableListOf<ChatAttachment>()
+            var processedRaw = rawFinal
+            for (m in FILE_BLOCK_REGEX.findAll(rawFinal)) {
+                val fname = m.groupValues[1].trim()
+                val fcontent = m.groupValues[2]
+                AttachmentManager.createGeneratedTextFile(context, fname, fcontent)?.let { att ->
+                    genAtts.add(att)
+                    log("[CHAT-FILE] создан файл: ${att.name} (${AttachmentManager.formatSize(att.sizeBytes)})")
                 }
-                put("safetySettings", JSONArray().apply {
-                    listOf(
-                        "HARM_CATEGORY_HARASSMENT",
-                        "HARM_CATEGORY_HATE_SPEECH",
-                        "HARM_CATEGORY_SEXUALLY_EXPLICIT",
-                        "HARM_CATEGORY_DANGEROUS_CONTENT"
-                    ).forEach { cat ->
-                        put(JSONObject().apply {
-                            put("category", cat)
-                            put("threshold", "BLOCK_NONE")
-                        })
-                    }
-                })
-                put("generationConfig", JSONObject().apply {
-                    put("temperature", 0.7)
-                })
-            }.toString()
-        }
+            }
+            processedRaw = processedRaw.replace(FILE_BLOCK_REGEX, "").trim()
 
-        val payloadWithSearch = buildPayload(useSearch = true)
-        val payloadNoSearch = buildPayload(useSearch = false)
+            val imgMatch = GEN_IMAGE_REGEX.find(processedRaw)
+            var imgFailNote = ""
+            if (imgMatch != null) {
+                val imgPrompt = imgMatch.groupValues[1].trim()
+                processedRaw = processedRaw.replace(GEN_IMAGE_REGEX, "").trim()
+                val wantsEditPrev = Regex("(отредактир|измен|исправ|добавь|убери|перекрас|сделай.*на|этом фото|этой картинк|прошл|edit|modify)", RegexOption.IGNORE_CASE)
+                    .containsMatchIn(userPrompt)
+                val srcImg = attachments.lastOrNull { it.isImage }
+                    ?: if (wantsEditPrev) recent.reversed().flatMap { it.attachments }.firstOrNull { it.isImage } else null
+                val genImg = generateImage(context, prefs, imgPrompt, srcImg, ::log)
+                if (genImg != null) {
+                    genAtts.add(genImg)
+                    log("[CHAT-IMG] сгенерировано изображение: ${genImg.name} (${AttachmentManager.formatSize(genImg.sizeBytes)})")
+                } else {
+                    imgFailNote = "\n\n(Не удалось сгенерировать изображение — модель генерации сейчас перегружена или недоступна на текущих ключах.)"
+                }
+            }
 
-        val primaryModel = prefs.modelName.trim().ifEmpty { "gemini-flash-lite-latest" }
-        val nowMs = System.currentTimeMillis()
-        val hasVertexKeys = keys.any { GeminiKeyValidator.isVertexOnlyKey(it) }
-        val allVertexKeys = keys.all { GeminiKeyValidator.isVertexOnlyKey(it) }
-        val scanned = prefs.getScannedModelsList().filter { !it.contains("image", ignoreCase = true) }
-        val defaults = listOf(
-            "gemini-flash-latest",
-            "gemini-3.8-flash",
-            "gemini-3.7-flash",
-            "gemini-3.6-flash",
-            "gemini-3.5-flash-lite",
-            "gemini-flash-lite-latest"
-        )
-        val baseModels = if (prefs.modelSelectionMode == "auto" && scanned.isNotEmpty()) {
-            (scanned + primaryModel + defaults).toMutableList()
-        } else {
-            (listOf(primaryModel) + scanned + defaults).toMutableList()
+            val (parsedClean, suggestAgent, agentGoal) = parseFinalReply(processedRaw, userPrompt)
+            val cleanReply = (parsedClean + imgFailNote).trim().ifEmpty {
+                if (genAtts.isNotEmpty()) "Готово! Файл прикреплён ниже." else parsedClean
+            }
+            if (searchQueries.isNotEmpty()) {
+                log("[CHAT-SEARCH] запросы: ${searchQueries.joinToString(" | ")}")
+            }
+            if (searchSources.isNotEmpty()) {
+                log("[CHAT-SEARCH] источники: ${searchSources.take(5).joinToString(" ; ")}")
+            }
+            if (suggestAgent) {
+                log("[CHAT-MODE] предложено переключение на Агента: $agentGoal")
+            }
+            log("[CHAT-API] <- HTTP 200 (${System.currentTimeMillis() - startMs}ms) ; $modelLabel ; chars=${cleanReply.length} ; genAtts=${genAtts.size}")
+            log("[CHAT-RESP] ${provider.shortName}: $cleanReply")
+            return DirectChatResult(
+                reply = cleanReply,
+                detailedLogs = logBuf.toString(),
+                isError = false,
+                suggestSwitchToAgent = suggestAgent,
+                suggestedAgentGoal = agentGoal,
+                generatedAttachments = genAtts,
+                providerName = provider.shortName
+            )
         }
-        if (hasVertexKeys) {
-            baseModels.add("gemini-2.5-flash-lite")
-            baseModels.add("gemini-2.5-flash")
-        }
-        val rawModels = baseModels.filter { it.isNotEmpty() }.distinct()
-        val healthyModels = rawModels.filter { (modelOverloadedUntilMs[it] ?: 0L) <= nowMs }
-        val coolingModels = rawModels
-            .filter { (modelOverloadedUntilMs[it] ?: 0L) > nowMs }
-            .sortedBy { modelOverloadedUntilMs[it] ?: 0L }
-        val modelsToTry = healthyModels + coolingModels
 
         var lastError = "Неизвестная ошибка сети"
 
-        for (model in modelsToTry) {
+        for ((provIdx, provider) in providers.withIndex()) {
+            if (provIdx > 0) {
+                log("[CHAT-PROVIDER] Автопереключение на провайдер: ${provider.displayName}")
+            }
+            if (provider != AiProvider.GEMINI) {
+                val ext = MultiProviderAdapter.streamChat(
+                    provider = provider,
+                    prefs = prefs,
+                    systemPrompt = buildSysPrompt(useSearch = false),
+                    recentHistory = recent,
+                    userPrompt = userPrompt,
+                    attachments = attachments,
+                    sanitize = ::sanitizeStreamingReply,
+                    onDelta = onDelta,
+                    log = ::log
+                )
+                if (!ext.rawText.isNullOrBlank()) {
+                    return@withContext finalizeChatText(ext.rawText, provider, ext.usedModel, ext.startedAtMs)
+                }
+                if (ext.isDnsError) {
+                    val dnsErr = ext.error ?: "Нет связи с API (проверь интернет или VPN/прокси)."
+                    log("[CHAT-ERR] $dnsErr")
+                    return@withContext DirectChatResult(dnsErr, logBuf.toString(), isError = true, providerName = provider.shortName)
+                }
+                lastError = ext.error ?: "Ошибка ${provider.displayName}"
+                continue
+            }
+
+            val keys = prefs.getProviderKeysList(AiProvider.GEMINI)
+            if (keys.isEmpty()) continue
+
+            fun buildPayload(useSearch: Boolean): String {
+                return JSONObject().apply {
+                    put("systemInstruction", JSONObject().apply {
+                        put("parts", JSONArray().put(JSONObject().put("text", buildSysPrompt(useSearch))))
+                    })
+                    put("contents", contents)
+                    if (useSearch) {
+                        put("tools", JSONArray().put(JSONObject().put("google_search", JSONObject())))
+                    }
+                    put("safetySettings", JSONArray().apply {
+                        listOf(
+                            "HARM_CATEGORY_HARASSMENT",
+                            "HARM_CATEGORY_HATE_SPEECH",
+                            "HARM_CATEGORY_SEXUALLY_EXPLICIT",
+                            "HARM_CATEGORY_DANGEROUS_CONTENT"
+                        ).forEach { cat ->
+                            put(JSONObject().apply {
+                                put("category", cat)
+                                put("threshold", "BLOCK_NONE")
+                            })
+                        }
+                    })
+                    put("generationConfig", JSONObject().apply {
+                        put("temperature", 0.7)
+                    })
+                }.toString()
+            }
+
+            val payloadWithSearch = buildPayload(useSearch = true)
+            val payloadNoSearch = buildPayload(useSearch = false)
+
+            val primaryModel = prefs.getProviderModel(AiProvider.GEMINI)
+            val nowMs = System.currentTimeMillis()
+            val hasVertexKeys = keys.any { GeminiKeyValidator.isVertexOnlyKey(it) }
+            val allVertexKeys = keys.all { GeminiKeyValidator.isVertexOnlyKey(it) }
+            val scanned = prefs.getScannedModelsList(AiProvider.GEMINI).filter { !it.contains("image", ignoreCase = true) }
+            val defaults = listOf(
+                "gemini-flash-latest",
+                "gemini-3.8-flash",
+                "gemini-3.7-flash",
+                "gemini-3.6-flash",
+                "gemini-3.5-flash-lite",
+                "gemini-flash-lite-latest"
+            )
+            val baseModels = if (prefs.modelSelectionMode == "auto" && scanned.isNotEmpty()) {
+                (scanned + primaryModel + defaults).toMutableList()
+            } else {
+                (listOf(primaryModel) + scanned + defaults).toMutableList()
+            }
+            if (hasVertexKeys) {
+                baseModels.add("gemini-2.5-flash-lite")
+                baseModels.add("gemini-2.5-flash")
+            }
+            val rawModels = baseModels.filter { it.isNotEmpty() }.distinct()
+            val healthyModels = rawModels.filter { (modelOverloadedUntilMs[it] ?: 0L) <= nowMs }
+            val coolingModels = rawModels
+                .filter { (modelOverloadedUntilMs[it] ?: 0L) > nowMs }
+                .sortedBy { modelOverloadedUntilMs[it] ?: 0L }
+            val modelsToTry = healthyModels + coolingModels
+            var geminiGeoBlocked = false
+
+            for (model in modelsToTry) {
             var rateLimitErrors = 0
             var overloadErrors = 0
             var notFoundErrors = 0
@@ -353,9 +450,9 @@ object GeminiChatClient {
                                 val errSnippet = summarizeApiError(errBody)
                                 log("[CHAT-API] <- HTTP $code (${System.currentTimeMillis() - startMs}ms) ; $effModel ; $errSnippet")
                                 if (code == 403 && (errBody.contains("<html", ignoreCase = true) || errBody.contains("<!DOCTYPE html", ignoreCase = true))) {
-                                    val geoErr = "Доступ к Google API заблокирован (HTTP 403 — проверь VPN/прокси)."
-                                    log("[CHAT-ERR] $geoErr")
-                                    gotReply = DirectChatResult(geoErr, logBuf.toString(), isError = true)
+                                    lastError = "Доступ к Google API заблокирован (HTTP 403 — проверь VPN/прокси)"
+                                    log("[CHAT-WARN] $lastError — прекращаю попытки Gemini")
+                                    geminiGeoBlocked = true
                                     return@use
                                 }
                                 if (attemptSearch && (code == 400 || code == 403 || code == 429)) {
@@ -442,58 +539,13 @@ object GeminiChatClient {
 
                             val rawFinal = acc.toString().trim()
                             if (rawFinal.isNotEmpty()) {
-                                val genAtts = mutableListOf<ChatAttachment>()
-                                var processedRaw = rawFinal
-                                for (m in FILE_BLOCK_REGEX.findAll(rawFinal)) {
-                                    val fname = m.groupValues[1].trim()
-                                    val fcontent = m.groupValues[2]
-                                    AttachmentManager.createGeneratedTextFile(context, fname, fcontent)?.let { att ->
-                                        genAtts.add(att)
-                                        log("[CHAT-FILE] создан файл: ${att.name} (${AttachmentManager.formatSize(att.sizeBytes)})")
-                                    }
-                                }
-                                processedRaw = processedRaw.replace(FILE_BLOCK_REGEX, "").trim()
-
-                                val imgMatch = GEN_IMAGE_REGEX.find(processedRaw)
-                                var imgFailNote = ""
-                                if (imgMatch != null) {
-                                    val imgPrompt = imgMatch.groupValues[1].trim()
-                                    processedRaw = processedRaw.replace(GEN_IMAGE_REGEX, "").trim()
-                                    val wantsEditPrev = Regex("(отредактир|измен|исправ|добавь|убери|перекрас|сделай.*на|этом фото|этой картинк|прошл|edit|modify)", RegexOption.IGNORE_CASE)
-                                        .containsMatchIn(userPrompt)
-                                    val srcImg = attachments.lastOrNull { it.isImage }
-                                        ?: if (wantsEditPrev) recent.reversed().flatMap { it.attachments }.firstOrNull { it.isImage } else null
-                                    val genImg = generateImage(context, prefs, imgPrompt, srcImg, ::log)
-                                    if (genImg != null) {
-                                        genAtts.add(genImg)
-                                        log("[CHAT-IMG] сгенерировано изображение: ${genImg.name} (${AttachmentManager.formatSize(genImg.sizeBytes)})")
-                                    } else {
-                                        imgFailNote = "\n\n(Не удалось сгенерировать изображение — модель генерации сейчас перегружена или недоступна на текущих ключах.)"
-                                    }
-                                }
-
-                                val (parsedClean, suggestAgent, agentGoal) = parseFinalReply(processedRaw, userPrompt)
-                                val cleanReply = (parsedClean + imgFailNote).trim().ifEmpty {
-                                    if (genAtts.isNotEmpty()) "Готово! Файл прикреплён ниже." else parsedClean
-                                }
-                                if (searchQueries.isNotEmpty()) {
-                                    log("[CHAT-SEARCH] запросы: ${searchQueries.joinToString(" | ")}")
-                                }
-                                if (searchSources.isNotEmpty()) {
-                                    log("[CHAT-SEARCH] источники: ${searchSources.take(5).joinToString(" ; ")}")
-                                }
-                                if (suggestAgent) {
-                                    log("[CHAT-MODE] предложено переключение на Агента: $agentGoal")
-                                }
-                                log("[CHAT-API] <- HTTP 200 (${System.currentTimeMillis() - startMs}ms) ; $effModel ; chars=${cleanReply.length} ; genAtts=${genAtts.size}")
-                                log("[CHAT-RESP] Gemini: $cleanReply")
-                                gotReply = DirectChatResult(
-                                    reply = cleanReply,
-                                    detailedLogs = logBuf.toString(),
-                                    isError = false,
-                                    suggestSwitchToAgent = suggestAgent,
-                                    suggestedAgentGoal = agentGoal,
-                                    generatedAttachments = genAtts
+                                gotReply = finalizeChatText(
+                                    rawFinal = rawFinal,
+                                    provider = AiProvider.GEMINI,
+                                    modelLabel = effModel,
+                                    startMs = startMs,
+                                    searchQueries = searchQueries,
+                                    searchSources = searchSources
                                 )
                                 return@use
                             } else {
@@ -523,6 +575,7 @@ object GeminiChatClient {
                 } while (retryWithoutSearch)
 
                 gotReply?.let { return@withContext it }
+                if (geminiGeoBlocked) break
 
                 val overloadLimit = 1
                 if (timedOut || overloadErrors >= overloadLimit) {
@@ -548,9 +601,11 @@ object GeminiChatClient {
                     delay(250L)
                 }
             }
+                if (geminiGeoBlocked) break
+            }
         }
 
-        val failMsg = "Не удалось получить ответ от Gemini ($lastError)"
+        val failMsg = "Не удалось получить ответ ($lastError)"
         log("[CHAT-ERR] $failMsg")
         return@withContext DirectChatResult(failMsg, logBuf.toString(), isError = true)
     }
@@ -562,8 +617,8 @@ object GeminiChatClient {
         sourceImage: ChatAttachment?,
         log: (String) -> Unit
     ): ChatAttachment? {
-        val keys = prefs.getApiKeysList()
-        if (keys.isEmpty()) return null
+        val keys = prefs.getProviderKeysList(AiProvider.GEMINI)
+        if (keys.isEmpty()) return generateImageViaPollinations(context, prompt, log)
         val scannedImg = prefs.getScannedModelsList().filter { it.contains("image", ignoreCase = true) }
         val imgModels = (scannedImg + listOf(
             "gemini-3.1-flash-image",

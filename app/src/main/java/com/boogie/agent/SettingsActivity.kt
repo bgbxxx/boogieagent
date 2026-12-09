@@ -36,6 +36,7 @@ import java.util.Locale
 
 class SettingsActivity : AppCompatActivity() {
     private var apiKeysSummaryTv: TextView? = null
+    private var onResumeSyncProviders: (() -> Unit)? = null
     private var isCapturingBlurSource: Boolean = false
 
     private enum class BlurEdge { TOP, BOTTOM }
@@ -859,7 +860,7 @@ class SettingsActivity : AppCompatActivity() {
         }
         lateinit var pickScannedBtn: TextView
         fun refreshScannedCountBtn() {
-            val cnt = prefs.getScannedModelsList().size
+            val cnt = prefs.getScannedModelsList(prefs.activeProvider).size
             pickScannedBtn.text = if (cnt > 0) "Доступные ($cnt)" else "Список пуст"
             pickScannedBtn.alpha = if (cnt > 0) 1f else 0.55f
         }
@@ -871,7 +872,7 @@ class SettingsActivity : AppCompatActivity() {
             setOnClickListener {
                 text = "Сканирую..."
                 isEnabled = false
-                ModelScanner.scanAsync(prefs) { models, err ->
+                ModelScanner.scanAsync(prefs, prefs.activeProvider) { models, err ->
                     runOnUiThread {
                         text = "Сканировать модели"
                         isEnabled = true
@@ -891,9 +892,10 @@ class SettingsActivity : AppCompatActivity() {
             setOnClickListener {
                 ModelPickerDialog.show(this@SettingsActivity, prefs) {
                     selectedModelMode = prefs.modelSelectionMode
-                    modelInput.setText(prefs.modelName)
+                    modelInput.setText(prefs.getProviderModel(prefs.activeProvider))
                     refreshModelModeUi()
                     refreshScannedCountBtn()
+                    updateApiKeysSummary()
                 }
             }
         }
@@ -906,6 +908,7 @@ class SettingsActivity : AppCompatActivity() {
         modelSec.addView(presetScroll)
         modelSec.addView(modelInput)
         modelSec.addView(scanRow)
+        modelInput.setText(prefs.getProviderModel(prefs.activeProvider))
         refreshModelModeUi()
         content.addView(modelSec)
 
@@ -994,10 +997,86 @@ class SettingsActivity : AppCompatActivity() {
             setTextColor(kPal.onSurfaceVariant)
             setPadding(dp(2), dp(8), dp(2), 0)
         }
+        openKeysBtn.text = "API-ключи и провайдеры"
         apiKeysEntrySec.addView(openKeysBtn)
         apiKeysEntrySec.addView(apiKeysSummaryTv)
+
+        val pPal = DynamicTheme.getPalette(this)
+        val autoSwitchProviderRow = Md3eSwitchRow(
+            this,
+            "Автопереключение провайдера при лимитах/сбоях",
+            prefs.autoSwitchProvider,
+            bottomPadDp = 8
+        ).apply {
+            (layoutParams as? LinearLayout.LayoutParams)?.topMargin = dp(10)
+            setOnCheckedChangeListener { _, checked ->
+                prefs.autoSwitchProvider = checked
+            }
+        }
+        val exclTitleTv = TextView(this).apply {
+            text = "Участвуют в автопереключении (нажми, чтобы исключить):"
+            textSize = 12f
+            setTextColor(onSurfaceVariant)
+            setPadding(dp(2), dp(2), dp(2), dp(8))
+        }
+        val exclScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+        }
+        val exclRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        exclScroll.addView(exclRow)
+
+        fun refreshAutoProviderChips() {
+            exclRow.removeAllViews()
+            val enabledGlobal = prefs.autoSwitchProvider
+            exclScroll.alpha = if (enabledGlobal) 1f else 0.45f
+            AiProvider.values().forEach { prov ->
+                val excluded = prefs.isProviderExcludedFromAuto(prov)
+                val chip = TextView(this).apply {
+                    text = if (excluded) "✕ ${prov.shortName}" else "✓ ${prov.shortName}"
+                    textSize = 12.5f
+                    typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                    setTextColor(if (excluded) onSurfaceVariant else onSecondaryContainer)
+                    setPadding(dp(12), dp(7), dp(12), dp(7))
+                    background = GradientDrawable().apply {
+                        setColor(if (excluded) surfaceContainerHigh else secondaryContainer)
+                        cornerRadius = dp(16).toFloat()
+                        if (excluded) setStroke(dp(1), pPal.outlineVariant)
+                    }
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { marginEnd = dp(6) }
+                    applySpringTouch(this)
+                    setOnClickListener {
+                        prefs.setProviderExcludedFromAuto(prov, !excluded)
+                        refreshAutoProviderChips()
+                    }
+                }
+                exclRow.addView(chip)
+            }
+        }
+        autoSwitchProviderRow.setOnCheckedChangeListener { _, checked ->
+            prefs.autoSwitchProvider = checked
+            refreshAutoProviderChips()
+        }
+        refreshAutoProviderChips()
+
+        apiKeysEntrySec.addView(autoSwitchProviderRow)
+        apiKeysEntrySec.addView(exclTitleTv)
+        apiKeysEntrySec.addView(exclScroll)
         content.addView(apiKeysEntrySec)
         updateApiKeysSummary()
+
+        onResumeSyncProviders = {
+            selectedModelMode = prefs.modelSelectionMode.takeIf { it in listOf("auto", "manual") } ?: "auto"
+            modelInput.setText(prefs.getProviderModel(prefs.activeProvider))
+            refreshModelModeUi()
+            refreshScannedCountBtn()
+            autoSwitchProviderRow.isChecked = prefs.autoSwitchProvider
+            refreshAutoProviderChips()
+        }
 
         // 5. Память агента
         val memSec = makeSection("Память агента о тебе", "Контекст, контакты, приоритетные приложения и привычки")
@@ -1130,11 +1209,14 @@ class SettingsActivity : AppCompatActivity() {
             keysInput.setText(prefs.apiKeysRaw)
             (keysSec.getChildAt(0) as? TextView)?.text = "API-ключи Gemini (${prefs.getApiKeysList().size} шт.)"
             memInput.setText(prefs.userMemory)
+            onResumeSyncProviders?.invoke()
+            updateApiKeysSummary()
         }
 
         val saveAction = {
-            val chosenModel = modelInput.text.toString().trim().ifEmpty { "gemini-3.5-flash-lite" }
-            prefs.modelName = chosenModel
+            val curProv = prefs.activeProvider
+            val chosenModel = modelInput.text.toString().trim().ifEmpty { curProv.defaultModel }
+            prefs.setProviderModel(curProv, chosenModel)
             prefs.modelSelectionMode = selectedModelMode
             prefs.thinkingMode = selectedThinkingMode
             // ключи управляются через ApiKeysActivity: prefs.apiKeysRaw = keysInput.text.toString()
@@ -1450,15 +1532,22 @@ class SettingsActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        onResumeSyncProviders?.invoke()
         updateApiKeysSummary()
     }
 
     private fun updateApiKeysSummary() {
-        val cnt = PrefsManager(this).getApiKeysList().size
-        apiKeysSummaryTv?.text = if (cnt == 0) {
-            "Ключи не добавлены — нажми для автополучения или ввода"
+        val p = PrefsManager(this)
+        val total = p.getTotalConfiguredKeysCount()
+        val active = p.activeProvider
+        val breakdown = AiProvider.values().mapNotNull { prov ->
+            val c = p.getProviderKeysList(prov).size
+            if (c > 0) "${prov.shortName}: $c" else null
+        }.joinToString(", ")
+        apiKeysSummaryTv?.text = if (total == 0) {
+            "Ключи не добавлены — нажми для настройки Gemini, Groq, DeepSeek, ChatGPT или Claude"
         } else {
-            "Добавлено ключей: $cnt • нажми для проверки и управления"
+            "Основной: ${active.displayName} • ключей: $total ($breakdown)"
         }
     }
 }

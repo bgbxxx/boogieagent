@@ -24,6 +24,7 @@ class ApiKeysActivity : AppCompatActivity() {
     companion object {
         const val EXTRA_CAPTURED_KEY = "extra_captured_key"
         const val EXTRA_READ_CLIPBOARD = "extra_read_clipboard"
+        const val EXTRA_PROVIDER_ID = "extra_provider_id"
     }
 
     private lateinit var prefs: PrefsManager
@@ -43,6 +44,9 @@ class ApiKeysActivity : AppCompatActivity() {
     private var isListExpanded: Boolean = true
     private var isCheckingAll: Boolean = false
     private var pendingClipboardCheckFromIntent: Boolean = false
+    private var selectedProvider: AiProvider = AiProvider.GEMINI
+    private var providerChipsRow: LinearLayout? = null
+    private var makeActiveProvBtn: TextView? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -51,6 +55,7 @@ class ApiKeysActivity : AppCompatActivity() {
         window.statusBarColor = pal.bgSurface
         window.navigationBarColor = pal.bgSurface
         prefs = PrefsManager(this)
+        selectedProvider = AiProvider.fromId(intent?.getStringExtra(EXTRA_PROVIDER_ID) ?: prefs.activeProviderId)
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -87,7 +92,7 @@ class ApiKeysActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
         titleCol.addView(TextView(this).apply {
-            text = "Gemini API Keys"
+            text = "API-ключи и провайдеры"
             textSize = 21f
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             setTextColor(pal.onSurface)
@@ -175,6 +180,41 @@ class ApiKeysActivity : AppCompatActivity() {
         }
         actionsCard.addView(purgeInvalidBtn)
         content.addView(actionsCard)
+
+        val providerCard = makeCard()
+        val provTopRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, dp(8))
+        }
+        provTopRow.addView(TextView(this).apply {
+            text = "API-провайдер"
+            textSize = 14.5f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setTextColor(pal.onSurface)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        makeActiveProvBtn = makePill("Сделать основным", pal.secondaryContainer, pal.onSecondaryContainer).apply {
+            textSize = 12f
+            setPadding(dp(11), dp(6), dp(11), dp(6))
+            setOnClickListener {
+                prefs.activeProvider = selectedProvider
+                refreshProviderTabsUi()
+                Toast.makeText(this@ApiKeysActivity, "Основной провайдер: ${selectedProvider.displayName}", Toast.LENGTH_SHORT).show()
+            }
+        }
+        provTopRow.addView(makeActiveProvBtn)
+        providerCard.addView(provTopRow)
+
+        val provScroll = android.widget.HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+        }
+        providerChipsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        provScroll.addView(providerChipsRow)
+        providerCard.addView(provScroll)
+        content.addView(providerCard, 0)
 
         // Карточка сворачиваемого списка ключей
         val listCard = makeCard()
@@ -302,8 +342,8 @@ class ApiKeysActivity : AppCompatActivity() {
         for (i in 0 until clip.itemCount) {
             clip.getItemAt(i)?.coerceToText(this)?.let { buf.appendLine(it.toString()) }
         }
-        val extracted = GeminiKeyValidator.extractKeysFromText(buf.toString())
-        val existing = prefs.getApiKeysList().toSet()
+        val extracted = selectedProvider.extractKeysFromText(buf.toString())
+        val existing = prefs.getProviderKeysList(selectedProvider).toSet()
         val fresh = extracted.filter { it !in existing }
 
         if (fresh.isNotEmpty()) {
@@ -326,6 +366,25 @@ class ApiKeysActivity : AppCompatActivity() {
             AgentState.awaitingClipboardKey = false
             Toast.makeText(this, "Автополучение остановлено", Toast.LENGTH_SHORT).show()
             updateAutoButtonState()
+            return
+        }
+
+        if (selectedProvider != AiProvider.GEMINI) {
+            AgentState.awaitingClipboardKey = true
+            try {
+                val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse(selectedProvider.keysPageUrl)).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                startActivity(browserIntent)
+                Toast.makeText(
+                    this,
+                    "Создай и скопируй ключ ${selectedProvider.shortName}, затем вернись в Niobi — он добавится сам",
+                    Toast.LENGTH_LONG
+                ).show()
+            } catch (_: Exception) {
+                AgentState.awaitingClipboardKey = false
+                Toast.makeText(this, "Не удалось открыть браузер", Toast.LENGTH_SHORT).show()
+            }
             return
         }
 
@@ -363,7 +422,7 @@ class ApiKeysActivity : AppCompatActivity() {
             // Полуавтомат без Accessibility: открываем AI Studio в браузере и перехватываем буфер при возврате
             AgentState.awaitingClipboardKey = true
             try {
-                val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse(ApiKeyProvisioner.AI_STUDIO_KEY_URL)).apply {
+                val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse(selectedProvider.keysPageUrl)).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
                 startActivity(browserIntent)
@@ -381,6 +440,13 @@ class ApiKeysActivity : AppCompatActivity() {
 
     private fun updateAutoButtonState() {
         if (!::autoBtn.isInitialized) return
+        if (selectedProvider != AiProvider.GEMINI) {
+            autoBtn.text = "Открыть ${selectedProvider.displayName} (Автоподхват)"
+            autoBtn.setTextColor(pal.onPrimary)
+            (autoBtn.background as? GradientDrawable)?.setColor(pal.primary)
+            autoHintTv.text = "Откроет страницу ключей ${selectedProvider.shortName} в браузере — скопируй ключ (${selectedProvider.keyHint}) и вернись в Niobi."
+            return
+        }
         val provisioning = AgentState.isKeyProvisioningActive || AgentState.status.value == Status.PROVISIONING_KEY
         val isPaused = provisioning && AgentState.status.value == Status.PAUSED
         val hasAcc = AgentAccessibilityService.instance != null
@@ -406,7 +472,7 @@ class ApiKeysActivity : AppCompatActivity() {
     }
 
     private fun addKeysAndValidate(candidates: List<String>, sourceLabel: String) {
-        val current = prefs.getApiKeysList().toMutableList()
+        val current = prefs.getProviderKeysList(selectedProvider).toMutableList()
         val added = mutableListOf<String>()
         for (raw in candidates) {
             val clean = raw.trim()
@@ -419,7 +485,7 @@ class ApiKeysActivity : AppCompatActivity() {
             Toast.makeText(this, "Новых уникальных ключей не найдено", Toast.LENGTH_SHORT).show()
             return
         }
-        prefs.apiKeysRaw = current.joinToString("\n")
+        prefs.setProviderKeysRaw(selectedProvider, current.joinToString("\n"))
         isListExpanded = true
         refreshUi()
 
@@ -437,14 +503,14 @@ class ApiKeysActivity : AppCompatActivity() {
         validationCache[key] = KeyValidationResult(key, KeyCheckStatus.CHECKING, "Запрос к Gemini API...")
         refreshUi()
         lifecycleScope.launch {
-            val result = GeminiKeyValidator.validateKey(key)
+            val result = ProviderKeyValidator.validateKey(selectedProvider, key)
             validationCache[key] = result
             refreshUi()
         }
     }
 
     private fun runCheckAllKeys() {
-        val keys = prefs.getApiKeysList()
+        val keys = prefs.getProviderKeysList(selectedProvider)
         if (keys.isEmpty()) {
             Toast.makeText(this, "Список ключей пуст", Toast.LENGTH_SHORT).show()
             return
@@ -461,7 +527,7 @@ class ApiKeysActivity : AppCompatActivity() {
 
         lifecycleScope.launch {
             try {
-                val results = GeminiKeyValidator.validateAll(keys) { single ->
+                val results = ProviderKeyValidator.validateAll(selectedProvider, keys) { single ->
                     validationCache[single.key] = single
                     refreshUi()
                 }
@@ -484,19 +550,19 @@ class ApiKeysActivity : AppCompatActivity() {
     }
 
     private fun deleteKey(key: String) {
-        val updated = prefs.getApiKeysList().filter { it != key }
-        prefs.apiKeysRaw = updated.joinToString("\n")
+        val updated = prefs.getProviderKeysList(selectedProvider).filter { it != key }
+        prefs.setProviderKeysRaw(selectedProvider, updated.joinToString("\n"))
         validationCache.remove(key)
         refreshUi()
         Toast.makeText(this, "Ключ ${GeminiKeyValidator.maskShort(key)} удалён", Toast.LENGTH_SHORT).show()
     }
 
     private fun removeAllInvalidKeys() {
-        val current = prefs.getApiKeysList()
+        val current = prefs.getProviderKeysList(selectedProvider)
         val invalidSet = current.filter { validationCache[it]?.status == KeyCheckStatus.INVALID }.toSet()
         if (invalidSet.isEmpty()) return
         val kept = current.filter { it !in invalidSet }
-        prefs.apiKeysRaw = kept.joinToString("\n")
+        prefs.setProviderKeysRaw(selectedProvider, kept.joinToString("\n"))
         invalidSet.forEach { validationCache.remove(it) }
         refreshUi()
         Toast.makeText(this, "Удалено невалидных ключей: ${invalidSet.size}", Toast.LENGTH_SHORT).show()
@@ -516,7 +582,7 @@ class ApiKeysActivity : AppCompatActivity() {
             }
         }
         card.addView(TextView(this).apply {
-            text = "Добавить API-ключ вручную"
+            text = "Добавить ключ ${selectedProvider.shortName}"
             textSize = 18.5f
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             setTextColor(pal.onSurface)
@@ -540,23 +606,20 @@ class ApiKeysActivity : AppCompatActivity() {
             }
         }
         guideCard.addView(TextView(this).apply {
-            text = "Как получить бесплатный ключ:"
+            text = "Как получить ключ ${selectedProvider.displayName}:"
             textSize = 13f
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             setTextColor(pal.primary)
             setPadding(0, 0, 0, dp(5))
         })
         guideCard.addView(TextView(this).apply {
-            text = "1. Включи VPN (если AI Studio недоступен) и перейди на aistudio.google.com/apikey.\n" +
-                "2. Войди в Google-аккаунт и прими условия, если появятся.\n" +
-                "3. Нажми «Create API key» (Создать ключ API).\n" +
-                "4. Обязательно выбери «Create API key in new project» — создавай ключ именно в новом проекте.\n" +
-                "5. Нажми «Copy» рядом с ключом AIza... и вставь его в поле ниже."
+            text = selectedProvider.guideSteps.joinToString("
+")
             textSize = 12.2f
             setLineSpacing(dp(2).toFloat(), 1.06f)
             setTextColor(pal.onSurfaceVariant)
         })
-        guideCard.addView(makePill("Открыть aistudio.google.com/apikey ↗", pal.secondaryContainer, pal.onSecondaryContainer).apply {
+        guideCard.addView(makePill("Открыть ${selectedProvider.shortName} ↗", pal.secondaryContainer, pal.onSecondaryContainer).apply {
             gravity = Gravity.CENTER
             textSize = 12.5f
             setPadding(dp(12), dp(8), dp(12), dp(8))
@@ -586,7 +649,7 @@ class ApiKeysActivity : AppCompatActivity() {
         })
 
         val input = EditText(this).apply {
-            hint = "AIzaSy..."
+            hint = selectedProvider.keyHint
             setTextColor(pal.onSurface)
             setHintTextColor(pal.onSurfaceVariant)
             textSize = 14f
@@ -648,7 +711,7 @@ class ApiKeysActivity : AppCompatActivity() {
             setOnClickListener {
                 val raw = input.text.toString().trim()
                 if (raw.isEmpty()) return@setOnClickListener
-                val extracted = GeminiKeyValidator.extractKeysFromText(raw)
+                val extracted = selectedProvider.extractKeysFromText(raw)
                 val toAdd = if (extracted.isNotEmpty()) {
                     extracted
                 } else {
@@ -677,7 +740,8 @@ class ApiKeysActivity : AppCompatActivity() {
     }
 
     private fun refreshUi() {
-        val keys = prefs.getApiKeysList()
+        refreshProviderTabsUi()
+        val keys = prefs.getProviderKeysList(selectedProvider)
         topSubtitleTv.text = when (keys.size) {
             0 -> "Ключи не добавлены • добавь вручную или через авторежим"
             1 -> "1 ключ • добавь ещё для ротации при 429"
@@ -892,4 +956,61 @@ class ApiKeysActivity : AppCompatActivity() {
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    private fun refreshProviderTabsUi() {
+        val row = providerChipsRow ?: return
+        row.removeAllViews()
+        AiProvider.values().forEach { prov ->
+            val isSel = prov == selectedProvider
+            val isActive = prov == prefs.activeProvider
+            val cnt = prefs.getProviderKeysList(prov).size
+            val label = buildString {
+                if (isActive) append("● ")
+                append(prov.shortName)
+                if (cnt > 0) append(" ($cnt)")
+            }
+            val chip = TextView(this).apply {
+                text = label
+                textSize = 12.5f
+                typeface = Typeface.create("sans-serif-medium", if (isSel) Typeface.BOLD else Typeface.NORMAL)
+                setTextColor(
+                    when {
+                        isSel -> pal.onPrimary
+                        cnt > 0 -> pal.onSecondaryContainer
+                        else -> pal.onSurfaceVariant
+                    }
+                )
+                setPadding(dp(12), dp(7), dp(12), dp(7))
+                background = GradientDrawable().apply {
+                    setColor(
+                        when {
+                            isSel -> pal.primary
+                            cnt > 0 -> pal.secondaryContainer
+                            else -> pal.surfaceContainerHigh
+                        }
+                    )
+                    cornerRadius = dp(16).toFloat()
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { marginEnd = dp(6) }
+                applySpringTouch(this)
+                setOnClickListener {
+                    if (selectedProvider == prov) return@setOnClickListener
+                    selectedProvider = prov
+                    updateAutoButtonState()
+                    refreshUi()
+                }
+            }
+            row.addView(chip)
+        }
+        val actBtn = makeActiveProvBtn
+        if (actBtn != null) {
+            val isAct = selectedProvider == prefs.activeProvider
+            actBtn.text = if (isAct) "Основной ✓" else "Сделать основным"
+            actBtn.isEnabled = !isAct
+            actBtn.alpha = if (isAct) 0.65f else 1f
+        }
+    }
 }

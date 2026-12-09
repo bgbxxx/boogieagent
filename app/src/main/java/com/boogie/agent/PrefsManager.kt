@@ -1,21 +1,136 @@
 package com.boogie.agent
 
 import android.content.Context
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
 class PrefsManager(context: Context) {
     private val prefs = context.getSharedPreferences("boogie_agent_prefs", Context.MODE_PRIVATE)
     private val keyIndex = AtomicInteger(0)
 
+    companion object {
+        private val providerKeyCursors = ConcurrentHashMap<String, AtomicInteger>()
+    }
+
     var apiKeysRaw: String
         get() = prefs.getString("api_keys", "") ?: ""
         set(value) = prefs.edit().putString("api_keys", value).apply()
 
+    var activeProviderId: String
+        get() = prefs.getString("active_provider_id", AiProvider.GEMINI.id) ?: AiProvider.GEMINI.id
+        set(value) = prefs.edit().putString("active_provider_id", AiProvider.fromId(value).id).apply()
+
+    var activeProvider: AiProvider
+        get() = AiProvider.fromId(activeProviderId)
+        set(value) {
+            activeProviderId = value.id
+        }
+
+    var autoSwitchProvider: Boolean
+        get() = prefs.getBoolean("auto_switch_provider", true)
+        set(value) = prefs.edit().putBoolean("auto_switch_provider", value).apply()
+
+    var excludedAutoProvidersRaw: String
+        get() = prefs.getString("excluded_auto_providers", "") ?: ""
+        set(value) = prefs.edit().putString("excluded_auto_providers", value).apply()
+
+    fun getExcludedAutoProviders(): Set<AiProvider> {
+        return excludedAutoProvidersRaw
+            .split(",", "\n")
+            .map { it.trim().lowercase() }
+            .filter { it.isNotEmpty() }
+            .mapNotNull { id -> AiProvider.values().firstOrNull { it.id == id } }
+            .toSet()
+    }
+
+    fun isProviderExcludedFromAuto(provider: AiProvider): Boolean {
+        return provider in getExcludedAutoProviders()
+    }
+
+    fun setProviderExcludedFromAuto(provider: AiProvider, excluded: Boolean) {
+        val set = getExcludedAutoProviders().toMutableSet()
+        if (excluded) set.add(provider) else set.remove(provider)
+        excludedAutoProvidersRaw = set.joinToString(",") { it.id }
+    }
+
+    fun getProviderKeysRaw(provider: AiProvider): String {
+        return if (provider == AiProvider.GEMINI) {
+            apiKeysRaw
+        } else {
+            prefs.getString("api_keys_${provider.id}", "") ?: ""
+        }
+    }
+
+    fun setProviderKeysRaw(provider: AiProvider, raw: String) {
+        if (provider == AiProvider.GEMINI) {
+            apiKeysRaw = raw
+        } else {
+            prefs.edit().putString("api_keys_${provider.id}", raw).apply()
+        }
+    }
+
+    fun getProviderKeysList(provider: AiProvider): List<String> {
+        return getProviderKeysRaw(provider)
+            .lines()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+    }
+
+    fun getNextProviderApiKey(provider: AiProvider): String? {
+        val keys = getProviderKeysList(provider)
+        if (keys.isEmpty()) return null
+        val cursor = providerKeyCursors.getOrPut(provider.id) { AtomicInteger(0) }
+        val idx = Math.floorMod(cursor.getAndIncrement(), keys.size)
+        return keys[idx]
+    }
+
+    fun getConfiguredProviders(): List<AiProvider> {
+        return AiProvider.values().filter { getProviderKeysList(it).isNotEmpty() }
+    }
+
+    fun getTotalConfiguredKeysCount(): Int {
+        return AiProvider.values().sumOf { getProviderKeysList(it).size }
+    }
+
+    fun getProviderModel(provider: AiProvider): String {
+        return if (provider == AiProvider.GEMINI) {
+            modelName.trim().ifEmpty { provider.defaultModel }
+        } else {
+            (prefs.getString("model_name_${provider.id}", provider.defaultModel) ?: provider.defaultModel)
+                .trim()
+                .ifEmpty { provider.defaultModel }
+        }
+    }
+
+    fun setProviderModel(provider: AiProvider, model: String) {
+        val clean = model.trim().ifEmpty { provider.defaultModel }
+        if (provider == AiProvider.GEMINI) {
+            modelName = clean
+        } else {
+            prefs.edit().putString("model_name_${provider.id}", clean).apply()
+        }
+    }
+
+    fun getProviderCandidateOrder(): List<AiProvider> {
+        val active = activeProvider
+        val result = mutableListOf<AiProvider>()
+        if (getProviderKeysList(active).isNotEmpty()) {
+            result.add(active)
+        }
+        if (autoSwitchProvider) {
+            val excluded = getExcludedAutoProviders()
+            for (p in AiProvider.values()) {
+                if (p != active && p !in excluded && getProviderKeysList(p).isNotEmpty()) {
+                    result.add(p)
+                }
+            }
+        }
+        return result
+    }
+
     var userMemory: String
-        get() = prefs.getString(
-            "user_memory",
-            ""
-        ) ?: ""
+        get() = prefs.getString("user_memory", "") ?: ""
         set(value) = prefs.edit().putString("user_memory", value).apply()
 
     var isSystemScanned: Boolean
@@ -60,16 +175,30 @@ class PrefsManager(context: Context) {
         get() = prefs.getString("scanned_models_raw", "") ?: ""
         set(value) = prefs.edit().putString("scanned_models_raw", value).apply()
 
-    fun getScannedModelsList(): List<String> {
-        return scannedModelsRaw
+    fun getScannedModelsList(): List<String> = getScannedModelsList(AiProvider.GEMINI)
+
+    fun setScannedModelsList(models: List<String>) = setScannedModelsList(AiProvider.GEMINI, models)
+
+    fun getScannedModelsList(provider: AiProvider): List<String> {
+        val raw = if (provider == AiProvider.GEMINI) {
+            scannedModelsRaw
+        } else {
+            prefs.getString("scanned_models_${provider.id}", "") ?: ""
+        }
+        return raw
             .split(",", "\n")
             .map { it.trim() }
             .filter { it.isNotEmpty() }
             .distinct()
     }
 
-    fun setScannedModelsList(models: List<String>) {
-        scannedModelsRaw = models.map { it.trim() }.filter { it.isNotEmpty() }.distinct().joinToString(",")
+    fun setScannedModelsList(provider: AiProvider, models: List<String>) {
+        val joined = models.map { it.trim() }.filter { it.isNotEmpty() }.distinct().joinToString(",")
+        if (provider == AiProvider.GEMINI) {
+            scannedModelsRaw = joined
+        } else {
+            prefs.edit().putString("scanned_models_${provider.id}", joined).apply()
+        }
     }
 
     var thinkingMode: String

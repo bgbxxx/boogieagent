@@ -43,6 +43,8 @@ class GeminiApiClient(private val prefs: PrefsManager) {
         cancelRequested = true
         try {
             client.dispatcher.cancelAll()
+            thinkingClient.dispatcher.cancelAll()
+            MultiProviderAdapter.cancelActiveAgentRequests()
         } catch (_: Exception) {}
     }
 
@@ -62,9 +64,9 @@ class GeminiApiClient(private val prefs: PrefsManager) {
         lastStepFeedback: String = ""
     ): Result<List<AgentAction>> = withContext(Dispatchers.IO) {
         cancelRequested = false
-        val keys = prefs.getApiKeysList()
-        if (keys.isEmpty()) {
-            return@withContext Result.failure(Exception("Не добавлен ни один API-ключ Gemini!"))
+        val providers = prefs.getProviderCandidateOrder()
+        if (providers.isEmpty()) {
+            return@withContext Result.failure(Exception("Не добавлен ни один API-ключ! Открой Настройки и добавь ключ."))
         }
 
         val typeMessengerRule = if (prefs.autoSendMessages) {
@@ -195,35 +197,68 @@ $chatStyleRule
         }
 
         var lastError: Exception = Exception("Неизвестная ошибка API")
-        val nowMs = System.currentTimeMillis()
-        val hasVertexKeys = keys.any { GeminiKeyValidator.isVertexOnlyKey(it) }
-        val scanned = prefs.getScannedModelsList().filter { !it.contains("image", ignoreCase = true) }
-        val baseModels = if (prefs.modelSelectionMode == "auto" && scanned.isNotEmpty()) {
-            (scanned + listOf(prefs.modelName, "gemini-flash-latest", "gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-flash-lite-latest")).toMutableList()
-        } else {
-            (listOf(prefs.modelName) + scanned + listOf("gemini-flash-latest", "gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-flash-lite-latest")).toMutableList()
-        }
-        baseModels.addAll(cachedDiscoveredModels)
-        if (hasVertexKeys) {
-            baseModels.add("gemini-2.5-flash-lite")
-            baseModels.add("gemini-2.5-flash")
-        }
-        val rawModels = baseModels
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .distinct()
-        val healthyModels = rawModels.filter { (overloadedUntilMs[it] ?: 0L) <= nowMs }
-        val coolingModels = rawModels
-            .filter { (overloadedUntilMs[it] ?: 0L) > nowMs }
-            .sortedBy { overloadedUntilMs[it] ?: 0L }
-        val modelsToTry = (healthyModels + coolingModels).toMutableList()
+        for ((provIdx, provider) in providers.withIndex()) {
+            if (cancelRequested || !isActive) throw CancellationException("API request canceled")
+            if (provIdx > 0) {
+                AgentState.addDetailedOnly("[API-PROVIDER] Автопереключение на провайдер: ${provider.displayName}")
+            }
+            if (provider != AiProvider.GEMINI) {
+                val extRes = MultiProviderAdapter.decideAgentStep(
+                    provider = provider,
+                    prefs = prefs,
+                    systemPrompt = systemPrompt,
+                    userMessage = userMessage,
+                    screenshotBase64 = screenshotBase64,
+                    refMedia = AgentState.attachedInlineMedia,
+                    isCanceled = { cancelRequested || !isActive }
+                )
+                if (extRes.isSuccess) {
+                    val rawText = extRes.getOrThrow()
+                    return@withContext Result.success(parseAndApplyAgentResponse(rawText))
+                } else {
+                    val err = extRes.exceptionOrNull() ?: Exception("Ошибка ${provider.displayName}")
+                    if (err is CancellationException) throw err
+                    if (err is java.net.UnknownHostException) {
+                        return@withContext Result.failure(Exception("Нет связи с API (проверь интернет или VPN)"))
+                    }
+                    lastError = err as? Exception ?: Exception(err.message ?: "Ошибка ${provider.displayName}")
+                    continue
+                }
+            }
 
-        val apiBase = "https:" + "//generativelanguage.googleapis.com/v1beta/models"
-        var discovered = false
-        var stormRetryUsed = false
-        var modelIdx = 0
+            val keys = prefs.getProviderKeysList(AiProvider.GEMINI)
+            if (keys.isEmpty()) continue
+            val nowMs = System.currentTimeMillis()
+            val hasVertexKeys = keys.any { GeminiKeyValidator.isVertexOnlyKey(it) }
+            val scanned = prefs.getScannedModelsList(AiProvider.GEMINI).filter { !it.contains("image", ignoreCase = true) }
+            val primaryGeminiModel = prefs.getProviderModel(AiProvider.GEMINI)
+            val baseModels = if (prefs.modelSelectionMode == "auto" && scanned.isNotEmpty()) {
+                (scanned + listOf(primaryGeminiModel, "gemini-flash-latest", "gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-flash-lite-latest")).toMutableList()
+            } else {
+                (listOf(primaryGeminiModel) + scanned + listOf("gemini-flash-latest", "gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-flash-lite-latest")).toMutableList()
+            }
+            baseModels.addAll(cachedDiscoveredModels)
+            if (hasVertexKeys) {
+                baseModels.add("gemini-2.5-flash-lite")
+                baseModels.add("gemini-2.5-flash")
+            }
+            val rawModels = baseModels
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+            val healthyModels = rawModels.filter { (overloadedUntilMs[it] ?: 0L) <= nowMs }
+            val coolingModels = rawModels
+                .filter { (overloadedUntilMs[it] ?: 0L) > nowMs }
+                .sortedBy { overloadedUntilMs[it] ?: 0L }
+            val modelsToTry = (healthyModels + coolingModels).toMutableList()
 
-        while (modelIdx < modelsToTry.size) {
+            val apiBase = "https:" + "//generativelanguage.googleapis.com/v1beta/models"
+            var discovered = false
+            var stormRetryUsed = false
+            var geminiGeoBlocked = false
+            var modelIdx = 0
+
+            while (modelIdx < modelsToTry.size) {
             val model = modelsToTry[modelIdx++]
             var modelNotFound = false
             var notFoundErrors = 0
@@ -329,10 +364,12 @@ $chatStyleRule
                     activeClient.newCall(request).execute().use { response ->
                         val durMs = System.currentTimeMillis() - reqStartMs
                         val bodyStr = response.body?.string() ?: ""
-                    if (response.code == 403 && (bodyStr.orEmpty().contains("<html", ignoreCase = true) || bodyStr.orEmpty().contains("<!DOCTYPE html", ignoreCase = true))) {
-                        AgentState.addDetailedOnly("[API] HTML HTTP 403 (геоблок/VPN) — прерываю перебор моделей")
-                        return@withContext Result.failure(Exception("Доступ к Google API заблокирован (HTTP 403 — проверь VPN/прокси)"))
-                    }
+                    if (response.code == 403 && (bodyStr.contains("<html", ignoreCase = true) || bodyStr.contains("<!DOCTYPE html", ignoreCase = true))) {
+                            AgentState.addDetailedOnly("[API] HTML HTTP 403 (геоблок/VPN) — прекращаю попытки Gemini")
+                            lastError = Exception("Доступ к Google API заблокирован (HTTP 403 — проверь VPN/прокси)")
+                            geminiGeoBlocked = true
+                            return@use
+                        }
                         if (response.code == 429) {
                             rateLimitErrors++
                             val isDaily429 = bodyStr.contains("PerDay", ignoreCase = true) || bodyStr.contains("daily", ignoreCase = true)
@@ -397,68 +434,7 @@ $chatStyleRule
                             "[API] <- HTTP 200 (${durMs}ms) ; $model ; tok=$inTok/$outTok/$totTok(th=$thTok) ; finish=$finishReason ; raw=${textResponse.take(260).replace("\n", " ")}"
                         )
 
-                        val parsed = parseJsonSafely(textResponse)
-                        val batchThought = parsed.optString("thought", "")
-                        val scratch = parsed.optString("scratchpad", "").trim()
-                        if (scratch.isNotEmpty()) {
-                            AgentState.appendScratchpad(scratch)
-                            AgentState.addDetailedOnly("[SCRATCHPAD] $scratch")
-                        }
-                        val memOp = parsed.optString("memory_update", "").trim()
-                        if (memOp.isNotEmpty()) {
-                            val applied = prefs.applyMemoryUpdate(memOp)
-                            if (applied.isNotEmpty()) {
-                                AgentState.addLog("Память: $applied")
-                            }
-                        }
-                        val stepsArr = parsed.optJSONArray("steps")
-                        val actionsList = mutableListOf<AgentAction>()
-
-                        if (stepsArr != null && stepsArr.length() > 0) {
-                            for (i in 0 until stepsArr.length()) {
-                                val item = stepsArr.getJSONObject(i)
-                                actionsList.add(
-                                    AgentAction(
-                                        action = item.optString("action", "done"),
-                                        nodeId = item.optString("nodeId", ""),
-                                        packageName = item.optString("packageName", ""),
-                                        hour = item.optInt("hour", -1),
-                                        minute = item.optInt("minute", -1),
-                                        seconds = item.optInt("seconds", 0),
-                                        x = item.optInt("x", 0),
-                                        y = item.optInt("y", 0),
-                                        x2 = item.optInt("x2", 0),
-                                        y2 = item.optInt("y2", 0),
-                                        text = item.optString("text", ""),
-                                        contactName = item.optString("contactName", ""),
-                                        targetApp = item.optString("targetApp", ""),
-                                        thought = if (i == 0) batchThought else item.optString("thought", ""),
-                                        report = item.optString("report", "")
-                                    )
-                                )
-                            }
-                        } else {
-                            actionsList.add(
-                                AgentAction(
-                                    action = parsed.optString("action", "done"),
-                                    nodeId = parsed.optString("nodeId", ""),
-                                    packageName = parsed.optString("packageName", ""),
-                                    hour = parsed.optInt("hour", -1),
-                                    minute = parsed.optInt("minute", -1),
-                                    seconds = parsed.optInt("seconds", 0),
-                                    x = parsed.optInt("x", 0),
-                                    y = parsed.optInt("y", 0),
-                                    x2 = parsed.optInt("x2", 0),
-                                    y2 = parsed.optInt("y2", 0),
-                                    text = parsed.optString("text", ""),
-                                    contactName = parsed.optString("contactName", ""),
-                                    targetApp = parsed.optString("targetApp", ""),
-                                    thought = batchThought,
-                                    report = parsed.optString("report", "")
-                                )
-                            )
-                        }
-                        return@withContext Result.success(actionsList)
+                        return@withContext Result.success(parseAndApplyAgentResponse(textResponse))
                     }
                 } catch (e: Exception) {
                     if (e is CancellationException || cancelRequested || !isActive) {
@@ -477,6 +453,7 @@ $chatStyleRule
                         break
                     }
                 }
+                if (geminiGeoBlocked) break
                 if (overloadErrors >= 1) {
                     overloadedUntilMs[model] = System.currentTimeMillis() + OVERLOAD_COOLDOWN_MS
                     break
@@ -494,6 +471,7 @@ $chatStyleRule
                 }
             }
 
+            if (geminiGeoBlocked) break
             if (modelIdx == modelsToTry.size && !discovered) {
                 discovered = true
                 val probeKey = keys.firstOrNull { !GeminiKeyValidator.isVertexOnlyKey(it) }
@@ -525,8 +503,73 @@ $chatStyleRule
                     modelsToTry.addAll(retryList)
                 }
             }
+            }
         }
         Result.failure(lastError)
+    }
+
+    private fun parseAndApplyAgentResponse(textResponse: String): List<AgentAction> {
+        val parsed = parseJsonSafely(textResponse)
+        val batchThought = parsed.optString("thought", "")
+        val scratch = parsed.optString("scratchpad", "").trim()
+        if (scratch.isNotEmpty()) {
+            AgentState.appendScratchpad(scratch)
+            AgentState.addDetailedOnly("[SCRATCHPAD] $scratch")
+        }
+        val memOp = parsed.optString("memory_update", "").trim()
+        if (memOp.isNotEmpty()) {
+            val applied = prefs.applyMemoryUpdate(memOp)
+            if (applied.isNotEmpty()) {
+                AgentState.addLog("Память: $applied")
+            }
+        }
+        val stepsArr = parsed.optJSONArray("steps")
+        val actionsList = mutableListOf<AgentAction>()
+        if (stepsArr != null && stepsArr.length() > 0) {
+            for (i in 0 until stepsArr.length()) {
+                val item = stepsArr.getJSONObject(i)
+                actionsList.add(
+                    AgentAction(
+                        action = item.optString("action", "done"),
+                        nodeId = item.optString("nodeId", ""),
+                        packageName = item.optString("packageName", ""),
+                        hour = item.optInt("hour", -1),
+                        minute = item.optInt("minute", -1),
+                        seconds = item.optInt("seconds", 0),
+                        x = item.optInt("x", 0),
+                        y = item.optInt("y", 0),
+                        x2 = item.optInt("x2", 0),
+                        y2 = item.optInt("y2", 0),
+                        text = item.optString("text", ""),
+                        contactName = item.optString("contactName", ""),
+                        targetApp = item.optString("targetApp", ""),
+                        thought = if (i == 0) batchThought else item.optString("thought", ""),
+                        report = item.optString("report", "")
+                    )
+                )
+            }
+        } else {
+            actionsList.add(
+                AgentAction(
+                    action = parsed.optString("action", "done"),
+                    nodeId = parsed.optString("nodeId", ""),
+                    packageName = parsed.optString("packageName", ""),
+                    hour = parsed.optInt("hour", -1),
+                    minute = parsed.optInt("minute", -1),
+                    seconds = parsed.optInt("seconds", 0),
+                    x = parsed.optInt("x", 0),
+                    y = parsed.optInt("y", 0),
+                    x2 = parsed.optInt("x2", 0),
+                    y2 = parsed.optInt("y2", 0),
+                    text = parsed.optString("text", ""),
+                    contactName = parsed.optString("contactName", ""),
+                    targetApp = parsed.optString("targetApp", ""),
+                    thought = batchThought,
+                    report = parsed.optString("report", "")
+                )
+            )
+        }
+        return actionsList
     }
 
     private fun parseJsonSafely(raw: String): JSONObject {

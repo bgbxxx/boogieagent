@@ -555,7 +555,7 @@ class MainActivity : AppCompatActivity() {
             letterSpacing = -0.02f
         })
         subtitleTv = TextView(this).apply {
-            text = if (prefs.modelSelectionMode == "auto") "Авто-выбор ▾" else "${prefs.modelName} ▾"
+            text = if (prefs.modelSelectionMode == "auto") "${prefs.activeProvider.shortName} • Авто ▾" else "${prefs.activeProvider.shortName} • ${prefs.getProviderModel(prefs.activeProvider)} ▾"
             textSize = 11.5f
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
@@ -1310,7 +1310,7 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
                 )
-                val cardTitle = if (res.isError) "Ошибка Gemini" else "Gemini"
+                val cardTitle = if (res.isError) "Ошибка ${res.providerName}" else res.providerName
                 if (isReusing) {
                     ChatHistoryStore.replaceLastAgentReport(
                         context = this@MainActivity,
@@ -1441,8 +1441,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun refreshModelSubtitle() {
-        val label = if (prefs.modelSelectionMode == "auto") "Авто-выбор ▾" else "${prefs.modelName} ▾"
-        val drawerLabel = if (prefs.modelSelectionMode == "auto") "Авто-выбор" else prefs.modelName
+        val prov = prefs.activeProvider
+        val model = prefs.getProviderModel(prov)
+        val label = if (prefs.modelSelectionMode == "auto") "${prov.shortName} • Авто ▾" else "${prov.shortName} • $model ▾"
+        val drawerLabel = if (prefs.modelSelectionMode == "auto") "${prov.shortName} • Авто" else "${prov.shortName} • $model"
         if (::subtitleTv.isInitialized) subtitleTv.text = label
         if (::drawerController.isInitialized) drawerController.updateModelSubtitle(drawerLabel)
     }
