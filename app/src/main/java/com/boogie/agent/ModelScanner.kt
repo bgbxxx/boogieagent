@@ -111,6 +111,10 @@ object ModelScanner {
             onResult(emptyList(), "Нет ключей ${provider.shortName} для сканирования")
             return
         }
+        if (provider.effectiveBaseUrl(prefs).isEmpty()) {
+            onResult(emptyList(), "Укажи Base URL для Своего API")
+            return
+        }
         var lastErr = "Не удалось получить список моделей"
         for (apiKey in keys.take(3)) {
             try {

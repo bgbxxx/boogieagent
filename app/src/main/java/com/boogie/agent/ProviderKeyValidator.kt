@@ -20,7 +20,11 @@ object ProviderKeyValidator {
         .readTimeout(16, TimeUnit.SECONDS)
         .build()
 
-    suspend fun validateKey(provider: AiProvider, apiKey: String): KeyValidationResult = withContext(Dispatchers.IO) {
+    suspend fun validateKey(
+        provider: AiProvider,
+        apiKey: String,
+        prefs: PrefsManager? = null
+    ): KeyValidationResult = withContext(Dispatchers.IO) {
         if (provider == AiProvider.GEMINI) {
             return@withContext GeminiKeyValidator.validateKey(apiKey)
         }
@@ -28,17 +32,19 @@ object ProviderKeyValidator {
         if (clean.length < 16) {
             return@withContext KeyValidationResult(clean, KeyCheckStatus.INVALID, "Слишком короткий ключ")
         }
-        if (provider == AiProvider.CUSTOM && provider.baseUrl.isEmpty() && clean.isBlank()) {
-            return@withContext KeyValidationResult(clean, KeyCheckStatus.INVALID, "Укажи ключ и Base URL")
-        }
         if (provider == AiProvider.NVIDIA) {
             return@withContext validateNvidiaKey(clean)
         }
 
+        val base = if (prefs != null) provider.effectiveBaseUrl(prefs) else provider.baseUrl
+        if (base.isEmpty()) {
+            return@withContext KeyValidationResult(clean, KeyCheckStatus.INVALID, "Укажи и сохрани Base URL для Своего API")
+        }
+
         val checkUrl = if (provider == AiProvider.OPENROUTER) {
-            "${provider.effectiveBaseUrl(prefs)}/key"
+            "$base/key"
         } else {
-            "${provider.effectiveBaseUrl(prefs)}/models"
+            "$base/models"
         }
         val reqBuilder = Request.Builder()
             .url(checkUrl)
@@ -184,11 +190,12 @@ object ProviderKeyValidator {
     suspend fun validateAll(
         provider: AiProvider,
         keys: List<String>,
+        prefs: PrefsManager? = null,
         onEach: suspend (KeyValidationResult) -> Unit
     ): List<KeyValidationResult> = coroutineScope {
         keys.map { key ->
             async {
-                val res = validateKey(provider, key)
+                val res = validateKey(provider, key, prefs)
                 withContext(Dispatchers.Main) { onEach(res) }
                 res
             }

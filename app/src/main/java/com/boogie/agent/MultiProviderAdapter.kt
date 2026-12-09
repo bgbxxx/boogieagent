@@ -103,6 +103,9 @@ object MultiProviderAdapter {
         if (keys.isEmpty()) {
             return@withContext ProviderStreamResult(error = "Нет API-ключей для ${provider.displayName}")
         }
+        if (provider.effectiveBaseUrl(prefs).isEmpty()) {
+            return@withContext ProviderStreamResult(error = "Не задан Base URL для Своего API")
+        }
         val hasImages = attachments.any { it.isImage } ||
             recentHistory.takeLast(4).any { msg -> msg.attachments.any { it.isImage } }
         val models = buildModelsOrder(provider, prefs, preferVision = hasImages)
@@ -289,6 +292,9 @@ object MultiProviderAdapter {
         val keys = prefs.getProviderKeysList(provider)
         if (keys.isEmpty()) {
             return@withContext Result.failure(Exception("Нет ключей для ${provider.displayName}"))
+        }
+        if (provider.effectiveBaseUrl(prefs).isEmpty()) {
+            return@withContext Result.failure(Exception("Не задан Base URL для Своего API"))
         }
         val models = buildModelsOrder(provider, prefs, preferVision = screenshotBase64 != null)
         var lastError: Exception = Exception("Ошибка ${provider.displayName}")

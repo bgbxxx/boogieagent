@@ -235,7 +235,7 @@ class ApiKeysActivity : AppCompatActivity() {
             setHintTextColor(pal.onSurfaceVariant)
             textSize = 13.5f
             typeface = Typeface.MONOSPACE
-            singleLine = true
+            isSingleLine = true
             setPadding(dp(12), dp(9), dp(12), dp(9))
             background = GradientDrawable().apply {
                 setColor(pal.surfaceContainerHigh)
@@ -554,7 +554,7 @@ class ApiKeysActivity : AppCompatActivity() {
         validationCache[key] = KeyValidationResult(key, KeyCheckStatus.CHECKING, "Запрос к ${selectedProvider.shortName} API...")
         refreshUi()
         lifecycleScope.launch {
-            val result = ProviderKeyValidator.validateKey(selectedProvider, key)
+            val result = ProviderKeyValidator.validateKey(selectedProvider, key, prefs)
             validationCache[key] = result
             refreshUi()
         }
@@ -578,7 +578,7 @@ class ApiKeysActivity : AppCompatActivity() {
 
         lifecycleScope.launch {
             try {
-                val results = ProviderKeyValidator.validateAll(selectedProvider, keys) { single ->
+                val results = ProviderKeyValidator.validateAll(selectedProvider, keys, prefs) { single ->
                     validationCache[single.key] = single
                     refreshUi()
                 }
