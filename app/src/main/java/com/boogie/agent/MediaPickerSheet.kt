@@ -7,6 +7,8 @@ import android.graphics.Outline
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
+import android.graphics.BitmapFactory
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
@@ -358,14 +360,21 @@ object MediaPickerSheet {
                         holder.imageView.setImageDrawable(null)
                         thumbExecutor.execute {
                             val bmp = try {
-                                activity.contentResolver.loadThumbnail(item.uri, Size(260, 260), null)
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                    activity.contentResolver.loadThumbnail(item.uri, Size(260, 260), null)
+                                } else {
+                                    activity.contentResolver.openInputStream(item.uri)?.use { inp ->
+                                        val opts = BitmapFactory.Options().apply { inSampleSize = 4 }
+                                        BitmapFactory.decodeStream(inp, null, opts)
+                                    }
+                                }
                             } catch (_: Exception) {
                                 null
                             }
                             if (bmp != null) {
                                 thumbCache.put(item.id, bmp)
                                 mainHandler.post {
-                                    if (holder.boundId == item.id) {
+                                    if (!activity.isFinishing && !activity.isDestroyed && dialog.isShowing && holder.boundId == item.id) {
                                         holder.imageView.setImageBitmap(bmp)
                                     }
                                 }
@@ -378,7 +387,7 @@ object MediaPickerSheet {
                             selectedUris.remove(item.uri)
                         } else {
                             if (selectedUris.size >= maxSelectable) {
-                                Toast.makeText(activity, "Максимум 6 вложений за раз", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(activity, if (maxSelectable <= 0) "Уже прикреплено максимум (6) вложений" else "Можно выбрать не больше $maxSelectable шт.", Toast.LENGTH_SHORT).show()
                                 return@setOnClickListener
                             }
                             selectedUris.add(item.uri)
@@ -426,6 +435,7 @@ object MediaPickerSheet {
                     }
                 } catch (_: Exception) {}
                 mainHandler.post {
+                    if (activity.isFinishing || activity.isDestroyed || !dialog.isShowing) return@post
                     items.clear()
                     items.addAll(loaded)
                     adapter.notifyDataSetChanged()

@@ -30,6 +30,10 @@ import android.widget.*
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -723,14 +727,19 @@ class SettingsActivity : AppCompatActivity() {
         refreshWinPills()
         content.addView(winSec)
 
-        // 3. Модель Gemini с пресетами
-        val modelSec = makeSection("Модель Gemini", "Выбери пресет или впиши название модели вручную")
-        val modelPresets = listOf(
+        // 3. Модель активного провайдера с пресетами
+        val modelSec = makeSection(
+            "Модель (${prefs.activeProvider.shortName})",
+            "Выбери пресет или впиши название модели вручную"
+        )
+        val modelSecTitleTv = modelSec.getChildAt(0) as? TextView
+        val geminiPresets = listOf(
             "Быстрая" to "gemini-3.5-flash-lite",
             "Умная" to "gemini-3.8-flash",
             "Flash Latest" to "gemini-flash-latest",
             "Auto Lite" to "gemini-flash-lite-latest"
         )
+        var activePresets: List<Pair<String, String>> = geminiPresets
         val presetScroll = HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
             setPadding(0, 0, 0, dp(10))
@@ -738,12 +747,13 @@ class SettingsActivity : AppCompatActivity() {
         val presetRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
         }
-        val modelInput = makeStyledEdit("gemini-3.5-flash-lite", prefs.modelName, 1, 1)
+        presetScroll.addView(presetRow)
+        val modelInput = makeStyledEdit(prefs.activeProvider.defaultModel, prefs.getProviderModel(prefs.activeProvider), 1, 1)
         val presetChips = mutableListOf<Pair<String, TextView>>()
 
         fun refreshModelChips(currentModel: String) {
             val cur = currentModel.trim()
-            val matchedAny = modelPresets.any { it.second.equals(cur, ignoreCase = true) }
+            val matchedAny = activePresets.any { it.second.equals(cur, ignoreCase = true) }
             presetChips.forEach { (target, chip) ->
                 val active = if (target == "custom") !matchedAny else target.equals(cur, ignoreCase = true)
                 chip.setTextColor(if (active) onPrimaryColor else onSecondaryContainer)
@@ -751,47 +761,60 @@ class SettingsActivity : AppCompatActivity() {
             }
         }
 
-        modelPresets.forEach { (label, modelId) ->
-            val chip = TextView(this).apply {
-                text = label
+        fun rebuildProviderPresets(prov: AiProvider) {
+            modelSecTitleTv?.text = "Модель (${prefs.getActiveProviderDisplayLabel()})"
+            modelInput.hint = prov.defaultModel
+            val scanned = prefs.getScannedModelsList(prov)
+            activePresets = if (prov == AiProvider.GEMINI) {
+                geminiPresets
+            } else {
+                (scanned.ifEmpty { prov.defaultModels }).take(5).map { id ->
+                    val shortLbl = id.substringAfterLast("/").take(22)
+                    shortLbl to id
+                }
+            }
+            presetRow.removeAllViews()
+            presetChips.clear()
+            activePresets.forEach { (label, modelId) ->
+                val chip = TextView(this).apply {
+                    text = label
+                    textSize = 13f
+                    typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                    setPadding(dp(14), dp(8), dp(14), dp(8))
+                    background = GradientDrawable().apply {
+                        cornerRadius = dp(18).toFloat()
+                    }
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { marginEnd = dp(8) }
+                    applySpringTouch(this)
+                    setOnClickListener {
+                        modelInput.setText(modelId)
+                        modelInput.setSelection(modelId.length)
+                    }
+                }
+                presetChips.add(Pair(modelId, chip))
+                presetRow.addView(chip)
+            }
+            val customChip = TextView(this).apply {
+                text = "Своя"
                 textSize = 13f
                 typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
                 setPadding(dp(14), dp(8), dp(14), dp(8))
                 background = GradientDrawable().apply {
                     cornerRadius = dp(18).toFloat()
                 }
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply {
-                    marginEnd = dp(8)
-                }
                 applySpringTouch(this)
                 setOnClickListener {
-                    modelInput.setText(modelId)
-                    modelInput.setSelection(modelId.length)
+                    modelInput.requestFocus()
+                    modelInput.setSelection(modelInput.text.length)
                 }
             }
-            presetChips.add(Pair(modelId, chip))
-            presetRow.addView(chip)
+            presetChips.add(Pair("custom", customChip))
+            presetRow.addView(customChip)
+            refreshModelChips(modelInput.text?.toString() ?: "")
         }
-        val customChip = TextView(this).apply {
-            text = "Своя"
-            textSize = 13f
-            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            setPadding(dp(14), dp(8), dp(14), dp(8))
-            background = GradientDrawable().apply {
-                cornerRadius = dp(18).toFloat()
-            }
-            applySpringTouch(this)
-            setOnClickListener {
-                modelInput.requestFocus()
-                modelInput.setSelection(modelInput.text.length)
-            }
-        }
-        presetChips.add(Pair("custom", customChip))
-        presetRow.addView(customChip)
-        presetScroll.addView(presetRow)
 
         modelInput.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
@@ -800,7 +823,7 @@ class SettingsActivity : AppCompatActivity() {
                 refreshModelChips(s?.toString() ?: "")
             }
         })
-        refreshModelChips(prefs.modelName)
+        rebuildProviderPresets(prefs.activeProvider)
 
         var selectedModelMode = prefs.modelSelectionMode.takeIf { it in listOf("auto", "manual") } ?: "auto"
         val modelModeRow = LinearLayout(this).apply {
@@ -893,6 +916,7 @@ class SettingsActivity : AppCompatActivity() {
                 ModelPickerDialog.show(this@SettingsActivity, prefs) {
                     selectedModelMode = prefs.modelSelectionMode
                     modelInput.setText(prefs.getProviderModel(prefs.activeProvider))
+                    rebuildProviderPresets(prefs.activeProvider)
                     refreshModelModeUi()
                     refreshScannedCountBtn()
                     updateApiKeysSummary()
@@ -971,18 +995,10 @@ class SettingsActivity : AppCompatActivity() {
         thinkSec.addView(thinkingDescTv)
         content.addView(thinkSec)
 
-        // 4. API-ключи
-        val keysSec = makeSection(
-            "API-ключи Gemini (${prefs.getApiKeysList().size} шт.)",
-            "По одному ключу на строку — ротация при ошибке 429"
-        )
-        val keysInput = makeStyledEdit("AIza...", prefs.apiKeysRaw, 3, 6)
-        keysSec.addView(keysInput)
-        keysSec.visibility = android.view.View.GONE
-        content.addView(keysSec)
+        // 4. API-ключи и провайдеры
         val kPal = DynamicTheme.getPalette(this)
-        val apiKeysEntrySec = makeSection("Gemini API Keys", "Проверка, удаление, ручное и автополучение")
-        val openKeysBtn = createPillButton("Gemini API Keys Settings", kPal.primary, kPal.onPrimary).apply {
+        val apiKeysEntrySec = makeSection("API-ключи и провайдеры", "Проверка, удаление, ручное и автополучение")
+        val openKeysBtn = createPillButton("API-ключи и провайдеры", kPal.primary, kPal.onPrimary).apply {
             gravity = Gravity.CENTER
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -997,7 +1013,6 @@ class SettingsActivity : AppCompatActivity() {
             setTextColor(kPal.onSurfaceVariant)
             setPadding(dp(2), dp(8), dp(2), 0)
         }
-        openKeysBtn.text = "API-ключи и провайдеры"
         apiKeysEntrySec.addView(openKeysBtn)
         apiKeysEntrySec.addView(apiKeysSummaryTv)
 
@@ -1009,9 +1024,6 @@ class SettingsActivity : AppCompatActivity() {
             bottomPadDp = 8
         ).apply {
             (layoutParams as? LinearLayout.LayoutParams)?.topMargin = dp(10)
-            setOnCheckedChangeListener { _, checked ->
-                prefs.autoSwitchProvider = checked
-            }
         }
         val exclTitleTv = TextView(this).apply {
             text = "Участвуют в автопереключении (нажми, чтобы исключить):"
@@ -1072,6 +1084,7 @@ class SettingsActivity : AppCompatActivity() {
         onResumeSyncProviders = {
             selectedModelMode = prefs.modelSelectionMode.takeIf { it in listOf("auto", "manual") } ?: "auto"
             modelInput.setText(prefs.getProviderModel(prefs.activeProvider))
+            rebuildProviderPresets(prefs.activeProvider)
             refreshModelModeUi()
             refreshScannedCountBtn()
             autoSwitchProviderRow.isChecked = prefs.autoSwitchProvider
@@ -1107,7 +1120,8 @@ class SettingsActivity : AppCompatActivity() {
                 marginEnd = dp(8)
             }
             setOnClickListener {
-                val chosenModel = modelInput.text.toString().trim().ifEmpty { "gemini-3.5-flash-lite" }
+                val curProv = prefs.activeProvider
+                val chosenModel = modelInput.text.toString().trim().ifEmpty { prefs.getProviderModel(curProv) }
                 pendingExportJson = BackupManager.buildBackupJson(
                     context = this@SettingsActivity,
                     modelName = chosenModel,
@@ -1116,7 +1130,7 @@ class SettingsActivity : AppCompatActivity() {
                     hideWaitsInReport = hideWaitsSwitch.isChecked,
                     thinkingMode = selectedThinkingMode,
                     userMemory = memInput.text.toString(),
-                    apiKeysRaw = keysInput.text.toString(),
+                    apiKeysRaw = prefs.apiKeysRaw,
                     includeApiKeys = includeKeysSwitch.isChecked
                 )
                 val ts = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
@@ -1151,10 +1165,18 @@ class SettingsActivity : AppCompatActivity() {
                 LinearLayout.LayoutParams.WRAP_CONTENT
             )
             setOnClickListener {
-                val info = SystemScanner.scanAndSave(this@SettingsActivity, prefs)
-                rescanStatusTv.text = info
-                rescanStatusTv.visibility = View.VISIBLE
-                Toast.makeText(this@SettingsActivity, "Индекс системы обновлён", Toast.LENGTH_SHORT).show()
+                isEnabled = false
+                text = "Сканирую систему..."
+                lifecycleScope.launch {
+                    val info = withContext(Dispatchers.IO) { SystemScanner.scanAndSave(this@SettingsActivity, prefs) }
+                    if (!isFinishing && !isDestroyed) {
+                        isEnabled = true
+                        text = "Пересканировать систему"
+                        rescanStatusTv.text = info
+                        rescanStatusTv.visibility = View.VISIBLE
+                        Toast.makeText(this@SettingsActivity, "Индекс системы обновлён", Toast.LENGTH_SHORT).show()
+                    }
+                }
             }
         }
         val onboardingBtn = createPillButton("Открыть обучение", surfaceContainerHigh, onSurface).apply {
@@ -1202,12 +1224,8 @@ class SettingsActivity : AppCompatActivity() {
             hideWaitsSwitch.isChecked = prefs.hideWaitsInReport
             selectedWinMode = WindowMode.fromId(prefs.windowModeId)
             refreshWinPills()
-            modelInput.setText(prefs.modelName)
-            refreshModelChips(prefs.modelName)
             selectedThinkingMode = prefs.thinkingMode.takeIf { it in listOf("auto", "always", "off") } ?: "auto"
             refreshThinkingPills()
-            keysInput.setText(prefs.apiKeysRaw)
-            (keysSec.getChildAt(0) as? TextView)?.text = "API-ключи Gemini (${prefs.getApiKeysList().size} шт.)"
             memInput.setText(prefs.userMemory)
             onResumeSyncProviders?.invoke()
             updateApiKeysSummary()
@@ -1539,15 +1557,15 @@ class SettingsActivity : AppCompatActivity() {
     private fun updateApiKeysSummary() {
         val p = PrefsManager(this)
         val total = p.getTotalConfiguredKeysCount()
-        val active = p.activeProvider
+        val activeLabel = p.getActiveProviderDisplayLabel()
         val breakdown = AiProvider.values().mapNotNull { prov ->
-            val c = p.getProviderKeysList(prov).size
+            val c = if (prov == AiProvider.CUSTOM) p.getCustomEndpoints().count { it.isReady() } else p.getProviderKeysList(prov).size
             if (c > 0) "${prov.shortName}: $c" else null
         }.joinToString(", ")
         apiKeysSummaryTv?.text = if (total == 0) {
-            "Ключи не добавлены — нажми для настройки Gemini, Groq, DeepSeek, ChatGPT или Claude"
+            "Ключи не добавлены — нажми для настройки провайдеров и API-ключей"
         } else {
-            "Основной: ${active.displayName} • ключей: $total ($breakdown)"
+            "Основной: $activeLabel • ключей/слотов: $total ($breakdown)"
         }
     }
 }

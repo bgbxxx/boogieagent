@@ -52,7 +52,7 @@ class AgentAccessibilityService : AccessibilityService() {
     private var currentIncomingReply: String = ""
     private var hasCompletedWaitReply: Boolean = false
     private var agentTargetPackage: String = ""
-    private var lastMiniWindowBounds: Rect = Rect()
+    @Volatile private var lastMiniWindowBounds: Rect = Rect()
     @Volatile private var pendingMiniWindowApply: Boolean = false
     @Volatile private var goalEditedWhilePaused: Boolean = false
     @Volatile private var activeApiJob: Job? = null
@@ -659,7 +659,7 @@ class AgentAccessibilityService : AccessibilityService() {
             "[SYS] v=$ver | ${Build.MANUFACTURER} ${Build.MODEL} | Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT}) | ${dm.widthPixels}x${dm.heightPixels}@${dm.densityDpi}dpi | ${RomAdapter.current.shortTag}"
         )
         AgentState.addDetailedOnly(
-            "[CFG] windowMode=${AgentState.windowMode.id} | autoSend=${prefs.autoSendMessages} | model=${prefs.modelName} | think=${prefs.thinkingMode} | keys=${prefs.getApiKeysList().size} | memLines=${prefs.userMemory.lines().count { it.isNotBlank() }}"
+            "[CFG] windowMode=${AgentState.windowMode.id} | autoSend=${prefs.autoSendMessages} | prov=${prefs.activeProvider.id} | model=${prefs.getProviderModel(prefs.activeProvider)} | think=${prefs.thinkingMode} | keys=${prefs.getTotalConfiguredKeysCount()}(${prefs.activeProvider.shortName}:${prefs.getProviderKeysList(prefs.activeProvider).size}) | memLines=${prefs.userMemory.lines().count { it.isNotBlank() }}"
         )
     }
 
@@ -828,6 +828,7 @@ class AgentAccessibilityService : AccessibilityService() {
                                 android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP or
                                 android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP
                         )
+                        putExtra(ApiKeysActivity.EXTRA_PROVIDER_ID, AiProvider.GEMINI.id)
                         if (!capturedKey.isNullOrBlank()) {
                             putExtra(ApiKeysActivity.EXTRA_CAPTURED_KEY, capturedKey)
                         }
@@ -1382,6 +1383,8 @@ class AgentAccessibilityService : AccessibilityService() {
         currentIncomingReply = incomingReply ?: ""
         hasCompletedWaitReply = !incomingReply.isNullOrBlank()
         stopUiDiffWatch(clearLog = (incomingReply == null))
+        if (::gemini.isInitialized) gemini.cancelActiveRequest()
+        activeApiJob?.cancel()
         loopJob?.cancel()
         if (incomingReply == null) {
             AgentState.reset()
@@ -1616,7 +1619,7 @@ class AgentAccessibilityService : AccessibilityService() {
     fun stopAgent(reason: String) {
         if (keyProvisionJob != null) {
             stopKeyProvisioning()
-            return
+            if (!hasActiveAgentTask()) return
         }
         val wasActive = hasActiveAgentTask()
         stopUiDiffWatch(clearLog = false)
@@ -2367,7 +2370,9 @@ while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMi
                     goalL.contains("оставайся") || goalL.contains("не сворачивай")
                 val needsReply = goalL.contains("жди от") || goalL.contains("жди ответ") ||
                     goalL.contains("дождись") || goalL.contains("как ответит") || goalL.contains("когда ответит")
-                if (needsReply && !stayInChat && !hasCompletedWaitReply) {
+                if (needsReply && (mentionsChat || isCurrentWindowMessenger()) && !stayInChat && !hasCompletedWaitReply && blockedPrematureDoneCount < 2) {
+                    blockedPrematureDoneCount++
+                    AgentState.addDetailedOnly("[GUARD] Заблокирован преждевременный done: не вызван wait_reply ($blockedPrematureDoneCount/2)")
                     AgentState.addLog("СИСТЕМА: Нельзя завершать задачу — ты ещё не отправил первое сообщение и не перешёл в режим wait_reply!")
                     return true
                 }
@@ -2449,7 +2454,7 @@ while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMi
                                         targetW = (srcW * scale).toInt().coerceAtLeast(1)
                                     }
                                     val rawScaled = Bitmap.createScaledBitmap(workBmp, targetW, targetH, true)
-                                    workBmp.recycle()
+                                    if (rawScaled !== workBmp) workBmp.recycle()
                                     val scaled = if (rawScaled.isMutable) rawScaled else rawScaled.copy(Bitmap.Config.ARGB_8888, true).also { rawScaled.recycle() }
                                     lastCapturedVisualSamples = sampleVisualGrid(scaled, srcL, srcT, srcW, srcH)
 
@@ -2817,7 +2822,8 @@ while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMi
         }
 
         // 2. Поиск точного узла по nodeId — сначала нативный ACTION_CLICK (не разворачивает мини-окно)
-        val mapped = if (nodeId.isNotEmpty()) nodeMap[nodeId] else null
+        val rawMapped = if (nodeId.isNotEmpty()) nodeMap[nodeId] else null
+        val mapped = if (rawMapped != null && try { rawMapped.refresh() } catch (_: Exception) { false }) rawMapped else null
         if (mapped != null) {
             val mRect = Rect().also { mapped.getBoundsInScreen(it) }
             if (mapped.isEditable) {
@@ -2844,6 +2850,11 @@ while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMi
         }
 
         // 3. Фоллбэк по координатам (в том числе для Vision-режима)
+        if (x <= 0 && y <= 0) {
+            AgentState.addDetailedOnly("[CLICK] Пропущен некорректный клик (0,0) nodeId=$nodeId")
+            forceNextVision = true
+            return
+        }
         AgentState.addDetailedOnly("[CLICK] gesture-raw ($x,$y) nodeId=$nodeId")
         forceNextVision = true
         dispatchGestureTapSuspend(x, y)

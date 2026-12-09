@@ -12,8 +12,7 @@ object NotificationWatchdog {
         "org.thunderdog.challegram"
     )
 
-    @Volatile
-    private var lastHandledKey: String = ""
+    private val lastHandledKey = java.util.concurrent.atomic.AtomicReference("")
 
     fun onIncomingNotification(
         context: Context,
@@ -43,7 +42,7 @@ object NotificationWatchdog {
 
         // Защита от дублирования одного и того же уведомления двумя контурами (Listener + Accessibility)
         val dedupKey = "$pkg|$title|$text"
-        if (dedupKey == lastHandledKey) return
+        if (dedupKey == lastHandledKey.get()) return
 
         fun cleanAlphaNum(s: String): String = s
             .lowercase()
@@ -59,8 +58,8 @@ object NotificationWatchdog {
             AgentState.expectedSender.trim().startsWith("@") -> true
             lowerTitle == targetSender -> true
             lowerTitle.contains(targetSender) || targetSender.contains(lowerTitle) -> true
-            targetSender.length >= 2 && lowerTitle.startsWith(targetSender.take(2)) -> true
-            lowerTitle.length >= 3 && goalLower.contains(lowerTitle.take(3)) -> true
+            targetSender.length >= 4 && lowerTitle.startsWith(targetSender.take(4)) -> true
+            lowerTitle.length >= 4 && goalLower.contains(lowerTitle.take(4)) -> true
             else -> false
         }
 
@@ -69,7 +68,7 @@ object NotificationWatchdog {
             return
         }
 
-        lastHandledKey = dedupKey
+        if (lastHandledKey.getAndSet(dedupKey) == dedupKey) return
         AgentState.addLog("Получен ответ от «$title»: $text")
 
         // 1. Приоритет: прямой переход в диалог через contentIntent самого уведомления
@@ -115,6 +114,6 @@ object NotificationWatchdog {
     }
 
     fun reset() {
-        lastHandledKey = ""
+        lastHandledKey.set("")
     }
 }

@@ -1,11 +1,13 @@
 package com.boogie.agent
 
+import android.content.SharedPreferences
 import android.graphics.BlurMaskFilter
 import android.graphics.Color
 import android.text.Spannable
 import android.text.SpannableStringBuilder
 import android.text.style.ForegroundColorSpan
 import android.text.style.MaskFilterSpan
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -39,14 +41,39 @@ object GeminiKeyValidator {
 
     private const val MODELS_URL = "https://generativelanguage.googleapis.com/v1beta/models"
     private const val VERTEX_MODELS_URL = "https://aiplatform.googleapis.com/v1/publishers/google/models"
+    private const val PREF_VERTEX_KEYS = "vertex_only_keys_set"
 
     private val keyRegex = Regex("""(AIza[0-9A-Za-z_\-]{30,50}|AQ\.[0-9A-Za-z_.\-]{30,85})""")
     private val vertexOnlyKeys = ConcurrentHashMap.newKeySet<String>()
+    @Volatile private var storagePrefs: SharedPreferences? = null
+    @Volatile private var loadedFromPrefs = false
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
         .build()
+
+    fun attachPrefs(sp: SharedPreferences) {
+        storagePrefs = sp
+        if (!loadedFromPrefs) {
+            synchronized(this) {
+                if (!loadedFromPrefs) {
+                    val saved = sp.getStringSet(PREF_VERTEX_KEYS, emptySet()).orEmpty()
+                    vertexOnlyKeys.addAll(saved)
+                    loadedFromPrefs = true
+                }
+            }
+        }
+    }
+
+    private fun saveVertexKeys() {
+        storagePrefs?.edit()?.putStringSet(PREF_VERTEX_KEYS, HashSet(vertexOnlyKeys))?.apply()
+    }
+
+    private fun markVertexKey(key: String, isVertex: Boolean) {
+        val changed = if (isVertex) vertexOnlyKeys.add(key) else vertexOnlyKeys.remove(key)
+        if (changed) saveVertexKeys()
+    }
 
     fun isVertexOnlyKey(apiKey: String): Boolean = apiKey.trim() in vertexOnlyKeys
 
@@ -128,6 +155,13 @@ object GeminiKeyValidator {
         return c.take(6) + "…" + c.takeLast(4)
     }
 
+    private fun isHtmlGeoBlock(code: Int, lowBody: String): Boolean {
+        return (code == 403 && (lowBody.contains("<html") || lowBody.contains("<!doctype html"))) ||
+            lowBody.contains("location is not supported") ||
+            lowBody.contains("not available in your country") ||
+            lowBody.contains("user location")
+    }
+
     suspend fun validateKey(apiKey: String): KeyValidationResult = withContext(Dispatchers.IO) {
         val clean = apiKey.trim()
         if (clean.length < 20) {
@@ -147,7 +181,7 @@ object GeminiKeyValidator {
                 val lowBody = body.lowercase()
                 when {
                     resp.isSuccessful -> {
-                        vertexOnlyKeys.remove(clean)
+                        markVertexKey(clean, false)
                         val modelsCount = try {
                             JSONObject(body).optJSONArray("models")?.length() ?: 0
                         } catch (_: Exception) { 0 }
@@ -158,16 +192,14 @@ object GeminiKeyValidator {
                         )
                     }
                     code == 429 -> {
-                        vertexOnlyKeys.remove(clean)
+                        markVertexKey(clean, false)
                         KeyValidationResult(
                             clean,
                             KeyCheckStatus.RATE_LIMITED,
                             "Ключ живой, но временно достигнут лимит (429)"
                         )
                     }
-                    lowBody.contains("location is not supported") ||
-                        lowBody.contains("not available in your country") ||
-                        lowBody.contains("user location") -> KeyValidationResult(
+                    isHtmlGeoBlock(code, lowBody) -> KeyValidationResult(
                         clean,
                         KeyCheckStatus.GEO_BLOCKED,
                         "Геоблокировка региона — включи VPN/прокси"
@@ -191,6 +223,7 @@ object GeminiKeyValidator {
                 }
             }
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             KeyValidationResult(
                 clean,
                 KeyCheckStatus.NETWORK_ERROR,
@@ -201,7 +234,7 @@ object GeminiKeyValidator {
         if (fallbackToVertex) {
             val vertexRes = validateVertexExpressKey(clean)
             if (vertexRes.status == KeyCheckStatus.VALID || vertexRes.status == KeyCheckStatus.RATE_LIMITED) {
-                vertexOnlyKeys.add(clean)
+                markVertexKey(clean, true)
                 return@withContext vertexRes
             }
         }
@@ -238,9 +271,7 @@ object GeminiKeyValidator {
                             KeyCheckStatus.RATE_LIMITED,
                             "Vertex Express живой, но временно лимит (429)"
                         )
-                        lowBody.contains("location is not supported") ||
-                            lowBody.contains("not available in your country") ||
-                            lowBody.contains("user location") -> return KeyValidationResult(
+                        isHtmlGeoBlock(code, lowBody) -> return KeyValidationResult(
                             clean,
                             KeyCheckStatus.GEO_BLOCKED,
                             "Геоблокировка региона — включи VPN/прокси"
@@ -259,6 +290,7 @@ object GeminiKeyValidator {
                     }
                 }
             } catch (e: Exception) {
+                if (e is CancellationException) throw e
                 return KeyValidationResult(
                     clean,
                     KeyCheckStatus.NETWORK_ERROR,

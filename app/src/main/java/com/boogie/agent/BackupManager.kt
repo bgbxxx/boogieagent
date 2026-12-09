@@ -26,36 +26,49 @@ object BackupManager {
         thinkingMode: String = "auto"
     ): String {
         val prefs = PrefsManager(context)
+        val activeProv = prefs.activeProvider
+        val geminiModel = if (activeProv == AiProvider.GEMINI) modelName else prefs.getProviderModel(AiProvider.GEMINI)
         val providerModelsObj = JSONObject().apply {
             AiProvider.values().forEach { p ->
-                val m = if (p == AiProvider.GEMINI) modelName else prefs.getProviderModel(p)
+                val m = if (p == activeProv) modelName else prefs.getProviderModel(p)
                 put(p.id, m)
+            }
+        }
+        val customArr = JSONArray().apply {
+            prefs.getCustomEndpoints().forEach { ep ->
+                put(ep.toJson(includeApiKey = includeApiKeys))
             }
         }
         val root = JSONObject().apply {
             put("app", "Niobi")
-            put("version", 2)
+            put("version", 3)
             put("exportedAt", System.currentTimeMillis())
             put("includeApiKeys", includeApiKeys)
             put("settings", JSONObject().apply {
-                put("modelName", modelName)
+                put("modelName", geminiModel)
                 put("modelSelectionMode", prefs.modelSelectionMode)
                 put("windowModeId", windowModeId)
                 put("autoSendMessages", autoSendMessages)
                 put("hideWaitsInReport", hideWaitsInReport)
                 put("thinkingMode", thinkingMode)
                 put("activeProviderId", prefs.activeProviderId)
+                put("activeCustomEndpointId", prefs.activeCustomEndpointId)
                 put("autoSwitchProvider", prefs.autoSwitchProvider)
                 put("excludedAutoProviders", prefs.excludedAutoProvidersRaw)
                 put("customProviderBaseUrl", prefs.customProviderBaseUrl)
                 put("providerModels", providerModelsObj)
+                if (customArr.length() > 0) {
+                    put("customEndpoints", customArr)
+                }
             })
             put("userMemory", userMemory)
             if (includeApiKeys) {
-                put("apiKeysRaw", apiKeysRaw)
+                val effGeminiRaw = apiKeysRaw.ifBlank { prefs.apiKeysRaw }
+                put("apiKeysRaw", effGeminiRaw)
                 val provKeysObj = JSONObject()
                 AiProvider.values().forEach { p ->
-                    val raw = if (p == AiProvider.GEMINI) apiKeysRaw else prefs.getProviderKeysRaw(p)
+                    if (p == AiProvider.CUSTOM) return@forEach
+                    val raw = if (p == AiProvider.GEMINI) effGeminiRaw else prefs.getProviderKeysRaw(p)
                     if (raw.isNotBlank()) provKeysObj.put(p.id, raw)
                 }
                 put("providerKeys", provKeysObj)
@@ -83,6 +96,13 @@ object BackupManager {
                 val keysRaw = root.optString("apiKeysRaw", "")
                 keysCount = keysRaw.lines().map { it.trim() }.count { it.isNotEmpty() }
             }
+            val customArr = settings?.optJSONArray("customEndpoints")
+            if (customArr != null) {
+                for (i in 0 until customArr.length()) {
+                    val key = customArr.optJSONObject(i)?.optString("apiKey", "")?.trim().orEmpty()
+                    if (key.isNotEmpty()) keysCount++
+                }
+            }
             val sessionsCount = root.optJSONArray("sessions")?.length() ?: 0
             if (settings == null && !hasMemory && keysCount == 0 && sessionsCount == 0) {
                 return Result.failure(IllegalArgumentException("Файл не содержит данных Niobi"))
@@ -97,6 +117,7 @@ object BackupManager {
         return try {
             val root = JSONObject(rawJson)
             val parts = mutableListOf<String>()
+            var totalImportedKeys = 0
 
             root.optJSONObject("settings")?.let { s ->
                 val m = s.optString("modelName", "").trim()
@@ -128,8 +149,25 @@ object BackupManager {
                 if (s.has("customProviderBaseUrl")) {
                     prefs.customProviderBaseUrl = s.optString("customProviderBaseUrl", "").trim()
                 }
-if (s.has("excludedAutoProviders")) {
+                if (s.has("excludedAutoProviders")) {
                     prefs.excludedAutoProvidersRaw = s.optString("excludedAutoProviders", "")
+                }
+                s.optJSONArray("customEndpoints")?.let { arr ->
+                    val existingById = prefs.getCustomEndpoints().associateBy { it.id }
+                    val importedList = mutableListOf<CustomEndpoint>()
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        val parsed = CustomEndpoint.fromJson(obj) ?: continue
+                        val mergedKey = parsed.apiKey.ifBlank { existingById[parsed.id]?.apiKey.orEmpty() }
+                        val merged = parsed.copy(apiKey = mergedKey)
+                        importedList.add(merged)
+                        if (parsed.apiKey.isNotBlank()) totalImportedKeys++
+                    }
+                    if (importedList.isNotEmpty()) {
+                        prefs.saveCustomEndpoints(importedList)
+                        val actCid = s.optString("activeCustomEndpointId", "").trim()
+                        if (actCid.isNotEmpty()) prefs.setActiveCustomEndpoint(actCid)
+                    }
                 }
                 s.optJSONObject("providerModels")?.let { pm ->
                     AiProvider.values().forEach { p ->
@@ -145,21 +183,38 @@ if (s.has("excludedAutoProviders")) {
                 parts.add("память")
             }
 
-            var totalImportedKeys = 0
             val provKeys = root.optJSONObject("providerKeys")
             if (provKeys != null) {
                 AiProvider.values().forEach { p ->
                     val raw = provKeys.optString(p.id, "")
                     if (raw.isNotBlank()) {
-                        prefs.setProviderKeysRaw(p, raw)
-                        totalImportedKeys += raw.lines().map { it.trim() }.count { it.isNotEmpty() }
+                        if (p == AiProvider.CUSTOM) {
+                            if (prefs.getCustomEndpoints().isEmpty()) {
+                                val legacyUrl = prefs.customProviderBaseUrl
+                                val firstKey = raw.lines().map { it.trim() }.firstOrNull { it.isNotEmpty() }.orEmpty()
+                                if (firstKey.isNotEmpty()) {
+                                    prefs.upsertCustomEndpoint(
+                                        CustomEndpoint(
+                                            name = CustomEndpoint.deriveNameFromUrl(legacyUrl),
+                                            baseUrl = legacyUrl,
+                                            apiKey = firstKey
+                                        ),
+                                        makeActive = true
+                                    )
+                                    totalImportedKeys++
+                                }
+                            }
+                        } else {
+                            prefs.setProviderKeysRaw(p, raw)
+                            totalImportedKeys += raw.lines().map { it.trim() }.count { it.isNotEmpty() }
+                        }
                     }
                 }
             } else if (root.has("apiKeysRaw")) {
                 val importedKeys = root.optString("apiKeysRaw", "")
                 if (importedKeys.isNotBlank()) {
                     prefs.apiKeysRaw = importedKeys
-                    totalImportedKeys = importedKeys.lines().map { it.trim() }.count { it.isNotEmpty() }
+                    totalImportedKeys += importedKeys.lines().map { it.trim() }.count { it.isNotEmpty() }
                 }
             }
             if (totalImportedKeys > 0) {

@@ -2,7 +2,10 @@ package com.boogie.agent
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -13,7 +16,6 @@ import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicInteger
 
 data class ProviderStreamResult(
     val rawText: String? = null,
@@ -24,8 +26,6 @@ data class ProviderStreamResult(
 )
 
 object MultiProviderAdapter {
-
-    private val keyCursor = AtomicInteger(0)
 
     private val chatClient = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
@@ -47,15 +47,49 @@ object MultiProviderAdapter {
         } catch (_: Exception) {}
     }
 
-    private fun buildModelsOrder(provider: AiProvider, prefs: PrefsManager, preferVision: Boolean): List<String> {
-        val primary = prefs.getProviderModel(provider)
-        val scanned = prefs.getScannedModelsList(provider)
-            .filter { !it.contains("image", ignoreCase = true) && !it.contains("whisper", ignoreCase = true) }
-        val base = if (prefs.modelSelectionMode == "auto" && scanned.isNotEmpty()) {
+    fun cancelActiveChatRequests() {
+        try {
+            chatClient.dispatcher.cancelAll()
+        } catch (_: Exception) {}
+    }
+
+    private fun providerScopeKey(provider: AiProvider, baseUrl: String): String {
+        return if (provider == AiProvider.CUSTOM) "custom|${baseUrl.lowercase()}" else provider.id
+    }
+
+    private fun modelCacheKey(provScope: String, model: String): String = "$provScope|$model"
+
+    private fun isNonChatModel(model: String): Boolean {
+        val low = model.lowercase()
+        return low.contains("gpt-image") ||
+            low.contains("-image") ||
+            low.contains("/image") ||
+            low.endsWith("image") ||
+            low.contains("whisper") ||
+            low.contains("embedding") ||
+            low.contains("tts")
+    }
+
+    private fun buildModelsOrder(
+        provider: AiProvider,
+        prefs: PrefsManager,
+        provScope: String,
+        preferVision: Boolean,
+        hasOtherProviders: Boolean,
+        customEndpoint: CustomEndpoint? = null
+    ): List<String> {
+        val primary = customEndpoint?.defaultModel?.trim()?.ifEmpty { provider.defaultModel } ?: prefs.getProviderModel(provider)
+        val scanned = (customEndpoint?.scannedModels ?: prefs.getScannedModelsList(provider)).filter { !isNonChatModel(it) }
+        val rawBase = if ((provider == AiProvider.CUSTOM || customEndpoint != null) && scanned.isNotEmpty()) {
+            if (prefs.modelSelectionMode == "auto") scanned else (listOf(primary) + scanned).distinct()
+        } else if (prefs.modelSelectionMode == "auto" && scanned.isNotEmpty()) {
             (scanned + primary + provider.defaultModels).distinct()
         } else {
             (listOf(primary) + scanned + provider.defaultModels).distinct()
         }
+        val base = rawBase.filter { it.isNotBlank() && !isNonChatModel(it) }.distinct()
+            .ifEmpty { rawBase.filter { it.isNotBlank() }.distinct() }
+
         val prioritized = if (preferVision) {
             val vis = base.filter { provider.supportsVisionModel(it) }
             val nonVis = base.filter { !provider.supportsVisionModel(it) }
@@ -64,11 +98,20 @@ object MultiProviderAdapter {
             base
         }
         val now = System.currentTimeMillis()
-        val healthy = prioritized.filter { (GeminiApiClient.overloadedUntilMs["${provider.id}|$it"] ?: 0L) <= now }
-        val cooling = prioritized
-            .filter { (GeminiApiClient.overloadedUntilMs["${provider.id}|$it"] ?: 0L) > now }
-            .sortedBy { GeminiApiClient.overloadedUntilMs["${provider.id}|$it"] ?: 0L }
-        return healthy + cooling
+        val unblocked = prioritized.filter {
+            (GeminiApiClient.modelBlockedUntilMs[modelCacheKey(provScope, it)] ?: 0L) <= now
+        }
+        val healthy = unblocked.filter {
+            (GeminiApiClient.overloadedUntilMs[modelCacheKey(provScope, it)] ?: 0L) <= now
+        }
+        val cooling = unblocked
+            .filter { (GeminiApiClient.overloadedUntilMs[modelCacheKey(provScope, it)] ?: 0L) > now }
+            .sortedBy { GeminiApiClient.overloadedUntilMs[modelCacheKey(provScope, it)] ?: 0L }
+
+        if (hasOtherProviders) {
+            return healthy
+        }
+        return (healthy + cooling.take(4)).ifEmpty { prioritized.take(3) }
     }
 
     private fun summarizeErr(body: String): String {
@@ -86,7 +129,7 @@ object MultiProviderAdapter {
     }
 
     // -----------------------------------------------------------------
-    // CHAT STREAMING (OpenAI / Groq / DeepSeek / Claude)
+    // CHAT STREAMING (OpenAI / Groq / Mistral / NVIDIA / OpenRouter / DeepSeek / Claude / Custom)
     // -----------------------------------------------------------------
     suspend fun streamChat(
         provider: AiProvider,
@@ -97,49 +140,78 @@ object MultiProviderAdapter {
         attachments: List<ChatAttachment>,
         sanitize: (String) -> String,
         onDelta: (String) -> Unit,
-        log: (String) -> Unit
+        log: (String) -> Unit,
+        hasOtherProviders: Boolean = false,
+        customEndpoint: CustomEndpoint? = null
     ): ProviderStreamResult = withContext(Dispatchers.IO) {
-        val keys = prefs.getProviderKeysList(provider)
+        val provLabel = customEndpoint?.name?.takeIf { it.isNotBlank() } ?: provider.shortName
+        val keys = if (customEndpoint != null) {
+            listOf(customEndpoint.apiKey.trim()).filter { it.isNotEmpty() }
+        } else {
+            prefs.getProviderKeysList(provider)
+        }
         if (keys.isEmpty()) {
-            return@withContext ProviderStreamResult(error = "Нет API-ключей для ${provider.displayName}")
+            return@withContext ProviderStreamResult(error = "Нет API-ключей для $provLabel")
         }
-        if (provider.effectiveBaseUrl(prefs).isEmpty()) {
-            return@withContext ProviderStreamResult(error = "Не задан Base URL для Своего API")
+        val baseUrl = customEndpoint?.normalizedBaseUrl() ?: provider.effectiveBaseUrl(prefs)
+        if (baseUrl.isEmpty()) {
+            return@withContext ProviderStreamResult(error = "Не задан Base URL для $provLabel")
         }
+        val provScope = providerScopeKey(provider, baseUrl)
+        val now0 = System.currentTimeMillis()
+        val activeKeys = keys.filter { k ->
+            (GeminiApiClient.providerBlockedUntilMs["$provScope|$k"] ?: 0L) <= now0
+        }
+        if (activeKeys.isEmpty()) {
+            log("[CHAT-PROVIDER] $provLabel: все ключи на паузе (401/402) — пропускаю")
+            return@withContext ProviderStreamResult(error = "$provLabel: требуется подписка или рабочий ключ (401/402)")
+        }
+
         val hasImages = attachments.any { it.isImage } ||
             recentHistory.takeLast(4).any { msg -> msg.attachments.any { it.isImage } }
-        val models = buildModelsOrder(provider, prefs, preferVision = hasImages)
-        var lastErr = "Ошибка ${provider.displayName}"
+        val models = buildModelsOrder(provider, prefs, provScope, preferVision = hasImages, hasOtherProviders = hasOtherProviders, customEndpoint = customEndpoint)
+        if (models.isEmpty()) {
+            log("[CHAT-PROVIDER] $provLabel: все модели на кулдауне — пропускаю")
+            return@withContext ProviderStreamResult(error = "$provLabel: все модели временно недоступны")
+        }
+
+        var lastErr = "Ошибка $provLabel"
 
         for (model in models) {
-            val modelSlot = "${provider.id}|$model"
+            if (!isActive) throw CancellationException("Chat stream canceled")
+            val modelSlot = modelCacheKey(provScope, model)
             val canVision = provider.supportsVisionModel(model)
             val payload = when (provider.protocol) {
-                ApiProtocol.OPENAI -> buildOpenAiChatPayload(provider, model, systemPrompt, recentHistory, userPrompt, attachments, canVision)
+                ApiProtocol.OPENAI -> buildOpenAiChatPayload(model, systemPrompt, recentHistory, userPrompt, attachments, canVision)
                 ApiProtocol.ANTHROPIC -> buildAnthropicChatPayload(model, systemPrompt, recentHistory, userPrompt, attachments)
                 ApiProtocol.GEMINI -> return@withContext ProviderStreamResult(error = "Неверный протокол")
             }
 
             var overloadErrors = 0
             var rateLimitErrors = 0
-            var modelNotFound = false
+            var deadKeyErrors = 0
+            var modelBlocked = false
             var geoBlocked = false
 
-            for (attempt in keys.indices) {
-                val keyIdx = Math.floorMod(keyCursor.getAndIncrement(), keys.size)
-                val apiKey = keys[keyIdx]
-                val keySlot = "${provider.id}|$model|$apiKey"
+            for (attempt in activeKeys.indices) {
+                if (!isActive) throw CancellationException("Chat stream canceled")
+                val apiKey = prefs.getNextProviderApiKey(provider)?.takeIf { it in activeKeys } ?: activeKeys[attempt]
+                val keySlot = "$modelSlot|$apiKey"
                 if ((GeminiApiClient.keyRateLimitedUntilMs[keySlot] ?: 0L) > System.currentTimeMillis()) {
-                    lastErr = "HTTP 429 (${provider.shortName}/$model, ключ #${keyIdx + 1} на кулдауне)"
+                    lastErr = "HTTP 429 ($provLabel/$model, ключ #${attempt + 1} на кулдауне)"
+                    continue
+                }
+                if ((GeminiApiClient.providerBlockedUntilMs["$provScope|$apiKey"] ?: 0L) > System.currentTimeMillis()) {
+                    deadKeyErrors++
                     continue
                 }
 
                 val url = when (provider.protocol) {
-                    ApiProtocol.OPENAI -> "${provider.effectiveBaseUrl(prefs)}/chat/completions"
-                    ApiProtocol.ANTHROPIC -> "${provider.effectiveBaseUrl(prefs)}/messages"
+                    ApiProtocol.OPENAI -> "$baseUrl/chat/completions"
+                    ApiProtocol.ANTHROPIC -> "$baseUrl/messages"
                     ApiProtocol.GEMINI -> ""
                 }
-                log("[CHAT-API] -> ${provider.shortName}/$model ; key=${keyIdx + 1}/${keys.size} ; history=${recentHistory.size}")
+                log("[CHAT-API] -> $provLabel/$model ; key=${attempt + 1}/${activeKeys.size} ; history=${recentHistory.size}")
 
                 val reqBuilder = Request.Builder()
                     .url(url)
@@ -160,44 +232,62 @@ object MultiProviderAdapter {
                 }
 
                 val startMs = System.currentTimeMillis()
+                val call = chatClient.newCall(reqBuilder.build())
+                val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+                    if (cause != null) call.cancel()
+                }
                 try {
-                    chatClient.newCall(reqBuilder.build()).execute().use { resp ->
+                    call.execute().use { resp ->
                         val code = resp.code
                         val body = resp.body
                         if (!resp.isSuccessful || body == null) {
                             val errBody = body?.string().orEmpty()
                             val snippet = summarizeErr(errBody)
-                            log("[CHAT-API] <- HTTP $code (${System.currentTimeMillis() - startMs}ms) ; ${provider.shortName}/$model ; $snippet")
-                            lastErr = "HTTP $code (${provider.shortName}/$model): $snippet"
+                            log("[CHAT-API] <- HTTP $code (${System.currentTimeMillis() - startMs}ms) ; $provLabel/$model ; $snippet")
+                            lastErr = "HTTP $code ($provLabel/$model): $snippet"
                             val low = errBody.lowercase()
-                            if (code == 403 && (low.contains("<html") || low.contains("unsupported_country") || low.contains("country"))) {
+                            if (code == 403 && (low.contains("<html") || low.contains("<!doctype html") || low.contains("unsupported_country") || low.contains("country"))) {
                                 geoBlocked = true
                                 return@use
                             }
                             when (code) {
+                                401, 402 -> {
+                                    deadKeyErrors++
+                                    GeminiApiClient.providerBlockedUntilMs["$provScope|$apiKey"] =
+                                        System.currentTimeMillis() + GeminiApiClient.PROVIDER_BLOCKED_COOLDOWN_MS
+                                }
+                                403 -> {
+                                    modelBlocked = true
+                                }
                                 429 -> {
                                     rateLimitErrors++
                                     GeminiApiClient.keyRateLimitedUntilMs[keySlot] = System.currentTimeMillis() + GeminiApiClient.KEY_429_COOLDOWN_MS
                                 }
                                 500, 502, 503, 529 -> overloadErrors++
                                 404, 400 -> {
-                                    if (code == 404 || low.contains("model") && (low.contains("not found") || low.contains("does not exist") || low.contains("decommissioned"))) {
-                                        modelNotFound = true
+                                    if (code == 404 ||
+                                        low.contains("image model") ||
+                                        low.contains("images/generations") ||
+                                        (low.contains("model") && (low.contains("not found") || low.contains("does not exist") || low.contains("decommissioned") || low.contains("not supported")))
+                                    ) {
+                                        modelBlocked = true
                                     } else {
                                         overloadErrors++
                                     }
                                 }
+                                else -> overloadErrors++
                             }
                             return@use
                         }
 
                         GeminiApiClient.overloadedUntilMs.remove(modelSlot)
+                        GeminiApiClient.modelBlockedUntilMs.remove(modelSlot)
                         val acc = StringBuilder()
                         val rawFallback = StringBuilder()
                         var gotSse = false
                         val reader = BufferedReader(InputStreamReader(body.byteStream(), Charsets.UTF_8))
 
-                        while (true) {
+                        while (isActive) {
                             val line = reader.readLine() ?: break
                             if (line.startsWith("data:")) {
                                 val dataStr = line.removePrefix("data:").trim()
@@ -217,6 +307,7 @@ object MultiProviderAdapter {
                                 rawFallback.append(line)
                             }
                         }
+                        if (!isActive) throw CancellationException("Chat stream canceled")
 
                         if (!gotSse && rawFallback.isNotEmpty()) {
                             val single = when (provider.protocol) {
@@ -235,42 +326,54 @@ object MultiProviderAdapter {
                         if (finalRaw.isNotEmpty()) {
                             return@withContext ProviderStreamResult(
                                 rawText = finalRaw,
-                                usedModel = "${provider.shortName}/$model",
+                                usedModel = "$provLabel/$model",
                                 startedAtMs = startMs
                             )
                         } else {
-                            lastErr = "Пустой ответ от ${provider.shortName}/$model"
-                            log("[CHAT-WARN] HTTP 200, но текст пуст (${provider.shortName}/$model)")
+                            lastErr = "Пустой ответ от $provLabel/$model"
+                            log("[CHAT-WARN] HTTP 200, но текст пуст ($provLabel/$model)")
+                            overloadErrors++
                         }
                     }
                 } catch (e: Exception) {
-                    lastErr = "${provider.shortName}/$model: ${e.message ?: "Ошибка сети"}"
-                    log("[CHAT-EXC] ${provider.shortName}/$model ; ${e.javaClass.simpleName}: ${e.message}")
+                    if (e is CancellationException || !isActive) throw CancellationException("Chat stream canceled")
+                    log("[CHAT-EXC] $provLabel/$model ; ${e.javaClass.simpleName}: ${e.message}")
                     if (e is java.net.UnknownHostException) {
                         return@withContext ProviderStreamResult(
-                            error = "Нет связи с API (проверь интернет или VPN/прокси).",
+                            error = "Нет DNS-связи с $provLabel (проверь интернет, VPN или Base URL).",
                             isDnsError = true
                         )
                     }
+                    lastErr = if (e is java.net.SocketTimeoutException || e is java.io.InterruptedIOException) {
+                        "Таймаут ответа от $provLabel/$model"
+                    } else {
+                        "$provLabel/$model: ${e.message ?: "Ошибка сети"}"
+                    }
                     overloadErrors++
+                } finally {
+                    cancelHandle?.dispose()
                 }
 
                 if (geoBlocked) {
                     return@withContext ProviderStreamResult(error = "Доступ к ${provider.displayName} ограничен по региону (HTTP 403)")
                 }
-                if (modelNotFound) {
-                    GeminiApiClient.overloadedUntilMs[modelSlot] = System.currentTimeMillis() + 600_000L
+                if (deadKeyErrors >= activeKeys.size) {
+                    log("[CHAT-PROVIDER] $provLabel: нет доступа по ключу/подписке (401/402) — прекращаю перебор моделей")
+                    return@withContext ProviderStreamResult(error = lastErr)
+                }
+                if (modelBlocked) {
+                    GeminiApiClient.modelBlockedUntilMs[modelSlot] = System.currentTimeMillis() + GeminiApiClient.MODEL_BLOCKED_COOLDOWN_MS
                     break
                 }
                 if (overloadErrors >= 1) {
                     GeminiApiClient.overloadedUntilMs[modelSlot] = System.currentTimeMillis() + GeminiApiClient.OVERLOAD_COOLDOWN_MS
                     break
                 }
-                if (rateLimitErrors >= minOf(keys.size, 3)) {
+                if (rateLimitErrors >= minOf(activeKeys.size, 3)) {
                     GeminiApiClient.overloadedUntilMs[modelSlot] = System.currentTimeMillis() + GeminiApiClient.MODEL_429_COOLDOWN_MS
                     break
                 }
-                delay(250L)
+                delay(200L)
             }
         }
 
@@ -278,7 +381,7 @@ object MultiProviderAdapter {
     }
 
     // -----------------------------------------------------------------
-    // AGENT STEP DECISION (OpenAI / Groq / DeepSeek / Claude)
+    // AGENT STEP DECISION (OpenAI / Groq / Mistral / NVIDIA / OpenRouter / DeepSeek / Claude / Custom)
     // -----------------------------------------------------------------
     suspend fun decideAgentStep(
         provider: AiProvider,
@@ -287,41 +390,67 @@ object MultiProviderAdapter {
         userMessage: String,
         screenshotBase64: String?,
         refMedia: List<Pair<String, String>>,
-        isCanceled: () -> Boolean
+        isCanceled: () -> Boolean,
+        hasOtherProviders: Boolean = false,
+        customEndpoint: CustomEndpoint? = null
     ): Result<String> = withContext(Dispatchers.IO) {
-        val keys = prefs.getProviderKeysList(provider)
+        val provLabel = customEndpoint?.name?.takeIf { it.isNotBlank() } ?: provider.shortName
+        val keys = if (customEndpoint != null) {
+            listOf(customEndpoint.apiKey.trim()).filter { it.isNotEmpty() }
+        } else {
+            prefs.getProviderKeysList(provider)
+        }
         if (keys.isEmpty()) {
-            return@withContext Result.failure(Exception("Нет ключей для ${provider.displayName}"))
+            return@withContext Result.failure(Exception("Нет ключей для $provLabel"))
         }
-        if (provider.effectiveBaseUrl(prefs).isEmpty()) {
-            return@withContext Result.failure(Exception("Не задан Base URL для Своего API"))
+        val baseUrl = customEndpoint?.normalizedBaseUrl() ?: provider.effectiveBaseUrl(prefs)
+        if (baseUrl.isEmpty()) {
+            return@withContext Result.failure(Exception("Не задан Base URL для $provLabel"))
         }
-        val models = buildModelsOrder(provider, prefs, preferVision = screenshotBase64 != null)
-        var lastError: Exception = Exception("Ошибка ${provider.displayName}")
+        val provScope = providerScopeKey(provider, baseUrl)
+        val now0 = System.currentTimeMillis()
+        val activeKeys = keys.filter { k ->
+            (GeminiApiClient.providerBlockedUntilMs["$provScope|$k"] ?: 0L) <= now0
+        }
+        if (activeKeys.isEmpty()) {
+            AgentState.addDetailedOnly("[API-PROVIDER] $provLabel: ключи на паузе (401/402) — пропускаю")
+            return@withContext Result.failure(Exception("$provLabel: требуется подписка или рабочий ключ (401/402)"))
+        }
+
+        val models = buildModelsOrder(provider, prefs, provScope, preferVision = screenshotBase64 != null, hasOtherProviders = hasOtherProviders, customEndpoint = customEndpoint)
+        if (models.isEmpty()) {
+            AgentState.addDetailedOnly("[API-PROVIDER] $provLabel: все модели на кулдауне — пропускаю")
+            return@withContext Result.failure(Exception("$provLabel: все модели временно недоступны"))
+        }
+        var lastError: Exception = Exception("Ошибка $provLabel")
 
         for (model in models) {
-            if (isCanceled()) throw CancellationException("API request canceled")
-            val modelSlot = "${provider.id}|$model"
+            if (isCanceled() || !isActive) throw CancellationException("API request canceled")
+            val modelSlot = modelCacheKey(provScope, model)
             val canVision = provider.supportsVisionModel(model)
             var useJsonMode = provider.protocol == ApiProtocol.OPENAI && !model.contains("reasoner", ignoreCase = true)
 
             var overloadErrors = 0
             var rateLimitErrors = 0
-            var modelNotFound = false
+            var deadKeyErrors = 0
+            var modelBlocked = false
             var geoBlocked = false
 
-            for (attempt in keys.indices) {
-                if (isCanceled()) throw CancellationException("API request canceled")
-                val apiKey = prefs.getNextProviderApiKey(provider) ?: break
-                val keySlot = "${provider.id}|$model|$apiKey"
+            for (attempt in activeKeys.indices) {
+                if (isCanceled() || !isActive) throw CancellationException("API request canceled")
+                val apiKey = prefs.getNextProviderApiKey(provider)?.takeIf { it in activeKeys } ?: activeKeys[attempt]
+                val keySlot = "$modelSlot|$apiKey"
                 if ((GeminiApiClient.keyRateLimitedUntilMs[keySlot] ?: 0L) > System.currentTimeMillis()) {
-                    lastError = Exception("HTTP 429 (${provider.shortName}/$model, ключ на кулдауне)")
+                    lastError = Exception("HTTP 429 ($provLabel/$model, ключ на кулдауне)")
+                    continue
+                }
+                if ((GeminiApiClient.providerBlockedUntilMs["$provScope|$apiKey"] ?: 0L) > System.currentTimeMillis()) {
+                    deadKeyErrors++
                     continue
                 }
 
                 var retriedWithoutJsonMode = false
                 do {
-                    val retryNow = false
                     val payload = when (provider.protocol) {
                         ApiProtocol.OPENAI -> buildOpenAiAgentPayload(
                             provider, model, systemPrompt, userMessage, screenshotBase64, refMedia, canVision, useJsonMode
@@ -332,8 +461,8 @@ object MultiProviderAdapter {
                         ApiProtocol.GEMINI -> ""
                     }
                     val url = when (provider.protocol) {
-                        ApiProtocol.OPENAI -> "${provider.effectiveBaseUrl(prefs)}/chat/completions"
-                        ApiProtocol.ANTHROPIC -> "${provider.effectiveBaseUrl(prefs)}/messages"
+                        ApiProtocol.OPENAI -> "$baseUrl/chat/completions"
+                        ApiProtocol.ANTHROPIC -> "$baseUrl/messages"
                         ApiProtocol.GEMINI -> ""
                     }
                     val reqBuilder = Request.Builder()
@@ -341,12 +470,12 @@ object MultiProviderAdapter {
                         .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
                     when (provider.protocol) {
                         ApiProtocol.OPENAI -> {
-                        reqBuilder.header("Authorization", "Bearer $apiKey")
-                        if (provider == AiProvider.OPENROUTER) {
-                            reqBuilder.header("HTTP-Referer", "https://github.com/bgbxxx/boogieagent")
-                            reqBuilder.header("X-Title", "Niobi")
+                            reqBuilder.header("Authorization", "Bearer $apiKey")
+                            if (provider == AiProvider.OPENROUTER) {
+                                reqBuilder.header("HTTP-Referer", "https://github.com/bgbxxx/boogieagent")
+                                reqBuilder.header("X-Title", "Niobi")
+                            }
                         }
-                    }
                         ApiProtocol.ANTHROPIC -> {
                             reqBuilder.header("x-api-key", apiKey)
                             reqBuilder.header("anthropic-version", "2023-06-01")
@@ -357,46 +486,73 @@ object MultiProviderAdapter {
                     val reqStartMs = System.currentTimeMillis()
                     val imgLen = if (canVision) (screenshotBase64?.length ?: 0) else 0
                     AgentState.addDetailedOnly(
-                        "[API] -> ${provider.shortName}/$model ; key=${attempt + 1}/${keys.size} ; prompt=${userMessage.length}ch ; img=${imgLen}ch"
+                        "[API] -> $provLabel/$model ; key=${attempt + 1}/${activeKeys.size} ; prompt=${userMessage.length}ch ; img=${imgLen}ch"
                     )
 
                     var shouldRetryJson = false
+                    val call = agentClient.newCall(reqBuilder.build())
+                    val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+                        if (cause != null) call.cancel()
+                    }
                     try {
-                        agentClient.newCall(reqBuilder.build()).execute().use { resp ->
+                        call.execute().use { resp ->
                             val durMs = System.currentTimeMillis() - reqStartMs
                             val bodyStr = resp.body?.string().orEmpty()
                             val low = bodyStr.lowercase()
-                            if (resp.code == 403 && (low.contains("<html") || low.contains("unsupported_country") || low.contains("country"))) {
-                                AgentState.addDetailedOnly("[API] ${provider.shortName} HTTP 403 (геоблок/VPN) — пропускаю провайдер")
+                            if (resp.code == 403 && (low.contains("<html") || low.contains("<!doctype html") || low.contains("unsupported_country") || low.contains("country"))) {
+                                AgentState.addDetailedOnly("[API] $provLabel HTTP 403 (геоблок/VPN) — пропускаю провайдер")
                                 lastError = Exception("Доступ к ${provider.displayName} заблокирован (HTTP 403)")
                                 geoBlocked = true
                                 return@use
                             }
-                            if (resp.code == 400 && useJsonMode && !retriedWithoutJsonMode && (low.contains("response_format") || low.contains("json_object") || provider == AiProvider.OPENROUTER || provider == AiProvider.NVIDIA)) {
+                            if (resp.code == 400 && useJsonMode && !retriedWithoutJsonMode &&
+                                (low.contains("response_format") || low.contains("json_object") ||
+                                    provider == AiProvider.OPENROUTER || provider == AiProvider.NVIDIA || provider == AiProvider.CUSTOM)
+                            ) {
                                 useJsonMode = false
                                 retriedWithoutJsonMode = true
                                 shouldRetryJson = true
                                 return@use
                             }
+                            if (resp.code == 401 || resp.code == 402) {
+                                deadKeyErrors++
+                                GeminiApiClient.providerBlockedUntilMs["$provScope|$apiKey"] =
+                                    System.currentTimeMillis() + GeminiApiClient.PROVIDER_BLOCKED_COOLDOWN_MS
+                                val snippet = summarizeErr(bodyStr)
+                                lastError = Exception("HTTP ${resp.code} ($provLabel/$model): $snippet")
+                                AgentState.addDetailedOnly("[API] <- HTTP ${resp.code} (${durMs}ms) ; $provLabel/$model ; $snippet")
+                                return@use
+                            }
+                            if (resp.code == 403) {
+                                modelBlocked = true
+                                val snippet = summarizeErr(bodyStr)
+                                lastError = Exception("HTTP 403 ($provLabel/$model): $snippet")
+                                AgentState.addDetailedOnly("[API] <- HTTP 403 (${durMs}ms) ; $provLabel/$model ; $snippet")
+                                return@use
+                            }
                             if (resp.code == 429) {
                                 rateLimitErrors++
                                 GeminiApiClient.keyRateLimitedUntilMs[keySlot] = System.currentTimeMillis() + GeminiApiClient.KEY_429_COOLDOWN_MS
-                                lastError = Exception("HTTP 429 (${provider.shortName}/$model)")
-                                AgentState.addDetailedOnly("[API] <- HTTP 429 (${durMs}ms) ; ${provider.shortName}/$model ; ${summarizeErr(bodyStr)}")
+                                lastError = Exception("HTTP 429 ($provLabel/$model)")
+                                AgentState.addDetailedOnly("[API] <- HTTP 429 (${durMs}ms) ; $provLabel/$model ; ${summarizeErr(bodyStr)}")
                                 return@use
                             }
                             if (resp.code == 500 || resp.code == 502 || resp.code == 503 || resp.code == 529) {
                                 overloadErrors++
-                                lastError = Exception("HTTP ${resp.code} (${provider.shortName}/$model)")
-                                AgentState.addDetailedOnly("[API] <- HTTP ${resp.code} (${durMs}ms) ; ${provider.shortName}/$model ; ${summarizeErr(bodyStr)}")
+                                lastError = Exception("HTTP ${resp.code} ($provLabel/$model)")
+                                AgentState.addDetailedOnly("[API] <- HTTP ${resp.code} (${durMs}ms) ; $provLabel/$model ; ${summarizeErr(bodyStr)}")
                                 return@use
                             }
                             if (!resp.isSuccessful) {
                                 val snippet = summarizeErr(bodyStr)
-                                lastError = Exception("HTTP ${resp.code} (${provider.shortName}/$model): $snippet")
-                                AgentState.addDetailedOnly("[API] <- HTTP ${resp.code} (${durMs}ms) ; ${provider.shortName}/$model ; $snippet")
-                                if (resp.code == 404 || (low.contains("model") && (low.contains("not found") || low.contains("does not exist")))) {
-                                    modelNotFound = true
+                                lastError = Exception("HTTP ${resp.code} ($provLabel/$model): $snippet")
+                                AgentState.addDetailedOnly("[API] <- HTTP ${resp.code} (${durMs}ms) ; $provLabel/$model ; $snippet")
+                                if (resp.code == 404 ||
+                                    low.contains("image model") ||
+                                    low.contains("images/generations") ||
+                                    (low.contains("model") && (low.contains("not found") || low.contains("does not exist") || low.contains("decommissioned")))
+                                ) {
+                                    modelBlocked = true
                                 } else {
                                     overloadErrors++
                                 }
@@ -404,6 +560,7 @@ object MultiProviderAdapter {
                             }
 
                             GeminiApiClient.overloadedUntilMs.remove(modelSlot)
+                            GeminiApiClient.modelBlockedUntilMs.remove(modelSlot)
                             val rawAnswer = when (provider.protocol) {
                                 ApiProtocol.OPENAI -> extractOpenAiNonStreamText(bodyStr)
                                 ApiProtocol.ANTHROPIC -> extractAnthropicNonStreamText(bodyStr)
@@ -415,43 +572,54 @@ object MultiProviderAdapter {
                                 .trim()
 
                             AgentState.addDetailedOnly(
-                                "[API] <- HTTP 200 (${durMs}ms) ; ${provider.shortName}/$model ; raw=${rawAnswer.take(260).replace("\n", " ")}"
+                                "[API] <- HTTP 200 (${durMs}ms) ;$provLabel/$model ; raw=${rawAnswer.take(260).replace("\n", " ")}"
                             )
                             if (rawAnswer.isNotEmpty()) {
                                 return@withContext Result.success(rawAnswer)
                             }
-                            lastError = Exception("Пустой ответ от ${provider.shortName}/$model")
+                            lastError = Exception("Пустой ответ от $provLabel/$model")
+                            overloadErrors++
                         }
                     } catch (e: Exception) {
-                        if (e is CancellationException || isCanceled()) {
+                        if (e is CancellationException || isCanceled() || !isActive) {
                             throw CancellationException("API request canceled")
                         }
                         if (e is java.net.UnknownHostException) {
-                            AgentState.addDetailedOnly("[API] DNS недоступен (${e.message}) — прерываю перебор")
+                            AgentState.addDetailedOnly("[API] DNS недоступен для $provLabel (${e.message})")
                             return@withContext Result.failure(e)
                         }
                         val durMs = System.currentTimeMillis() - reqStartMs
-                        lastError = e
+                        lastError = if (e is java.net.SocketTimeoutException || e is java.io.InterruptedIOException) {
+                            Exception("Таймаут ответа от $provLabel/$model")
+                        } else {
+                            e
+                        }
                         overloadErrors++
-                        AgentState.addDetailedOnly("[API] EXC (${durMs}ms) ; ${provider.shortName}/$model ; ${e.javaClass.simpleName}: ${e.message}")
+                        AgentState.addDetailedOnly("[API] EXC (${durMs}ms) ; $provLabel/$model ; ${e.javaClass.simpleName}:${e.message}")
+                    } finally {
+                        cancelHandle?.dispose()
                     }
-                    if (!shouldRetryJson && !retryNow) break
+                    if (!shouldRetryJson) break
                 } while (true)
 
                 if (geoBlocked) return@withContext Result.failure(lastError)
-                if (modelNotFound) {
-                    GeminiApiClient.overloadedUntilMs[modelSlot] = System.currentTimeMillis() + 600_000L
+                if (deadKeyErrors >= activeKeys.size) {
+                    AgentState.addDetailedOnly("[API-PROVIDER] $provLabel: нет доступа по ключу/подписке (401/402) — пропускаю провайдер")
+                    return@withContext Result.failure(lastError)
+                }
+                if (modelBlocked) {
+                    GeminiApiClient.modelBlockedUntilMs[modelSlot] = System.currentTimeMillis() + GeminiApiClient.MODEL_BLOCKED_COOLDOWN_MS
                     break
                 }
                 if (overloadErrors >= 1) {
                     GeminiApiClient.overloadedUntilMs[modelSlot] = System.currentTimeMillis() + GeminiApiClient.OVERLOAD_COOLDOWN_MS
                     break
                 }
-                if (rateLimitErrors >= minOf(keys.size, 3)) {
+                if (rateLimitErrors >= minOf(activeKeys.size, 3)) {
                     GeminiApiClient.overloadedUntilMs[modelSlot] = System.currentTimeMillis() + GeminiApiClient.MODEL_429_COOLDOWN_MS
                     break
                 }
-                delay(300L)
+                delay(250L)
             }
         }
         Result.failure(lastError)
@@ -461,7 +629,6 @@ object MultiProviderAdapter {
     // PAYLOAD BUILDERS
     // -----------------------------------------------------------------
     private fun buildOpenAiChatPayload(
-        provider: AiProvider,
         model: String,
         systemPrompt: String,
         recentHistory: List<ChatMessage>,
@@ -496,9 +663,7 @@ object MultiProviderAdapter {
             put("model", model)
             put("messages", messages)
             put("stream", true)
-            if (!isReasoning && provider != AiProvider.DEEPSEEK) {
-                put("temperature", 0.7)
-            } else if (!isReasoning) {
+            if (!isReasoning) {
                 put("temperature", 0.7)
             }
         }.toString()
@@ -623,7 +788,6 @@ object MultiProviderAdapter {
             if (blocks.length() > 0) rawMsgs.add("user" to blocks)
         }
 
-        // Anthropic требует строгое чередование user/assistant и старт с user
         val merged = mutableListOf<Pair<String, JSONArray>>()
         for ((role, blocks) in rawMsgs) {
             if (merged.isEmpty() && role != "user") continue

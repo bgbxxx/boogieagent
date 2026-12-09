@@ -42,7 +42,7 @@ object LocalFastPath {
         val compoundMarkers = listOf(
             " и ", " потом ", " затем ", " после ", " напиши", " скажи", " скинь",
             " найди", " отправ", " чат", " диалог", " пообщ", " жди", " зайди",
-            " посмотр", " провер", " постав", " включи ", " выключи", "@", ",", "\n"
+            " посмотр", " провер", " выключи", "@", ",", "\n"
         )
         if (compoundMarkers.any { lower.contains(it) }) {
             return null
@@ -98,7 +98,7 @@ object LocalFastPath {
         }
 
         // 3. Открытие приложения: "открой экстеру", "запусти вк", "включи лайн"
-        val openMatch = Regex("""^(?:открой|запусти|включи|open)\s+(.+)$""", RegexOption.IGNORE_CASE).find(text)
+        val openMatch = Regex("""^(?:(?:ниоби|пожалуйста)\s+)?(?:открой|запусти|включи|open)\s+(.+)$""", RegexOption.IGNORE_CASE).find(text)
         if (openMatch != null) {
             val rawTarget = openMatch.groupValues[1].trim().trimEnd('.', '!', '?')
             val key = rawTarget.lowercase(Locale.getDefault())

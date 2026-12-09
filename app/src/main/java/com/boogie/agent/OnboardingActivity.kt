@@ -368,7 +368,7 @@ class OnboardingActivity : AppCompatActivity() {
             parent,
             R.drawable.ic_launcher_monochrome,
             "Добро пожаловать в Niobi",
-            "Автономный ИИ-агент и прямой чат с Gemini в одном приложении. Листай свайпом или кнопками внизу."
+            "Автономный ИИ-агент и прямой чат с мульти-провайдером (Gemini, Groq, NVIDIA, OpenRouter, Свой API) в одном приложении."
         )
         addFeatureCard(
             parent,
@@ -379,7 +379,7 @@ class OnboardingActivity : AppCompatActivity() {
         addFeatureCard(
             parent,
             "Чат",
-            "Прямое общение с Gemini",
+            "Прямое общение с ИИ",
             "Нажми на пилюлю «Агент / Чат» возле поля ввода, чтобы просто поболтать или задать вопрос без кликов по экрану."
         )
         addFeatureCard(
@@ -391,11 +391,11 @@ class OnboardingActivity : AppCompatActivity() {
     }
 
     private fun populateSlideKeysAndMemory(parent: LinearLayout) {
-        val keysCount = prefs.getApiKeysList().size
+        val keysCount = prefs.getTotalConfiguredKeysCount()
         addHeroHeader(
             parent,
             R.drawable.ic_settings,
-            "Ключи Gemini и память",
+            "API-ключи и память",
             "Для безопасности при чистой установке ключи и память не зашиты в приложение — настрой их один раз."
         )
 
@@ -446,7 +446,7 @@ class OnboardingActivity : AppCompatActivity() {
             "Укажи в памяти важные контакты вроде «Кирюха: @username» — агент будет прыгать в нужный диалог за один шаг. Если есть JSON-бэкап, восстанови всё кнопкой «Импорт JSON»."
         )
 
-        parent.addView(makePill("Gemini API Keys Settings", pal.primary, pal.onPrimary).apply {
+        parent.addView(makePill("API-ключи и провайдеры", pal.primary, pal.onPrimary).apply {
             gravity = Gravity.CENTER
             setPadding(dp(16), dp(12), dp(16), dp(12))
             layoutParams = LinearLayout.LayoutParams(

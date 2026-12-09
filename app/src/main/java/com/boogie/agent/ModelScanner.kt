@@ -3,6 +3,7 @@ package com.boogie.agent
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 object ModelScanner {
@@ -10,6 +11,10 @@ object ModelScanner {
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(14, TimeUnit.SECONDS)
         .build()
+
+    private val scanExecutor = Executors.newFixedThreadPool(2) { r ->
+        Thread(r, "NiobiModelScanner").apply { isDaemon = true }
+    }
 
     private val excludedCommon = listOf(
         "embedding", "embed", "aqa", "tts", "audio", "imagen", "veo",
@@ -20,18 +25,103 @@ object ModelScanner {
         "riva", "flux", "sdxl", "stable-diffusion", "cosmos", "trellis", "clip", "deplot"
     )
 
+    private fun isImageOnlyOpenAiModel(low: String): Boolean {
+        return low.contains("gpt-image") ||
+            low.contains("-image") ||
+            low.contains("/image") ||
+            low.endsWith("image") ||
+            low.contains("midjourney") ||
+            low.contains("ideogram") ||
+            low.contains("recraft")
+    }
+
+    fun scanCustomEndpointAsync(
+        prefs: PrefsManager,
+        endpoint: CustomEndpoint,
+        onResult: (models: List<String>, error: String?) -> Unit
+    ) {
+        scanExecutor.execute {
+            val base = endpoint.normalizedBaseUrl()
+            val apiKey = endpoint.apiKey.trim()
+            if (base.isEmpty()) {
+                onResult(emptyList(), "Укажи Base URL для «${endpoint.name}»")
+                return@execute
+            }
+            if (apiKey.length < 4) {
+                onResult(emptyList(), "Нет ключа для «${endpoint.name}»")
+                return@execute
+            }
+            try {
+                val req = Request.Builder()
+                    .url("$base/models")
+                    .header("Authorization", "Bearer $apiKey")
+                    .get()
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    val body = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful || body.isBlank()) {
+                        val err = if (resp.code == 403 && body.contains("<html", ignoreCase = true)) {
+                            "Ограничение региона (HTTP 403 — проверь VPN)"
+                        } else {
+                            "HTTP ${resp.code}"
+                        }
+                        onResult(emptyList(), err)
+                        return@use
+                    }
+                    val arr = JSONObject(body).optJSONArray("data")
+                    if (arr == null) {
+                        onResult(emptyList(), "Пустой ответ API")
+                        return@use
+                    }
+                    val found = mutableListOf<String>()
+                    for (i in 0 until arr.length()) {
+                        val id = arr.optJSONObject(i)?.optString("id", "")?.trim().orEmpty()
+                        if (id.isEmpty()) continue
+                        val low = id.lowercase()
+                        if (excludedCommon.any { low.contains(it) }) continue
+                        if (isImageOnlyOpenAiModel(low)) continue
+                        found.add(id)
+                    }
+                    val sorted = found.distinct().sortedWith(
+                        compareByDescending<String> { scoreModel(AiProvider.CUSTOM, it) }.thenBy { it }
+                    ).take(60)
+                    if (sorted.isNotEmpty()) {
+                        val latest = prefs.getCustomEndpoints().firstOrNull { it.id == endpoint.id } ?: endpoint
+                        prefs.upsertCustomEndpoint(latest.copy(scannedModels = sorted))
+                        onResult(sorted, null)
+                    } else {
+                        onResult(emptyList(), "Подходящие модели не найдены")
+                    }
+                }
+            } catch (e: Exception) {
+                onResult(emptyList(), e.message ?: "Ошибка сети")
+            }
+        }
+    }
+
     fun scanAsync(
         prefs: PrefsManager,
         provider: AiProvider = prefs.activeProvider,
         onResult: (models: List<String>, error: String?) -> Unit
     ) {
-        Thread {
+        scanExecutor.execute {
             when (provider.protocol) {
                 ApiProtocol.GEMINI -> scanGemini(prefs, onResult)
-                ApiProtocol.OPENAI -> scanOpenAiCompatible(prefs, provider, onResult)
+                ApiProtocol.OPENAI -> {
+                    if (provider == AiProvider.CUSTOM) {
+                        val ep = prefs.getActiveCustomEndpoint()
+                        if (ep != null) {
+                            scanCustomEndpointAsync(prefs, ep, onResult)
+                        } else {
+                            onResult(emptyList(), "Сначала добавь слот в «Свой API»")
+                        }
+                    } else {
+                        scanOpenAiCompatible(prefs, provider, onResult)
+                    }
+                }
                 ApiProtocol.ANTHROPIC -> scanAnthropic(prefs, provider, onResult)
             }
-        }.start()
+        }
     }
 
     private fun scanGemini(
@@ -111,7 +201,8 @@ object ModelScanner {
             onResult(emptyList(), "Нет ключей ${provider.shortName} для сканирования")
             return
         }
-        if (provider.effectiveBaseUrl(prefs).isEmpty()) {
+        val base = provider.effectiveBaseUrl(prefs)
+        if (base.isEmpty()) {
             onResult(emptyList(), "Укажи Base URL для Своего API")
             return
         }
@@ -119,7 +210,7 @@ object ModelScanner {
         for (apiKey in keys.take(3)) {
             try {
                 val req = Request.Builder()
-                    .url("${provider.effectiveBaseUrl(prefs)}/models")
+                    .url("$base/models")
                     .header("Authorization", "Bearer $apiKey")
                     .get()
                     .build()
@@ -149,6 +240,7 @@ object ModelScanner {
                         if (id.isEmpty()) continue
                         val low = id.lowercase()
                         if (excludedCommon.any { low.contains(it) }) continue
+                        if (isImageOnlyOpenAiModel(low)) continue
                         if (provider == AiProvider.OPENAI) {
                             val okPrefix = low.startsWith("gpt-") || low.startsWith("o1") ||
                                 low.startsWith("o3") || low.startsWith("o4") || low.startsWith("chatgpt-")
@@ -174,7 +266,7 @@ object ModelScanner {
                     val sortedAll = found.distinct().sortedWith(
                         compareByDescending<String> { scoreModel(provider, it) }.thenBy { it }
                     )
-                    val sorted = if (provider == AiProvider.OPENROUTER || provider == AiProvider.NVIDIA) {
+                    val sorted = if (provider == AiProvider.OPENROUTER || provider == AiProvider.NVIDIA || provider == AiProvider.CUSTOM) {
                         sortedAll.take(60)
                     } else {
                         sortedAll
@@ -318,7 +410,11 @@ object ModelScanner {
                 }
             }
             AiProvider.CUSTOM -> {
-                if (low.contains("mini") || low.contains("flash") || low.contains("chat") || low.contains("instruct")) score += 50
+                if (low == "openrouter/free") score += 1000
+                else if (low.endsWith(":free")) score += 500
+                if (low.contains("flash") || low.contains("mini") || low.contains("chat") || low.contains("instruct")) score += 50
+                if (low.contains("gemini") || low.contains("claude") || low.contains("gpt-") || low.contains("deepseek") || low.contains("qwen") || low.contains("llama")) score += 30
+                if (low.endsWith("-cli") || low.contains("-cli-")) score -= 200
             }
             AiProvider.DEEPSEEK -> {
                 if (low == "deepseek-chat") score += 100

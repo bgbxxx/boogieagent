@@ -26,7 +26,7 @@ data class ChatSession(
 object ChatHistoryStore {
     private const val FILE_NAME = "niobi_sessions.json"
     private const val MAX_SESSIONS = 60
-    private const val MAX_LOG_CHARS = 180_000
+    private const val MAX_LOG_CHARS = 80_000
 
     private val lock = Any()
     private val ioExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
@@ -148,8 +148,11 @@ object ChatHistoryStore {
             val now = System.currentTimeMillis()
             val fresh = ChatSession(UUID.randomUUID().toString(), "Новый чат", now, now, mutableListOf())
             list.add(0, fresh)
-            if (list.size > MAX_SESSIONS) list.subList(MAX_SESSIONS, list.size).clear()
+            val dropped = if (list.size > MAX_SESSIONS) {
+                list.subList(MAX_SESSIONS, list.size).toList().also { list.subList(MAX_SESSIONS, list.size).clear() }
+            } else emptyList()
             persistLocked(context, list)
+            if (dropped.isNotEmpty()) cleanupOrphanAttachmentsAsync(context, list, dropped)
             return fresh.copy(messages = mutableListOf())
         }
     }
@@ -242,8 +245,42 @@ object ChatHistoryStore {
     fun deleteSession(context: Context, sessionId: String) {
         synchronized(lock) {
             val list = ensureLoaded(context)
+            val removed = list.filter { it.id == sessionId }
             list.removeAll { it.id == sessionId }
             persistLocked(context, list)
+            if (removed.isNotEmpty()) cleanupOrphanAttachmentsAsync(context, list, removed)
+        }
+    }
+
+    private fun cleanupOrphanAttachmentsAsync(
+        context: Context,
+        remaining: List<ChatSession>,
+        removed: List<ChatSession>
+    ) {
+        val appCtx = context.applicationContext
+        val keptPaths = remaining.asSequence()
+            .flatMap { it.messages.asSequence() }
+            .flatMap { it.attachments.asSequence() }
+            .map { it.localPath }
+            .toHashSet()
+        val toDelete = removed.asSequence()
+            .flatMap { it.messages.asSequence() }
+            .flatMap { it.attachments.asSequence() }
+            .map { it.localPath }
+            .filter { it.isNotBlank() && it !in keptPaths }
+            .distinct()
+            .toList()
+        if (toDelete.isEmpty()) return
+        ioExecutor.execute {
+            val attachDirPath = File(appCtx.filesDir, "attachments").absolutePath
+            for (path in toDelete) {
+                try {
+                    val f = File(path)
+                    if (f.absolutePath.startsWith(attachDirPath) && f.exists()) {
+                        f.delete()
+                    }
+                } catch (_: Exception) {}
+            }
         }
     }
 
@@ -270,8 +307,11 @@ object ChatHistoryStore {
             imported++
         }
         list.sortByDescending { it.updatedAt }
-        if (list.size > MAX_SESSIONS) list.subList(MAX_SESSIONS, list.size).clear()
+        val dropped = if (list.size > MAX_SESSIONS) {
+            list.subList(MAX_SESSIONS, list.size).toList().also { list.subList(MAX_SESSIONS, list.size).clear() }
+        } else emptyList()
         persistLocked(context, list)
+        if (dropped.isNotEmpty()) cleanupOrphanAttachmentsAsync(context, list, dropped)
         imported
     }
 }

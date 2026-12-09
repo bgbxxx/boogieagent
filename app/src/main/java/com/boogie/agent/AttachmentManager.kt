@@ -27,7 +27,12 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import android.os.Build
 import androidx.core.content.FileProvider
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -491,23 +496,33 @@ object AttachmentManager {
         return try {
             val src = File(att.localPath)
             if (!src.exists()) return null
-            val resolver = context.contentResolver
-            val folder = if (att.isImage) "${Environment.DIRECTORY_PICTURES}/Niobi" else "${Environment.DIRECTORY_DOWNLOADS}/Niobi"
-            val collection = if (att.isImage) {
-                MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val resolver = context.contentResolver
+                val folder = if (att.isImage) "${Environment.DIRECTORY_PICTURES}/Niobi" else "${Environment.DIRECTORY_DOWNLOADS}/Niobi"
+                val collection = if (att.isImage) {
+                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                } else {
+                    MediaStore.Downloads.EXTERNAL_CONTENT_URI
+                }
+                val values = ContentValues().apply {
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, att.name)
+                    put(MediaStore.MediaColumns.MIME_TYPE, att.mimeType)
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, folder)
+                }
+                val uri = resolver.insert(collection, values) ?: return null
+                resolver.openOutputStream(uri)?.use { out ->
+                    src.inputStream().use { inp -> inp.copyTo(out) }
+                } ?: return null
+                "$folder/${att.name}"
             } else {
-                MediaStore.Downloads.EXTERNAL_CONTENT_URI
+                val baseDir = context.getExternalFilesDir(
+                    if (att.isImage) Environment.DIRECTORY_PICTURES else Environment.DIRECTORY_DOWNLOADS
+                ) ?: context.filesDir
+                val outDir = File(baseDir, "Niobi").apply { mkdirs() }
+                val dest = File(outDir, sanitizeFileName(att.name))
+                src.copyTo(dest, overwrite = true)
+                dest.absolutePath
             }
-            val values = ContentValues().apply {
-                put(MediaStore.MediaColumns.DISPLAY_NAME, att.name)
-                put(MediaStore.MediaColumns.MIME_TYPE, att.mimeType)
-                put(MediaStore.MediaColumns.RELATIVE_PATH, folder)
-            }
-            val uri = resolver.insert(collection, values) ?: return null
-            resolver.openOutputStream(uri)?.use { out ->
-                src.inputStream().use { inp -> inp.copyTo(out) }
-            } ?: return null
-            "$folder/${att.name}"
         } catch (_: Exception) {
             null
         }
@@ -538,142 +553,158 @@ object AttachmentManager {
         }
 
         if (att.isImage) {
-            val bmp = loadThumbnail(att.localPath, maxSizePx = 1400)
-            if (bmp == null) {
-                shareFile()
-                return
-            }
-            val card = LinearLayout(activity).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(dp(16), dp(14), dp(16), dp(14))
-                background = GradientDrawable().apply {
-                    setColor(pal.bgSurface)
-                    cornerRadius = dp(24).toFloat()
-                    setStroke(dp(1), pal.outlineVariant)
+            activity.lifecycleScope.launch {
+                val bmp = withContext(Dispatchers.IO) { loadThumbnail(att.localPath, maxSizePx = 1400) }
+                if (activity.isFinishing || activity.isDestroyed) return@launch
+                if (bmp == null) {
+                    shareFile()
+                    return@launch
                 }
+                val card = LinearLayout(activity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(16), dp(14), dp(16), dp(14))
+                    background = GradientDrawable().apply {
+                        setColor(pal.bgSurface)
+                        cornerRadius = dp(24).toFloat()
+                        setStroke(dp(1), pal.outlineVariant)
+                    }
+                }
+                card.addView(TextView(activity).apply {
+                    text = "${att.name} • ${formatSize(att.sizeBytes)}"
+                    textSize = 13f
+                    typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                    setTextColor(pal.onSurface)
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.MIDDLE
+                    setPadding(0, 0, 0, dp(10))
+                })
+                card.addView(ImageView(activity).apply {
+                    setImageBitmap(bmp)
+                    adjustViewBounds = true
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                    maxHeight = (activity.resources.displayMetrics.heightPixels * 0.62f).toInt()
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    )
+                })
+                var dlg: AlertDialog? = null
+                val btnRow = LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.END
+                    setPadding(0, dp(12), 0, 0)
+                }
+                btnRow.addView(makeActionBtn(activity, "Сохранить", pal.secondaryContainer, pal.onSecondaryContainer, dp) {
+                    activity.lifecycleScope.launch {
+                        val saved = withContext(Dispatchers.IO) { saveToPublicStorage(activity, att) }
+                        if (!activity.isFinishing && !activity.isDestroyed) {
+                            Toast.makeText(
+                                activity,
+                                if (saved != null) "Сохранено: $saved" else "Не удалось сохранить файл",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    }
+                }.apply {
+                    (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(8)
+                })
+                btnRow.addView(makeActionBtn(activity, "Поделиться", pal.secondaryContainer, pal.onSecondaryContainer, dp) {
+                    shareFile()
+                }.apply {
+                    (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(8)
+                })
+                btnRow.addView(makeActionBtn(activity, "Закрыть", pal.primary, pal.onPrimary, dp) {
+                    dlg?.dismiss()
+                })
+                card.addView(btnRow)
+                dlg = AlertDialog.Builder(activity).setView(card).create()
+                dlg.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+                dlg.show()
             }
-            card.addView(TextView(activity).apply {
-                text = "${att.name} • ${formatSize(att.sizeBytes)}"
-                textSize = 13f
-                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-                setTextColor(pal.onSurface)
-                maxLines = 1
-                ellipsize = TextUtils.TruncateAt.MIDDLE
-                setPadding(0, 0, 0, dp(10))
-            })
-            card.addView(ImageView(activity).apply {
-                setImageBitmap(bmp)
-                adjustViewBounds = true
-                scaleType = ImageView.ScaleType.FIT_CENTER
-                maxHeight = (activity.resources.displayMetrics.heightPixels * 0.62f).toInt()
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                )
-            })
-            var dlg: AlertDialog? = null
-            val btnRow = LinearLayout(activity).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.END
-                setPadding(0, dp(12), 0, 0)
-            }
-            btnRow.addView(makeActionBtn(activity, "Сохранить", pal.secondaryContainer, pal.onSecondaryContainer, dp) {
-                val saved = saveToPublicStorage(activity, att)
-                Toast.makeText(
-                    activity,
-                    if (saved != null) "Сохранено: $saved" else "Не удалось сохранить файл",
-                    Toast.LENGTH_SHORT
-                ).show()
-            }.apply {
-                (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(8)
-            })
-            btnRow.addView(makeActionBtn(activity, "Поделиться", pal.secondaryContainer, pal.onSecondaryContainer, dp) {
-                shareFile()
-            }.apply {
-                (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(8)
-            })
-            btnRow.addView(makeActionBtn(activity, "Закрыть", pal.primary, pal.onPrimary, dp) {
-                dlg?.dismiss()
-            })
-            card.addView(btnRow)
-            dlg = AlertDialog.Builder(activity).setView(card).create()
-            dlg.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-            dlg.show()
             return
         }
 
         if (isTextLike(att.mimeType, att.name)) {
-            val previewText = try {
-                val txt = file.readText(Charsets.UTF_8)
-                if (txt.length > 30_000) txt.take(30_000) + "\n\n... [показаны первые 30 000 симв.]" else txt
-            } catch (_: Exception) {
-                "Не удалось прочитать текст файла"
-            }
-            val card = LinearLayout(activity).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(dp(16), dp(14), dp(16), dp(14))
-                background = GradientDrawable().apply {
-                    setColor(pal.bgSurface)
-                    cornerRadius = dp(24).toFloat()
-                    setStroke(dp(1), pal.outlineVariant)
+            activity.lifecycleScope.launch {
+                val previewText = withContext(Dispatchers.IO) {
+                    try {
+                        val txt = file.readText(Charsets.UTF_8)
+                        if (txt.length > 30_000) txt.take(30_000) + "\n\n... [показаны первые 30 000 симв.]" else txt
+                    } catch (_: Exception) {
+                        "Не удалось прочитать текст файла"
+                    }
                 }
-            }
-            card.addView(TextView(activity).apply {
-                text = "${att.name} • ${formatSize(att.sizeBytes)}"
-                textSize = 14f
-                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-                setTextColor(pal.primary)
-                maxLines = 1
-                ellipsize = TextUtils.TruncateAt.MIDDLE
-                setPadding(0, 0, 0, dp(10))
-            })
-            val sv = ScrollView(activity).apply {
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    (activity.resources.displayMetrics.heightPixels * 0.52f).toInt()
-                )
-                background = GradientDrawable().apply {
-                    setColor(pal.surfaceContainer)
-                    cornerRadius = dp(16).toFloat()
+                if (activity.isFinishing || activity.isDestroyed) return@launch
+                val card = LinearLayout(activity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(16), dp(14), dp(16), dp(14))
+                    background = GradientDrawable().apply {
+                        setColor(pal.bgSurface)
+                        cornerRadius = dp(24).toFloat()
+                        setStroke(dp(1), pal.outlineVariant)
+                    }
                 }
-                setPadding(dp(12), dp(10), dp(12), dp(10))
+                card.addView(TextView(activity).apply {
+                    text = "${att.name} • ${formatSize(att.sizeBytes)}"
+                    textSize = 14f
+                    typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                    setTextColor(pal.primary)
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.MIDDLE
+                    setPadding(0, 0, 0, dp(10))
+                })
+                val sv = ScrollView(activity).apply {
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        (activity.resources.displayMetrics.heightPixels * 0.52f).toInt()
+                    )
+                    background = GradientDrawable().apply {
+                        setColor(pal.surfaceContainer)
+                        cornerRadius = dp(16).toFloat()
+                    }
+                    setPadding(dp(12), dp(10), dp(12), dp(10))
+                }
+                sv.addView(TextView(activity).apply {
+                    text = previewText
+                    textSize = 12.5f
+                    typeface = Typeface.MONOSPACE
+                    setTextColor(pal.onSurface)
+                    setTextIsSelectable(true)
+                })
+                card.addView(sv)
+                var dlg: AlertDialog? = null
+                val btnRow = LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.END
+                    setPadding(0, dp(12), 0, 0)
+                }
+                btnRow.addView(makeActionBtn(activity, "Сохранить", pal.secondaryContainer, pal.onSecondaryContainer, dp) {
+                    activity.lifecycleScope.launch {
+                        val saved = withContext(Dispatchers.IO) { saveToPublicStorage(activity, att) }
+                        if (!activity.isFinishing && !activity.isDestroyed) {
+                            Toast.makeText(
+                                activity,
+                                if (saved != null) "Сохранено: $saved" else "Не удалось сохранить файл",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    }
+                }.apply {
+                    (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(8)
+                })
+                btnRow.addView(makeActionBtn(activity, "Поделиться", pal.secondaryContainer, pal.onSecondaryContainer, dp) {
+                    shareFile()
+                }.apply {
+                    (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(8)
+                })
+                btnRow.addView(makeActionBtn(activity, "Закрыть", pal.primary, pal.onPrimary, dp) {
+                    dlg?.dismiss()
+                })
+                card.addView(btnRow)
+                dlg = AlertDialog.Builder(activity).setView(card).create()
+                dlg.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+                dlg.show()
             }
-            sv.addView(TextView(activity).apply {
-                text = previewText
-                textSize = 12.5f
-                typeface = Typeface.MONOSPACE
-                setTextColor(pal.onSurface)
-                setTextIsSelectable(true)
-            })
-            card.addView(sv)
-            var dlg: AlertDialog? = null
-            val btnRow = LinearLayout(activity).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.END
-                setPadding(0, dp(12), 0, 0)
-            }
-            btnRow.addView(makeActionBtn(activity, "Сохранить", pal.secondaryContainer, pal.onSecondaryContainer, dp) {
-                val saved = saveToPublicStorage(activity, att)
-                Toast.makeText(
-                    activity,
-                    if (saved != null) "Сохранено: $saved" else "Не удалось сохранить файл",
-                    Toast.LENGTH_SHORT
-                ).show()
-            }.apply {
-                (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(8)
-            })
-            btnRow.addView(makeActionBtn(activity, "Поделиться", pal.secondaryContainer, pal.onSecondaryContainer, dp) {
-                shareFile()
-            }.apply {
-                (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(8)
-            })
-            btnRow.addView(makeActionBtn(activity, "Закрыть", pal.primary, pal.onPrimary, dp) {
-                dlg?.dismiss()
-            })
-            card.addView(btnRow)
-            dlg = AlertDialog.Builder(activity).setView(card).create()
-            dlg.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-            dlg.show()
             return
         }
 

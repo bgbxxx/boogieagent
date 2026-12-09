@@ -1,5 +1,6 @@
 package com.boogie.agent
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -20,6 +21,11 @@ object ProviderKeyValidator {
         .readTimeout(16, TimeUnit.SECONDS)
         .build()
 
+    private fun clearProviderBlock(provider: AiProvider, base: String, key: String) {
+        val scope = if (provider == AiProvider.CUSTOM) "custom|${base.lowercase()}" else provider.id
+        GeminiApiClient.providerBlockedUntilMs.remove("$scope|$key")
+    }
+
     suspend fun validateKey(
         provider: AiProvider,
         apiKey: String,
@@ -29,11 +35,16 @@ object ProviderKeyValidator {
             return@withContext GeminiKeyValidator.validateKey(apiKey)
         }
         val clean = apiKey.trim()
-        if (clean.length < 16) {
+        val minLen = if (provider == AiProvider.CUSTOM) 4 else 16
+        if (clean.length < minLen) {
             return@withContext KeyValidationResult(clean, KeyCheckStatus.INVALID, "Слишком короткий ключ")
         }
         if (provider == AiProvider.NVIDIA) {
-            return@withContext validateNvidiaKey(clean)
+            val res = validateNvidiaKey(clean)
+            if (res.status == KeyCheckStatus.VALID || res.status == KeyCheckStatus.RATE_LIMITED) {
+                clearProviderBlock(provider, provider.baseUrl, clean)
+            }
+            return@withContext res
         }
 
         val base = if (prefs != null) provider.effectiveBaseUrl(prefs) else provider.baseUrl
@@ -66,6 +77,28 @@ object ProviderKeyValidator {
                 val low = body.lowercase()
                 when {
                     resp.isSuccessful -> {
+                        if (provider == AiProvider.MISTRAL) {
+                            val probeModel = try {
+                                val arr = JSONObject(body).optJSONArray("data")
+                                var picked = "mistral-small-latest"
+                                if (arr != null) {
+                                    for (i in 0 until arr.length()) {
+                                        val id = arr.optJSONObject(i)?.optString("id", "").orEmpty()
+                                        if (id == "mistral-small-latest" || id == "ministral-8b-latest") {
+                                            picked = id
+                                            break
+                                        }
+                                    }
+                                }
+                                picked
+                            } catch (_: Exception) { "mistral-small-latest" }
+                            val probeRes = probeOpenAiChat(provider, base, clean, probeModel)
+                            if (probeRes.status == KeyCheckStatus.VALID || probeRes.status == KeyCheckStatus.RATE_LIMITED) {
+                                clearProviderBlock(provider, base, clean)
+                            }
+                            return@withContext probeRes
+                        }
+                        clearProviderBlock(provider, base, clean)
                         if (provider == AiProvider.OPENROUTER) {
                             val isFree = try {
                                 JSONObject(body).optJSONObject("data")?.optBoolean("is_free_tier", true) ?: true
@@ -86,12 +119,23 @@ object ProviderKeyValidator {
                             )
                         }
                     }
-                    code == 429 -> KeyValidationResult(
-                        clean,
-                        KeyCheckStatus.RATE_LIMITED,
-                        "Ключ живой, но достигнут лимит (429)"
-                    )
-                    code == 403 && (low.contains("<html") || low.contains("unsupported_country") || low.contains("region") || low.contains("country")) -> KeyValidationResult(
+                    code == 429 -> {
+                        clearProviderBlock(provider, base, clean)
+                        KeyValidationResult(
+                            clean,
+                            KeyCheckStatus.RATE_LIMITED,
+                            "Ключ живой, но достигнут лимит (429)"
+                        )
+                    }
+                    code == 402 -> {
+                        val msg = extractErrMsg(body)
+                        KeyValidationResult(
+                            clean,
+                            KeyCheckStatus.INVALID,
+                            msg.ifBlank { "Требуется подписка или баланс (HTTP 402)" }
+                        )
+                    }
+                    code == 403 && (low.contains("<html") || low.contains("<!doctype html") || low.contains("unsupported_country") || low.contains("region") || low.contains("country")) -> KeyValidationResult(
                         clean,
                         KeyCheckStatus.GEO_BLOCKED,
                         "Ограничение региона — включи VPN/прокси"
@@ -108,11 +152,50 @@ object ProviderKeyValidator {
                 }
             }
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             KeyValidationResult(
                 clean,
                 KeyCheckStatus.NETWORK_ERROR,
                 e.message?.take(65) ?: "Ошибка соединения"
             )
+        }
+    }
+
+    private fun probeOpenAiChat(provider: AiProvider, base: String, clean: String, model: String): KeyValidationResult {
+        val payload = JSONObject().apply {
+            put("model", model)
+            put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", "ok")))
+            put("max_tokens", 1)
+        }.toString()
+        val req = Request.Builder()
+            .url("$base/chat/completions")
+            .header("Authorization", "Bearer $clean")
+            .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+            .build()
+        return try {
+            client.newCall(req).execute().use { resp ->
+                val code = resp.code
+                val body = resp.body?.string().orEmpty()
+                val low = body.lowercase()
+                when {
+                    resp.isSuccessful -> KeyValidationResult(clean, KeyCheckStatus.VALID, "${provider.shortName} OK ($model)")
+                    code == 429 -> KeyValidationResult(clean, KeyCheckStatus.RATE_LIMITED, "${provider.shortName} живой, временный лимит (429)")
+                    code == 402 -> {
+                        val msg = extractErrMsg(body)
+                        KeyValidationResult(clean, KeyCheckStatus.INVALID, msg.ifBlank { "Требуется подписка/баланс (HTTP 402)" })
+                    }
+                    code == 403 && (low.contains("<html") || low.contains("country") || low.contains("region")) ->
+                        KeyValidationResult(clean, KeyCheckStatus.GEO_BLOCKED, "Ограничение региона — включи VPN/прокси")
+                    code == 401 || code == 403 -> {
+                        val msg = extractErrMsg(body)
+                        KeyValidationResult(clean, KeyCheckStatus.INVALID, msg.ifBlank { "Отклонён ${provider.shortName} (HTTP $code)" })
+                    }
+                    else -> KeyValidationResult(clean, KeyCheckStatus.VALID, "${provider.shortName} OK (HTTP $code)")
+                }
+            }
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            KeyValidationResult(clean, KeyCheckStatus.NETWORK_ERROR, e.message?.take(65) ?: "Ошибка соединения")
         }
     }
 
@@ -170,6 +253,10 @@ object ProviderKeyValidator {
                     resp.isSuccessful -> KeyValidationResult(clean, KeyCheckStatus.VALID, "NVIDIA NIM OK")
                     code == 429 -> KeyValidationResult(clean, KeyCheckStatus.RATE_LIMITED, "NVIDIA ключ живой, временный лимит (429)")
                     code == 404 -> KeyValidationResult(clean, KeyCheckStatus.VALID, "NVIDIA NIM OK (авторизация пройдена)")
+                    code == 402 -> {
+                        val msg = extractErrMsg(body)
+                        KeyValidationResult(clean, KeyCheckStatus.INVALID, msg.ifBlank { "Требуется подписка/баланс (HTTP 402)" })
+                    }
                     code == 403 && (low.contains("<html") || low.contains("country") || low.contains("region")) -> KeyValidationResult(
                         clean,
                         KeyCheckStatus.GEO_BLOCKED,
@@ -183,6 +270,61 @@ object ProviderKeyValidator {
                 }
             }
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            KeyValidationResult(clean, KeyCheckStatus.NETWORK_ERROR, e.message?.take(65) ?: "Ошибка соединения")
+        }
+    }
+
+    suspend fun validateCustomEndpoint(endpoint: CustomEndpoint): KeyValidationResult = withContext(Dispatchers.IO) {
+        val clean = endpoint.apiKey.trim()
+        val base = endpoint.normalizedBaseUrl()
+        if (base.isEmpty()) {
+            return@withContext KeyValidationResult(clean, KeyCheckStatus.INVALID, "Не указан Base URL")
+        }
+        if (clean.length < 4) {
+            return@withContext KeyValidationResult(clean, KeyCheckStatus.INVALID, "Слишком короткий ключ")
+        }
+        val req = Request.Builder()
+            .url("$base/models")
+            .header("Authorization", "Bearer $clean")
+            .get()
+            .build()
+        try {
+            client.newCall(req).execute().use { resp ->
+                val code = resp.code
+                val body = resp.body?.string().orEmpty()
+                val low = body.lowercase()
+                when {
+                    resp.isSuccessful -> {
+                        clearProviderBlock(AiProvider.CUSTOM, base, clean)
+                        val cnt = try {
+                            JSONObject(body).optJSONArray("data")?.length() ?: 0
+                        } catch (_: Exception) { 0 }
+                        KeyValidationResult(
+                            clean,
+                            KeyCheckStatus.VALID,
+                            if (cnt > 0) "${endpoint.name} OK • моделей: $cnt" else "${endpoint.name} HTTP 200 OK"
+                        )
+                    }
+                    code == 429 -> {
+                        clearProviderBlock(AiProvider.CUSTOM, base, clean)
+                        KeyValidationResult(clean, KeyCheckStatus.RATE_LIMITED, "Ключ живой, временный лимит (429)")
+                    }
+                    code == 402 -> {
+                        val msg = extractErrMsg(body)
+                        KeyValidationResult(clean, KeyCheckStatus.INVALID, msg.ifBlank { "Требуется подписка/баланс (402)" })
+                    }
+                    code == 403 && (low.contains("<html") || low.contains("<!doctype html") || low.contains("country") || low.contains("region")) ->
+                        KeyValidationResult(clean, KeyCheckStatus.GEO_BLOCKED, "Ограничение региона — включи VPN/прокси")
+                    code == 401 || code == 403 || code == 400 -> {
+                        val msg = extractErrMsg(body)
+                        KeyValidationResult(clean, KeyCheckStatus.INVALID, msg.ifBlank { "Отклонён (HTTP $code)" })
+                    }
+                    else -> KeyValidationResult(clean, KeyCheckStatus.NETWORK_ERROR, "HTTP $code")
+                }
+            }
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
             KeyValidationResult(clean, KeyCheckStatus.NETWORK_ERROR, e.message?.take(65) ?: "Ошибка соединения")
         }
     }

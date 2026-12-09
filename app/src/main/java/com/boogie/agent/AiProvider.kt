@@ -1,5 +1,7 @@
 package com.boogie.agent
 
+import java.net.URI
+
 enum class ApiProtocol {
     GEMINI,
     OPENAI,
@@ -224,7 +226,7 @@ enum class AiProvider(
         return when (this) {
             GEMINI -> true
             CLAUDE -> low.contains("claude-3") || low.contains("claude-4") || low.contains("sonnet") || low.contains("opus") || low.contains("haiku")
-            OPENAI -> low.contains("4o") || low.contains("4.1") || low.contains("gpt-5") || low.contains("vision") || low.startsWith("o3") || low.startsWith("o4")
+            OPENAI -> low.contains("4o") || low.contains("4.1") || low.contains("gpt-5") || low.contains("gpt-6") || low.contains("vision") || low.startsWith("o3") || low.startsWith("o4")
             GROQ -> low.contains("llama-4") || low.contains("vision")
             MISTRAL -> low.contains("pixtral") || low.contains("mistral-small") || low.contains("mistral-medium") ||
                 low.contains("mistral-large") || low.contains("ministral")
@@ -233,16 +235,32 @@ enum class AiProvider(
             OPENROUTER -> low == "openrouter/free" || low == "openrouter/auto" ||
                 low.contains("-vl") || low.contains("vision") || low.contains("gemini") ||
                 low.contains("claude") || low.contains("gpt-4o") || low.contains("gpt-4.1") ||
-                low.contains("gpt-5") || low.contains("gemma") || low.contains("llama-4") ||
-                low.contains("pixtral")
+                low.contains("gpt-5") || low.contains("gpt-6") || low.contains("gemma") ||
+                low.contains("llama-4") || low.contains("pixtral")
             DEEPSEEK -> low.contains("vl") || low.contains("vision")
-            CUSTOM -> low.contains("vl") || low.contains("vision") || low.contains("4o") || low.contains("4.1") || low.contains("omni")
+            CUSTOM -> low.contains("-vl") || low.contains("vl") || low.contains("vision") ||
+                low.contains("4o") || low.contains("4.1") || low.contains("gpt-5") ||
+                low.contains("gpt-6") || low.contains("gemini") || low.contains("claude") ||
+                low.contains("sonnet") || low.contains("opus") || low.contains("haiku") ||
+                low.contains("gemma") || low.contains("llama-4") || low.contains("pixtral") ||
+                low.contains("omni")
         }
     }
 
     fun extractKeysFromText(raw: String): List<String> {
         if (raw.isBlank()) return emptyList()
         if (this == GEMINI) return GeminiKeyValidator.extractKeysFromText(raw)
+        if (this == CUSTOM) {
+            return raw.lines()
+                .map { it.trim() }
+                .filter { line ->
+                    line.length >= 4 &&
+                        !line.contains(' ') &&
+                        !line.startsWith("http://", ignoreCase = true) &&
+                        !line.startsWith("https://", ignoreCase = true)
+                }
+                .distinct()
+        }
         val regex = when (this) {
             GROQ -> Regex("""gsk_[0-9A-Za-z_\-]{20,120}""")
             NVIDIA -> Regex("""nvapi-[0-9A-Za-z_\-]{20,160}""")
@@ -252,7 +270,7 @@ enum class AiProvider(
             DEEPSEEK -> Regex("""sk-[0-9A-Za-z_\-]{20,120}""")
             MISTRAL -> Regex("""(?<![0-9A-Za-z_\-])[0-9A-Za-z]{28,64}(?![0-9A-Za-z_\-])""")
             GEMINI -> Regex("""AIza[0-9A-Za-z_\-]{30,50}""")
-            CUSTOM -> Regex("""[0-9A-Za-z_\-.]{16,220}""")
+            CUSTOM -> Regex("""\S{4,256}""")
         }
         val matched = regex.findAll(raw).map { it.value.trim() }.distinct().toList()
         if (matched.isNotEmpty()) return matched
@@ -264,17 +282,30 @@ enum class AiProvider(
 
     fun effectiveBaseUrl(prefs: PrefsManager): String {
         if (this != CUSTOM) return baseUrl
-        val raw = prefs.customProviderBaseUrl.trim().trimEnd('/')
-        if (raw.isEmpty()) return ""
-        val withScheme = if (raw.startsWith("http://", ignoreCase = true) || raw.startsWith("https://", ignoreCase = true)) {
-            raw
-        } else {
-            "https://$raw"
-        }
-        return if (Regex("""/v\d+$""").containsMatchIn(withScheme)) withScheme else "$withScheme/v1"
+        return normalizeCustomBaseUrl(prefs.customProviderBaseUrl)
     }
 
     companion object {
+        fun normalizeCustomBaseUrl(rawInput: String): String {
+            val raw = rawInput.trim().trimEnd('/')
+            if (raw.isEmpty()) return ""
+            val withScheme = if (raw.startsWith("http://", ignoreCase = true) || raw.startsWith("https://", ignoreCase = true)) {
+                raw
+            } else {
+                "https://$raw"
+            }
+            val cleaned = withScheme
+                .replace(Regex("""/(?:chat/completions|completions|models)$""", RegexOption.IGNORE_CASE), "")
+                .trimEnd('/')
+            return try {
+                val uri = URI(cleaned)
+                val path = uri.path.orEmpty().trimEnd('/')
+                if (path.isEmpty()) "$cleaned/v1" else cleaned
+            } catch (_: Exception) {
+                if (Regex("""/v\d+$""").containsMatchIn(cleaned)) cleaned else "$cleaned/v1"
+            }
+        }
+
         fun fromId(id: String?): AiProvider {
             val clean = id?.trim()?.lowercase().orEmpty()
             return values().firstOrNull { it.id == clean } ?: GEMINI

@@ -2,7 +2,11 @@ package com.boogie.agent
 
 import android.content.Context
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -53,6 +57,13 @@ object GeminiChatClient {
         .writeTimeout(24, TimeUnit.SECONDS)
         .callTimeout(60, TimeUnit.SECONDS)
         .build()
+
+    fun cancelActiveChatRequests() {
+        try {
+            client.dispatcher.cancelAll()
+            MultiProviderAdapter.cancelActiveChatRequests()
+        } catch (_: Exception) {}
+    }
 
     private fun ts(): String = SimpleDateFormat("HH:mm:ss.SSS", Locale.US).format(Date())
 
@@ -161,7 +172,7 @@ object GeminiChatClient {
         if (providers.isEmpty()) {
             val err = "Не заданы API-ключи. Открой Настройки (или импортируй бэкап) и добавь ключ для Gemini, Groq, DeepSeek, OpenAI или Claude."
             log("[CHAT-ERR] Список API-ключей пуст")
-            return@withContext DirectChatResult(err, logBuf.toString(), isError = true)
+            return@withContext DirectChatResult(err, logBuf.toString(), isError = true, providerName = prefs.activeProvider.shortName)
         }
 
         val nowStr = SimpleDateFormat("dd.MM.yyyy HH:mm (EEEE)", Locale("ru")).format(Date())
@@ -249,7 +260,8 @@ object GeminiChatClient {
             modelLabel: String,
             startMs: Long,
             searchQueries: Set<String> = emptySet(),
-            searchSources: Set<String> = emptySet()
+            searchSources: Set<String> = emptySet(),
+            providerLabel: String = provider.shortName
         ): DirectChatResult {
             val genAtts = mutableListOf<ChatAttachment>()
             var processedRaw = rawFinal
@@ -295,7 +307,7 @@ object GeminiChatClient {
                 log("[CHAT-MODE] предложено переключение на Агента: $agentGoal")
             }
             log("[CHAT-API] <- HTTP 200 (${System.currentTimeMillis() - startMs}ms) ; $modelLabel ; chars=${cleanReply.length} ; genAtts=${genAtts.size}")
-            log("[CHAT-RESP] ${provider.shortName}: $cleanReply")
+            log("[CHAT-RESP] $providerLabel: $cleanReply")
             return DirectChatResult(
                 reply = cleanReply,
                 detailedLogs = logBuf.toString(),
@@ -303,15 +315,65 @@ object GeminiChatClient {
                 suggestSwitchToAgent = suggestAgent,
                 suggestedAgentGoal = agentGoal,
                 generatedAttachments = genAtts,
-                providerName = provider.shortName
+                providerName = providerLabel
             )
         }
 
         var lastError = "Неизвестная ошибка сети"
+        var lastProviderName = providers.firstOrNull()?.shortName ?: prefs.activeProvider.shortName
+        var triedProviders = 0
+        var dnsErrors = 0
 
         for ((provIdx, provider) in providers.withIndex()) {
+            if (!isActive) throw CancellationException("Chat canceled")
+            triedProviders++
+            lastProviderName = provider.shortName
+            val hasOtherProviders = provIdx < providers.lastIndex
             if (provIdx > 0) {
                 log("[CHAT-PROVIDER] Автопереключение на провайдер: ${provider.displayName}")
+            }
+            if (provider == AiProvider.CUSTOM) {
+                val endpoints = prefs.getCustomEndpointsForRouting(isPrimaryProvider = (provIdx == 0))
+                if (endpoints.isEmpty()) continue
+                var epDns = 0
+                for ((epIdx, ep) in endpoints.withIndex()) {
+                    if (!isActive) throw CancellationException("Chat canceled")
+                    lastProviderName = ep.name
+                    val moreAfter = hasOtherProviders || epIdx < endpoints.lastIndex
+                    if (provIdx > 0 || epIdx > 0) {
+                        log("[CHAT-PROVIDER] Кастомный шлюз: ${ep.name} (${ep.normalizedBaseUrl()})")
+                    }
+                    val ext = MultiProviderAdapter.streamChat(
+                        provider = AiProvider.CUSTOM,
+                        prefs = prefs,
+                        systemPrompt = buildSysPrompt(useSearch = false),
+                        recentHistory = recent,
+                        userPrompt = userPrompt,
+                        attachments = attachments,
+                        sanitize = ::sanitizeStreamingReply,
+                        onDelta = onDelta,
+                        log = ::log,
+                        hasOtherProviders = moreAfter,
+                        customEndpoint = ep
+                    )
+                    if (!ext.rawText.isNullOrBlank()) {
+                        return@withContext finalizeChatText(
+                            rawFinal = ext.rawText,
+                            provider = AiProvider.CUSTOM,
+                            modelLabel = ext.usedModel,
+                            startMs = ext.startedAtMs,
+                            providerLabel = ep.name
+                        )
+                    }
+                    if (ext.isDnsError) {
+                        epDns++
+                        lastError = ext.error ?: "Нет DNS-связи с ${ep.name}"
+                        continue
+                    }
+                    lastError = ext.error ?: "Ошибка ${ep.name}"
+                }
+                if (epDns >= endpoints.size) dnsErrors++
+                continue
             }
             if (provider != AiProvider.GEMINI) {
                 val ext = MultiProviderAdapter.streamChat(
@@ -323,15 +385,16 @@ object GeminiChatClient {
                     attachments = attachments,
                     sanitize = ::sanitizeStreamingReply,
                     onDelta = onDelta,
-                    log = ::log
+                    log = ::log,
+                    hasOtherProviders = hasOtherProviders
                 )
                 if (!ext.rawText.isNullOrBlank()) {
                     return@withContext finalizeChatText(ext.rawText, provider, ext.usedModel, ext.startedAtMs)
                 }
                 if (ext.isDnsError) {
-                    val dnsErr = ext.error ?: "Нет связи с API (проверь интернет или VPN/прокси)."
-                    log("[CHAT-ERR] $dnsErr")
-                    return@withContext DirectChatResult(dnsErr, logBuf.toString(), isError = true, providerName = provider.shortName)
+                    dnsErrors++
+                    lastError = ext.error ?: "Нет DNS-связи с ${provider.shortName}"
+                    continue
                 }
                 lastError = ext.error ?: "Ошибка ${provider.displayName}"
                 continue
@@ -394,12 +457,22 @@ object GeminiChatClient {
                 baseModels.add("gemini-2.5-flash")
             }
             val rawModels = baseModels.filter { it.isNotEmpty() }.distinct()
-            val healthyModels = rawModels.filter { (modelOverloadedUntilMs[it] ?: 0L) <= nowMs }
-            val coolingModels = rawModels
+            val unblockedModels = rawModels.filter { (GeminiApiClient.modelBlockedUntilMs["gemini|$it"] ?: 0L) <= nowMs }
+            val healthyModels = unblockedModels.filter { (modelOverloadedUntilMs[it] ?: 0L) <= nowMs }
+            val coolingModels = unblockedModels
                 .filter { (modelOverloadedUntilMs[it] ?: 0L) > nowMs }
                 .sortedBy { modelOverloadedUntilMs[it] ?: 0L }
-            val modelsToTry = healthyModels + coolingModels
+            val modelsToTry = if (hasOtherProviders) {
+                healthyModels
+            } else {
+                (healthyModels + coolingModels).ifEmpty { rawModels.take(3) }
+            }
+            if (modelsToTry.isEmpty() && hasOtherProviders) {
+                log("[CHAT-PROVIDER] Все модели Gemini на кулдауне — пробую следующий провайдер")
+                continue
+            }
             var geminiGeoBlocked = false
+            var geminiDnsError = false
 
             for (model in modelsToTry) {
             var rateLimitErrors = 0
@@ -441,9 +514,13 @@ object GeminiChatClient {
                         .post((if (attemptSearch) payloadWithSearch else payloadNoSearch).toRequestBody("application/json; charset=utf-8".toMediaType()))
                         .build()
 
+                    val call = client.newCall(req)
+                    val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+                        if (cause != null) call.cancel()
+                    }
                     try {
                         val startMs = System.currentTimeMillis()
-                        client.newCall(req).execute().use { resp ->
+                        call.execute().use { resp ->
                             val code = resp.code
                             val body = resp.body
                             if (!resp.isSuccessful || body == null) {
@@ -460,6 +537,7 @@ object GeminiChatClient {
                                     lastError = "HTTP 429 ($effModel): FreeTier limit: 0"
                                     log("[CHAT-FALLBACK] У $effModel квота limit: 0 — пропускаю модель на 10 мин")
                                     modelOverloadedUntilMs[model] = System.currentTimeMillis() + 600_000L
+                                    GeminiApiClient.modelBlockedUntilMs["gemini|$model"] = System.currentTimeMillis() + 600_000L
                                     modelZeroLimit = true
                                     return@use
                                 }
@@ -470,10 +548,6 @@ object GeminiChatClient {
                                     fellBackFromSearch = true
                                     retryWithoutSearch = true
                                     return@use
-                                }
-                                if (fellBackFromSearch && code != 429) {
-                                    searchDisabledUntilMs[searchBucket] = System.currentTimeMillis() + SEARCH_COOLDOWN_MS
-                                    log("[CHAT-SEARCH] Откат подтвердил лимит google_search — отключаю поиск ($searchBucket) на 15 мин")
                                 }
                                 lastError = "HTTP $code ($effModel): $errSnippet"
                                 when (code) {
@@ -505,6 +579,7 @@ object GeminiChatClient {
                             }
 
                             modelOverloadedUntilMs.remove(model)
+                            GeminiApiClient.modelBlockedUntilMs.remove("gemini|$model")
                             if (model != primaryModel) {
                                 log("[CHAT-FALLBACK] Ответ от $effModel (основная $primaryModel сохранена)")
                             }
@@ -516,7 +591,7 @@ object GeminiChatClient {
                             var gotSse = false
                             val reader = BufferedReader(InputStreamReader(body.byteStream(), Charsets.UTF_8))
 
-                            while (true) {
+                            while (isActive) {
                                 val line = reader.readLine() ?: break
                                 if (line.startsWith("data:")) {
                                     val dataStr = line.removePrefix("data:").trim()
@@ -562,28 +637,29 @@ object GeminiChatClient {
                             }
                         }
                     } catch (e: Exception) {
-                        if (fellBackFromSearch && (e is java.net.SocketTimeoutException || e is java.io.InterruptedIOException)) {
-                            searchDisabledUntilMs[searchBucket] = System.currentTimeMillis() + SEARCH_COOLDOWN_MS
-                            log("[CHAT-SEARCH] Откат подтвердил лимит google_search — отключаю поиск ($searchBucket) на 15 мин")
-                        }
-                        lastError = e.message ?: "Ошибка соединения"
-                        log("[CHAT-EXC] $effModel ; ${e.javaClass.simpleName}: $lastError")
+                        if (e is CancellationException || !isActive) throw CancellationException("Chat canceled")
+                        log("[CHAT-EXC] $effModel ; ${e.javaClass.simpleName}: ${e.message}")
                         if (e is java.net.UnknownHostException) {
-                            val dnsErr = "Нет связи с Google API (проверь интернет или VPN/прокси)."
-                            log("[CHAT-ERR] $dnsErr")
-                            return@withContext DirectChatResult(dnsErr, logBuf.toString(), isError = true)
+                            dnsErrors++
+                            geminiDnsError = true
+                            lastError = "Нет связи с Google API (проверь интернет или VPN/прокси)."
+                            break
                         }
                         if (e is java.net.SocketTimeoutException || e is java.io.InterruptedIOException) {
+                            lastError = "Превышено время ожидания ответа от $effModel"
                             overloadErrors++
                             timedOut = true
                         } else {
+                            lastError = e.message ?: "Ошибка соединения"
                             shouldDelay = true
                         }
+                    } finally {
+                        cancelHandle?.dispose()
                     }
                 } while (retryWithoutSearch)
 
                 gotReply?.let { return@withContext it }
-                if (geminiGeoBlocked) break
+                if (geminiGeoBlocked || geminiDnsError) break
                 if (modelZeroLimit) break
 
                 val overloadLimit = 1
@@ -593,6 +669,7 @@ object GeminiChatClient {
                     break
                 }
                 if (modelNotFound) {
+                    GeminiApiClient.modelBlockedUntilMs["gemini|$model"] = System.currentTimeMillis() + GeminiApiClient.MODEL_BLOCKED_COOLDOWN_MS
                     log("[CHAT-FALLBACK] Модель $model недоступна (404), пробую следующую")
                     break
                 }
@@ -610,13 +687,17 @@ object GeminiChatClient {
                     delay(250L)
                 }
             }
-                if (geminiGeoBlocked) break
+                if (geminiGeoBlocked || geminiDnsError) break
             }
         }
 
-        val failMsg = "Не удалось получить ответ ($lastError)"
+        val failMsg = if (triedProviders > 0 && dnsErrors >= triedProviders) {
+            "Нет связи с API (проверь интернет или VPN/прокси)."
+        } else {
+            "Не удалось получить ответ ($lastError)"
+        }
         log("[CHAT-ERR] $failMsg")
-        return@withContext DirectChatResult(failMsg, logBuf.toString(), isError = true)
+        return@withContext DirectChatResult(failMsg, logBuf.toString(), isError = true, providerName = lastProviderName)
     }
 
     private fun generateImage(
@@ -628,7 +709,7 @@ object GeminiChatClient {
     ): ChatAttachment? {
         val keys = prefs.getProviderKeysList(AiProvider.GEMINI)
         if (keys.isEmpty()) return generateImageViaPollinations(context, prompt, log)
-        val scannedImg = prefs.getScannedModelsList().filter { it.contains("image", ignoreCase = true) }
+        val scannedImg = prefs.getScannedModelsList(AiProvider.GEMINI).filter { it.contains("image", ignoreCase = true) }
         val imgModels = (scannedImg + listOf(
             "gemini-3.1-flash-image",
             "gemini-3.1-flash-lite-image",
@@ -651,6 +732,9 @@ object GeminiChatClient {
         }.toString()
 
         for (model in imgModels) {
+            if ((GeminiApiClient.modelBlockedUntilMs["img|$model"] ?: 0L) > System.currentTimeMillis()) {
+                continue
+            }
             for (attempt in 0 until minOf(keys.size, 3)) {
                 val apiKey = keys[Math.floorMod(keyCursor.getAndIncrement(), keys.size)]
                 if (GeminiKeyValidator.isVertexOnlyKey(apiKey)) continue
@@ -666,7 +750,12 @@ object GeminiChatClient {
                         val body = resp.body?.string().orEmpty()
                         if (!resp.isSuccessful) {
                             log("[CHAT-IMG] <- HTTP ${resp.code} ; $model ; ${summarizeApiError(body)}")
-                            if (resp.code == 404 || resp.code == 503 || (resp.code == 429 && body.contains("limit: 0", ignoreCase = true))) skipModel = true
+                            if (resp.code == 404 || (resp.code == 429 && body.contains("limit: 0", ignoreCase = true))) {
+                                GeminiApiClient.modelBlockedUntilMs["img|$model"] = System.currentTimeMillis() + 600_000L
+                                skipModel = true
+                            } else if (resp.code == 503) {
+                                skipModel = true
+                            }
                             return@use
                         }
                         val cands = JSONObject(body).optJSONArray("candidates") ?: return@use

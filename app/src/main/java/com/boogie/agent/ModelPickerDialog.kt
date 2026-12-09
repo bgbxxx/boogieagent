@@ -30,6 +30,7 @@ object ModelPickerDialog {
         val dp: (Int) -> Int = { (it * d).toInt() }
 
         var viewingProvider = prefs.activeProvider
+        var viewingCustomId = prefs.getActiveCustomEndpoint()?.id.orEmpty()
 
         fun applySpring(view: View) {
             view.setOnTouchListener { v, ev ->
@@ -89,7 +90,7 @@ object ModelPickerDialog {
         // Вкладки провайдеров
         val provScroll = HorizontalScrollView(activity).apply {
             isHorizontalScrollBarEnabled = false
-            setPadding(0, 0, 0, dp(10))
+            setPadding(0, 0, 0, dp(8))
         }
         val provRow = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -97,11 +98,23 @@ object ModelPickerDialog {
         provScroll.addView(provRow)
         card.addView(provScroll)
 
+        // Второй ряд чипов: сохранённые слоты «Свой API»
+        val customSlotScroll = HorizontalScrollView(activity).apply {
+            isHorizontalScrollBarEnabled = false
+            setPadding(0, 0, 0, dp(8))
+            visibility = View.GONE
+        }
+        val customSlotRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        customSlotScroll.addView(customSlotRow)
+        card.addView(customSlotScroll)
+
         val listScroll = ScrollView(activity).apply {
             isVerticalScrollBarEnabled = false
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                (activity.resources.displayMetrics.heightPixels * 0.46f).toInt()
+                (activity.resources.displayMetrics.heightPixels * 0.44f).toInt()
             )
         }
         val listCol = LinearLayout(activity).apply {
@@ -114,11 +127,64 @@ object ModelPickerDialog {
         lateinit var scanBtn: TextView
         lateinit var populateList: () -> Unit
 
+        fun currentViewingCustomEndpoint(): CustomEndpoint? {
+            val all = prefs.getCustomEndpoints()
+            if (all.isEmpty()) return null
+            return all.firstOrNull { it.id == viewingCustomId } ?: all.first().also { viewingCustomId = it.id }
+        }
+
+        fun renderCustomSlotTabs() {
+            if (viewingProvider != AiProvider.CUSTOM) {
+                customSlotScroll.visibility = View.GONE
+                return
+            }
+            val endpoints = prefs.getCustomEndpoints()
+            if (endpoints.isEmpty()) {
+                customSlotScroll.visibility = View.GONE
+                return
+            }
+            customSlotScroll.visibility = View.VISIBLE
+            customSlotRow.removeAllViews()
+            val curActiveId = prefs.getActiveCustomEndpoint()?.id
+            val selectedEp = currentViewingCustomEndpoint()
+            endpoints.forEach { ep ->
+                val isSel = ep.id == selectedEp?.id
+                val isAct = prefs.activeProvider == AiProvider.CUSTOM && ep.id == curActiveId
+                val chip = TextView(activity).apply {
+                    text = if (isAct) "● ${ep.name}" else ep.name
+                    textSize = 12f
+                    typeface = Typeface.create("sans-serif-medium", if (isSel) Typeface.BOLD else Typeface.NORMAL)
+                    setTextColor(if (isSel) pal.onPrimary else pal.onSecondaryContainer)
+                    setPadding(dp(11), dp(6), dp(11), dp(6))
+                    background = GradientDrawable().apply {
+                        setColor(if (isSel) pal.primary else pal.surfaceContainerHigh)
+                        cornerRadius = dp(14).toFloat()
+                        if (!isSel) setStroke(dp(1), pal.outlineVariant)
+                    }
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { marginEnd = dp(6) }
+                    applySpring(this)
+                    setOnClickListener {
+                        viewingCustomId = ep.id
+                        renderCustomSlotTabs()
+                        populateList()
+                    }
+                }
+                customSlotRow.addView(chip)
+            }
+        }
+
         fun renderProviderTabs() {
             provRow.removeAllViews()
             AiProvider.values().forEach { prov ->
                 val isViewing = prov == viewingProvider
-                val keysCnt = prefs.getProviderKeysList(prov).size
+                val keysCnt = if (prov == AiProvider.CUSTOM) {
+                    prefs.getCustomEndpoints().count { it.isReady() }
+                } else {
+                    prefs.getProviderKeysList(prov).size
+                }
                 val isCurrentActive = prov == prefs.activeProvider
                 val label = buildString {
                     if (isCurrentActive) append("● ")
@@ -156,6 +222,7 @@ object ModelPickerDialog {
                     setOnClickListener {
                         viewingProvider = prov
                         renderProviderTabs()
+                        renderCustomSlotTabs()
                         populateList()
                     }
                 }
@@ -166,23 +233,42 @@ object ModelPickerDialog {
         populateList = {
             listCol.removeAllViews()
             val prov = viewingProvider
-            val keysCnt = prefs.getProviderKeysList(prov).size
-            val scanned = prefs.getScannedModelsList(prov)
+            val customEp = if (prov == AiProvider.CUSTOM) currentViewingCustomEndpoint() else null
+            val isReady = if (prov == AiProvider.CUSTOM) {
+                customEp?.isReady() == true
+            } else {
+                prefs.isProviderReady(prov)
+            }
+            val scanned = if (prov == AiProvider.CUSTOM) {
+                customEp?.scannedModels.orEmpty()
+            } else {
+                prefs.getScannedModelsList(prov)
+            }
             val models = if (scanned.isNotEmpty()) scanned else prov.defaultModels
-            val isActiveProv = prov == prefs.activeProvider
-            val isAuto = isActiveProv && prefs.modelSelectionMode == "auto"
-            val currentModel = prefs.getProviderModel(prov)
+            val isActiveTarget = if (prov == AiProvider.CUSTOM) {
+                prefs.activeProvider == AiProvider.CUSTOM && customEp != null && customEp.id == prefs.getActiveCustomEndpoint()?.id
+            } else {
+                prov == prefs.activeProvider
+            }
+            val isAuto = isActiveTarget && prefs.modelSelectionMode == "auto"
+            val currentModel = if (prov == AiProvider.CUSTOM) {
+                customEp?.defaultModel.orEmpty().ifBlank { prov.defaultModel }
+            } else {
+                prefs.getProviderModel(prov)
+            }
+            val targetLabel = customEp?.name ?: prov.shortName
 
-            scanBtn.isEnabled = keysCnt > 0
-            scanBtn.alpha = if (keysCnt > 0) 1f else 0.45f
+            scanBtn.isEnabled = isReady
+            scanBtn.alpha = if (isReady) 1f else 0.45f
 
             subTv.text = when {
-                keysCnt == 0 -> "${prov.displayName}: ключи не добавлены"
-                scanned.isNotEmpty() -> "${prov.displayName} • найдено моделей: ${scanned.size}"
-                else -> "${prov.displayName} • базовый список (нажми «Сканировать»)"
+                prov == AiProvider.CUSTOM && customEp == null -> "Свой API: добавь хотя бы один эндпоинт (UnoRouter, AnyAPI и др.)"
+                !isReady -> "$targetLabel: не указан ключ или Base URL"
+                scanned.isNotEmpty() -> "$targetLabel • найдено моделей: ${scanned.size}"
+                else -> "$targetLabel • базовый список (нажми «Сканировать»)"
             }
 
-            if (keysCnt == 0) {
+            if (!isReady) {
                 val warnCard = LinearLayout(activity).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
@@ -198,14 +284,18 @@ object ModelPickerDialog {
                     ).apply { bottomMargin = dp(10) }
                 }
                 warnCard.addView(TextView(activity).apply {
-                    text = "Добавь API-ключ для ${prov.shortName}, чтобы активировать провайдер"
+                    text = if (prov == AiProvider.CUSTOM) {
+                        "Добавь Base URL и ключ эндпоинта в «Свой API»"
+                    } else {
+                        "Добавь API-ключ для ${prov.shortName}, чтобы активировать провайдер"
+                    }
                     textSize = 12f
                     setTextColor(pal.onSurfaceVariant)
                     layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                         marginEnd = dp(8)
                     }
                 })
-                warnCard.addView(pill("Ключи", pal.primary, pal.onPrimary) {
+                warnCard.addView(pill(if (prov == AiProvider.CUSTOM) "Настроить" else "Ключи", pal.primary, pal.onPrimary) {
                     dlg?.dismiss()
                     activity.startActivity(
                         Intent(activity, ApiKeysActivity::class.java)
@@ -234,11 +324,16 @@ object ModelPickerDialog {
                 ).apply { bottomMargin = dp(10) }
                 applySpring(this)
                 setOnClickListener {
+                    if (prov == AiProvider.CUSTOM && customEp == null) {
+                        Toast.makeText(activity, "Сначала добавь эндпоинт в «Свой API»", Toast.LENGTH_SHORT).show()
+                        return@setOnClickListener
+                    }
                     prefs.activeProvider = prov
+                    if (customEp != null) prefs.setActiveCustomEndpoint(customEp.id)
                     prefs.modelSelectionMode = "auto"
                     onChanged()
                     dlg?.dismiss()
-                    Toast.makeText(activity, "${prov.shortName}: включён авто-выбор модели", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(activity, "$targetLabel: включён авто-выбор модели", Toast.LENGTH_SHORT).show()
                 }
             }
             val autoTextCol = LinearLayout(activity).apply {
@@ -248,7 +343,7 @@ object ModelPickerDialog {
                 }
             }
             autoTextCol.addView(TextView(activity).apply {
-                text = "Авто-выбор (${prov.shortName})"
+                text = "Авто-выбор ($targetLabel)"
                 textSize = 14.5f
                 typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
                 setTextColor(if (isAuto) pal.onSecondaryContainer else pal.onSurface)
@@ -268,9 +363,9 @@ object ModelPickerDialog {
             }
             listCol.addView(autoRow)
 
-            // Список моделей выбранного провайдера
+            // Список моделей выбранного провайдера / слота
             models.forEach { mName ->
-                val isSelected = isActiveProv && !isAuto && mName.equals(currentModel, ignoreCase = true)
+                val isSelected = isActiveTarget && !isAuto && mName.equals(currentModel, ignoreCase = true)
                 val low = mName.lowercase()
                 val badge = when {
                     low == "openrouter/free" || low.endsWith(":free") -> "Free"
@@ -297,12 +392,21 @@ object ModelPickerDialog {
                     ).apply { bottomMargin = dp(7) }
                     applySpring(this)
                     setOnClickListener {
+                        if (prov == AiProvider.CUSTOM && customEp == null) {
+                            Toast.makeText(activity, "Сначала добавь эндпоинт в «Свой API»", Toast.LENGTH_SHORT).show()
+                            return@setOnClickListener
+                        }
                         prefs.activeProvider = prov
+                        if (customEp != null) {
+                            prefs.setActiveCustomEndpoint(customEp.id)
+                            prefs.upsertCustomEndpoint(customEp.copy(defaultModel = mName))
+                        } else {
+                            prefs.setProviderModel(prov, mName)
+                        }
                         prefs.modelSelectionMode = "manual"
-                        prefs.setProviderModel(prov, mName)
                         onChanged()
                         dlg?.dismiss()
-                        Toast.makeText(activity, "${prov.shortName}: $mName", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(activity, "$targetLabel: $mName", Toast.LENGTH_SHORT).show()
                     }
                 }
                 row.addView(TextView(activity).apply {
@@ -345,20 +449,29 @@ object ModelPickerDialog {
         }
         scanBtn = pill("Сканировать", pal.secondaryContainer, pal.onSecondaryContainer) {
             val targetProv = viewingProvider
+            val targetEp = if (targetProv == AiProvider.CUSTOM) currentViewingCustomEndpoint() else null
+            val targetName = targetEp?.name ?: targetProv.shortName
             scanBtn.text = "Сканирую..."
             scanBtn.isEnabled = false
-            ModelScanner.scanAsync(prefs, targetProv) { found, err ->
+            val onScanDone: (List<String>, String?) -> Unit = { found, err ->
                 activity.runOnUiThread {
+                    if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
                     scanBtn.text = "Сканировать"
-                    scanBtn.isEnabled = true
-                    if (err != null) {
-                        Toast.makeText(activity, "Ошибка (${targetProv.shortName}): $err", Toast.LENGTH_SHORT).show()
-                    } else {
+                    if (dlg?.isShowing == true) {
                         populateList()
                         onChanged()
-                        Toast.makeText(activity, "${targetProv.shortName}: найдено моделей ${found.size}", Toast.LENGTH_SHORT).show()
+                    }
+                    if (err != null) {
+                        Toast.makeText(activity, "Ошибка ($targetName): $err", Toast.LENGTH_SHORT).show()
+                    } else {
+                        Toast.makeText(activity, "$targetName: найдено моделей ${found.size}", Toast.LENGTH_SHORT).show()
                     }
                 }
+            }
+            if (targetProv == AiProvider.CUSTOM && targetEp != null) {
+                ModelScanner.scanCustomEndpointAsync(prefs, targetEp, onScanDone)
+            } else {
+                ModelScanner.scanAsync(prefs, targetProv, onScanDone)
             }
         }.apply {
             (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(8)
@@ -370,6 +483,7 @@ object ModelPickerDialog {
         card.addView(footer)
 
         renderProviderTabs()
+        renderCustomSlotTabs()
         populateList()
 
         dlg = AlertDialog.Builder(activity).setView(card).create()

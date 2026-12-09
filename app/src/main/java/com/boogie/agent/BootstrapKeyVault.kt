@@ -69,7 +69,7 @@ object BootstrapKeyVault {
         val userPrompt = "Элементы браузера (JSON):\n$nodesJson"
 
         for (key in userKeys) {
-            val res = callSingleKey(key, prefs.modelName, systemPrompt, userPrompt, screenshotBase64)
+            val res = callSingleKey(key, prefs.getProviderModel(AiProvider.GEMINI), systemPrompt, userPrompt, screenshotBase64)
             if (res != null) {
                 AgentState.addDetailedOnly("[KEYBOT-AI] Шаг получен (src=user): ${res.action} idx=${res.nodeIndex} (${res.x},${res.y})${res.reason}")
                 return@withContext res
@@ -82,7 +82,7 @@ object BootstrapKeyVault {
         }
 
         for (bKey in hiddenKeys) {
-            val res = callSingleKey(bKey, prefs.modelName, systemPrompt, userPrompt, screenshotBase64)
+            val res = callSingleKey(bKey, prefs.getProviderModel(AiProvider.GEMINI), systemPrompt, userPrompt, screenshotBase64)
             if (res != null) {
                 AgentState.addDetailedOnly("[KEYBOT-AI] Шаг получен (src=bootstrap): ${res.action} idx=${res.nodeIndex} (${res.x},${res.y})${res.reason}")
                 return@withContext res
@@ -125,7 +125,8 @@ object BootstrapKeyVault {
         }.toString()
 
         val models = listOf(
-            preferredModel.trim().ifEmpty { "gemini-2.5-flash-lite" },
+            preferredModel.trim().ifEmpty { "gemini-flash-lite-latest" },
+            "gemini-flash-lite-latest",
             "gemini-3.5-flash-lite",
             "gemini-2.5-flash-lite",
             "gemini-2.5-flash"
@@ -148,7 +149,7 @@ object BootstrapKeyVault {
                         val parsed = parseAction(respText)
                         if (parsed != null) return parsed
                     } else if (code == 429) {
-                        return null
+                        if (!respText.contains("limit: 0", ignoreCase = true)) return null
                     } else if (code == 401 || code == 403) {
                         if (apiKey.startsWith("AQ.")) tryVertexFallback = true
                         stopPrimary = true

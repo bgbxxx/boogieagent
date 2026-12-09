@@ -62,7 +62,7 @@ class OverlayService : Service() {
     @Volatile private var isDragging: Boolean = false
     @Volatile private var isEditingGoal: Boolean = false
     private var goalEditBoxRef: View? = null
-    private var closeGoalEditorFn: (() -> Unit)? = null
+    private var closeGoalEditorFn: ((Boolean) -> Unit)? = null
     @Volatile private var cachedOverlayRect: Rect? = null
     private var pendingUiRefresh: Boolean = false
     private var applyUiStateFn: (() -> Unit)? = null
@@ -116,7 +116,7 @@ class OverlayService : Service() {
     }
 
     private fun openMainApp() {
-        if (isEditingGoal) closeGoalEditorFn?.invoke()
+        if (isEditingGoal) closeGoalEditorFn?.invoke(true)
         try {
             val intent = Intent(this, MainActivity::class.java).apply {
                 addFlags(
@@ -273,7 +273,7 @@ class OverlayService : Service() {
 
         override fun dispatchKeyEvent(event: KeyEvent): Boolean {
             if (isEditingGoal && event.keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) {
-                closeGoalEditorFn?.invoke()
+                closeGoalEditorFn?.invoke(true)
                 return true
             }
             return super.dispatchKeyEvent(event)
@@ -481,10 +481,14 @@ class OverlayService : Service() {
         val txt = AgentState.currentStepText.value
         lastNotifSignature = "${st.name}|${AgentState.stepCount}|$txt|"
         val notif = buildOverlayNotification(st, txt)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            startForeground(101, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
-        } else {
-            startForeground(101, notif)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                startForeground(101, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            } else {
+                startForeground(101, notif)
+            }
+        } catch (_: Exception) {
+            stopSelf()
         }
     }
 
@@ -720,7 +724,7 @@ class OverlayService : Service() {
                 applyUiStateFn?.invoke()
             }
         }
-        closeGoalEditorFn = { closeGoalEditor(triggerRefresh = true) }
+        closeGoalEditorFn = { refresh -> closeGoalEditor(triggerRefresh = refresh) }
 
         fun openGoalEditor() {
             if (AgentState.status.value != Status.PAUSED || AgentState.isKeyProvisioningActive) return
@@ -796,7 +800,13 @@ class OverlayService : Service() {
 
         overlayView = root
         overlayParams = params
-        windowManager.addView(root, params)
+        try {
+            windowManager.addView(root, params)
+        } catch (_: Exception) {
+            overlayView = null
+            stopSelf()
+            return
+        }
         root.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
             updateCachedOverlayRect(params.x, params.y, v.width, v.height)
         }
@@ -1049,7 +1059,7 @@ class OverlayService : Service() {
 
     override fun onDestroy() {
         autoStopJob?.cancel()
-        closeGoalEditorFn?.invoke()
+        closeGoalEditorFn?.invoke(false)
         instance = null
         settleAnimator?.cancel()
         Choreographer.getInstance().removeFrameCallback(frameCallback)
@@ -1073,7 +1083,7 @@ class OverlayService : Service() {
                 return START_NOT_STICKY
             }
             ACTION_STOP_AGENT -> {
-                closeGoalEditorFn?.invoke()
+                closeGoalEditorFn?.invoke(false)
                 AgentAccessibilityService.instance?.stopAgent("Нажата кнопка СТОП в уведомлении")
                 return START_NOT_STICKY
             }

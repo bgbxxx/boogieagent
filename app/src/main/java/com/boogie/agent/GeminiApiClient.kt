@@ -3,6 +3,8 @@ package com.boogie.agent
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -23,6 +25,11 @@ class GeminiApiClient(private val prefs: PrefsManager) {
         internal val keyRateLimitedUntilMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
         internal const val KEY_429_COOLDOWN_MS = 65_000L
         internal const val KEY_DAILY_429_COOLDOWN_MS = 600_000L
+        internal val modelBlockedUntilMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
+        internal const val MODEL_BLOCKED_COOLDOWN_MS = 1_800_000L
+        internal val providerBlockedUntilMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
+        internal const val PROVIDER_BLOCKED_COOLDOWN_MS = 600_000L
+        private val noThinkingModels = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     }
 
     private val client = OkHttpClient.Builder()
@@ -197,10 +204,58 @@ $chatStyleRule
         }
 
         var lastError: Exception = Exception("Неизвестная ошибка API")
+        var triedProviders = 0
+        var dnsErrors = 0
         for ((provIdx, provider) in providers.withIndex()) {
             if (cancelRequested || !isActive) throw CancellationException("API request canceled")
+            triedProviders++
+            val hasOtherProviders = provIdx < providers.lastIndex
             if (provIdx > 0) {
                 AgentState.addDetailedOnly("[API-PROVIDER] Автопереключение на провайдер: ${provider.displayName}")
+            }
+            if (provider == AiProvider.CUSTOM) {
+                val endpoints = prefs.getCustomEndpointsForRouting(isPrimaryProvider = (provIdx == 0))
+                if (endpoints.isEmpty()) continue
+                var epDns = 0
+                for ((epIdx, ep) in endpoints.withIndex()) {
+                    if (cancelRequested || !isActive) throw CancellationException("API request canceled")
+                    val moreAfter = hasOtherProviders || epIdx < endpoints.lastIndex
+                    if (provIdx > 0 || epIdx > 0) {
+                        AgentState.addDetailedOnly("[API-PROVIDER] Кастомный шлюз: ${ep.name} (${ep.normalizedBaseUrl()})")
+                    }
+                    val extRes = MultiProviderAdapter.decideAgentStep(
+                        provider = AiProvider.CUSTOM,
+                        prefs = prefs,
+                        systemPrompt = systemPrompt,
+                        userMessage = userMessage,
+                        screenshotBase64 = screenshotBase64,
+                        refMedia = AgentState.attachedInlineMedia,
+                        isCanceled = { cancelRequested || !isActive },
+                        hasOtherProviders = moreAfter,
+                        customEndpoint = ep
+                    )
+                    if (extRes.isSuccess) {
+                        val rawText = extRes.getOrThrow()
+                        try {
+                            return@withContext Result.success(parseAndApplyAgentResponse(rawText))
+                        } catch (je: Exception) {
+                            AgentState.addDetailedOnly("[API] JSON parse err (${ep.name}): ${je.message}")
+                            lastError = Exception("Некорректный JSON от ${ep.name}: ${je.message}")
+                            continue
+                        }
+                    } else {
+                        val err = extRes.exceptionOrNull() ?: Exception("Ошибка ${ep.name}")
+                        if (err is CancellationException) throw err
+                        if (err is java.net.UnknownHostException) {
+                            epDns++
+                            lastError = Exception("Нет DNS-связи с ${ep.name}")
+                            continue
+                        }
+                        lastError = err as? Exception ?: Exception(err.message ?: "Ошибка ${ep.name}")
+                    }
+                }
+                if (epDns >= endpoints.size) dnsErrors++
+                continue
             }
             if (provider != AiProvider.GEMINI) {
                 val extRes = MultiProviderAdapter.decideAgentStep(
@@ -210,16 +265,25 @@ $chatStyleRule
                     userMessage = userMessage,
                     screenshotBase64 = screenshotBase64,
                     refMedia = AgentState.attachedInlineMedia,
-                    isCanceled = { cancelRequested || !isActive }
+                    isCanceled = { cancelRequested || !isActive },
+                    hasOtherProviders = hasOtherProviders
                 )
                 if (extRes.isSuccess) {
                     val rawText = extRes.getOrThrow()
-                    return@withContext Result.success(parseAndApplyAgentResponse(rawText))
+                    try {
+                        return@withContext Result.success(parseAndApplyAgentResponse(rawText))
+                    } catch (je: Exception) {
+                        AgentState.addDetailedOnly("[API] JSON parse err (${provider.shortName}): ${je.message}")
+                        lastError = Exception("Некорректный JSON от ${provider.shortName}: ${je.message}")
+                        continue
+                    }
                 } else {
                     val err = extRes.exceptionOrNull() ?: Exception("Ошибка ${provider.displayName}")
                     if (err is CancellationException) throw err
                     if (err is java.net.UnknownHostException) {
-                        return@withContext Result.failure(Exception("Нет связи с API (проверь интернет или VPN)"))
+                        dnsErrors++
+                        lastError = Exception("Нет DNS-связи с ${provider.shortName}")
+                        continue
                     }
                     lastError = err as? Exception ?: Exception(err.message ?: "Ошибка ${provider.displayName}")
                     continue
@@ -246,16 +310,26 @@ $chatStyleRule
                 .map { it.trim() }
                 .filter { it.isNotEmpty() }
                 .distinct()
-            val healthyModels = rawModels.filter { (overloadedUntilMs[it] ?: 0L) <= nowMs }
-            val coolingModels = rawModels
+            val unblockedModels = rawModels.filter { (modelBlockedUntilMs["gemini|$it"] ?: 0L) <= nowMs }
+            val healthyModels = unblockedModels.filter { (overloadedUntilMs[it] ?: 0L) <= nowMs }
+            val coolingModels = unblockedModels
                 .filter { (overloadedUntilMs[it] ?: 0L) > nowMs }
                 .sortedBy { overloadedUntilMs[it] ?: 0L }
-            val modelsToTry = (healthyModels + coolingModels).toMutableList()
+            val modelsToTry = if (hasOtherProviders) {
+                healthyModels.toMutableList()
+            } else {
+                (healthyModels + coolingModels).ifEmpty { rawModels.take(3) }.toMutableList()
+            }
+            if (modelsToTry.isEmpty() && hasOtherProviders) {
+                AgentState.addDetailedOnly("[API-PROVIDER] Все модели Gemini на кулдауне — пробую следующий провайдер")
+                continue
+            }
 
-            val apiBase = "https:" + "//generativelanguage.googleapis.com/v1beta/models"
+            val apiBase = "https:" + "//[generativelanguage.googleapis.com/v1beta/models](https://generativelanguage.googleapis.com/v1beta/models)"
             var discovered = false
             var stormRetryUsed = false
             var geminiGeoBlocked = false
+            var geminiDnsError = false
             var modelIdx = 0
 
             while (modelIdx < modelsToTry.size) {
@@ -318,6 +392,10 @@ $chatStyleRule
                         }
                     }
                 }
+                var retriedNoThinking = false
+                do {
+                var retryNoThinkingNow = false
+                val sendThinkingConfig = supportsThinking && effectiveModel !in noThinkingModels
                 val requestJson = JSONObject().apply {
                     put("systemInstruction", JSONObject().apply {
                         put("parts", JSONArray().put(JSONObject().put("text", systemPrompt)))
@@ -341,8 +419,8 @@ $chatStyleRule
                     })
                     put("generationConfig", JSONObject().apply {
                         put("temperature", 0.1)
-                        put("maxOutputTokens", if (thinkingBudget > 0) 4096 else 1024)
-                        if (supportsThinking) {
+                        put("maxOutputTokens", if (thinkingBudget > 0 && sendThinkingConfig) 4096 else 1024)
+                        if (sendThinkingConfig) {
                             put("thinkingConfig", JSONObject().put("thinkingBudget", thinkingBudget))
                         }
                         put("responseMimeType", "application/json")
@@ -353,18 +431,28 @@ $chatStyleRule
                 val reqStartMs = System.currentTimeMillis()
                 val imgLen = screenshotBase64?.length ?: 0
                 AgentState.addDetailedOnly(
-                    "[API] -> $effectiveModel$providerTag ; key=${attempt + 1}/${keys.size} ; think=$thinkingBudget ; prompt=${userMessage.length}ch ; img=${imgLen}ch"
+                    "[API] -> $effectiveModel$providerTag ; key=${attempt + 1}/${keys.size} ; think=${if (sendThinkingConfig) thinkingBudget else -1} ; prompt=${userMessage.length}ch ; img=${imgLen}ch"
                 )
+                val request = Request.Builder()
+                    .url(url)
+                    .post(requestJson.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+                    .build()
+                val activeClient = if (thinkingBudget > 0 && sendThinkingConfig) thinkingClient else client
+                val call = activeClient.newCall(request)
+                val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+                    if (cause != null) call.cancel()
+                }
                 try {
-                    val request = Request.Builder()
-                        .url(url)
-                        .post(requestJson.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
-                        .build()
-
-                    val activeClient = if (thinkingBudget > 0) thinkingClient else client
-                    activeClient.newCall(request).execute().use { response ->
+                    call.execute().use { response ->
                         val durMs = System.currentTimeMillis() - reqStartMs
                         val bodyStr = response.body?.string() ?: ""
+                    if (response.code == 400 && sendThinkingConfig && !retriedNoThinking && bodyStr.contains("thinking", ignoreCase = true)) {
+                            noThinkingModels.add(effectiveModel)
+                            retriedNoThinking = true
+                            retryNoThinkingNow = true
+                            AgentState.addDetailedOnly("[API] $effectiveModel не поддерживает thinkingConfig — повторяю без него")
+                            return@use
+                        }
                     if (response.code == 403 && (bodyStr.contains("<html", ignoreCase = true) || bodyStr.contains("<!DOCTYPE html", ignoreCase = true))) {
                             AgentState.addDetailedOnly("[API] HTML HTTP 403 (геоблок/VPN) — прекращаю попытки Gemini")
                             lastError = Exception("Доступ к Google API заблокирован (HTTP 403 — проверь VPN/прокси)")
@@ -376,6 +464,7 @@ $chatStyleRule
                                 lastError = Exception("HTTP 429 ($model, limit: 0)")
                                 AgentState.addDetailedOnly("[API] <- HTTP 429 (${durMs}ms) ; $model ; FreeTier limit: 0 — пропускаю модель на 10 мин")
                                 overloadedUntilMs[model] = System.currentTimeMillis() + 600_000L
+                                modelBlockedUntilMs["gemini|$model"] = System.currentTimeMillis() + 600_000L
                                 modelZeroLimit = true
                                 return@use
                             }
@@ -418,9 +507,15 @@ $chatStyleRule
                         val outTok = usage?.optInt("candidatesTokenCount", -1) ?: -1
                         val totTok = usage?.optInt("totalTokenCount", -1) ?: -1
                         val thTok = usage?.optInt("thoughtsTokenCount", 0) ?: 0
-                        val cand0 = root.getJSONArray("candidates").getJSONObject(0)
-                        val finishReason = cand0.optString("finishReason", "?")
-                        val respParts = cand0.getJSONObject("content").getJSONArray("parts")
+                        val cand0 = root.optJSONArray("candidates")?.optJSONObject(0)
+                        val finishReason = cand0?.optString("finishReason", "?") ?: "EMPTY"
+                        val respParts = cand0?.optJSONObject("content")?.optJSONArray("parts")
+                        if (respParts == null || respParts.length() == 0) {
+                            lastError = Exception("Пустой ответ от $model (finish=$finishReason)")
+                            AgentState.addDetailedOnly("[API] <- HTTP 200 пустой ответ ; $model ; finish=$finishReason")
+                            overloadErrors++
+                            return@use
+                        }
                         val answerBuf = StringBuilder()
                         var fallbackPartText = ""
                         for (pi in 0 until respParts.length()) {
@@ -441,7 +536,13 @@ $chatStyleRule
                         AgentState.addDetailedOnly(
                             "[API] <- HTTP 200 (${durMs}ms) ; $model ; tok=$inTok/$outTok/$totTok(th=$thTok) ; finish=$finishReason ; raw=${textResponse.take(260).replace("\n", " ")}"
                         )
+                        if (textResponse.isEmpty()) {
+                            lastError = Exception("Пустой текст ответа от $model")
+                            overloadErrors++
+                            return@use
+                        }
 
+                        modelBlockedUntilMs.remove("gemini|$model")
                         return@withContext Result.success(parseAndApplyAgentResponse(textResponse))
                     }
                 } catch (e: Exception) {
@@ -449,38 +550,52 @@ $chatStyleRule
                         throw CancellationException("API request canceled")
                     }
                     if (e is java.net.UnknownHostException) {
-                        AgentState.addDetailedOnly("[API] DNS недоступен (${e.message}) — прерываю перебор моделей")
-                        return@withContext Result.failure(Exception("Нет связи с API (проверь интернет или VPN)"))
+                        AgentState.addDetailedOnly("[API] DNS недоступен для Gemini (${e.message})")
+                        dnsErrors++
+                        geminiDnsError = true
+                        lastError = Exception("Нет DNS-связи с Google API (проверь интернет или VPN)")
+                        break
                     }
                     val durMs = System.currentTimeMillis() - reqStartMs
-                    lastError = e
+                    lastError = if (e is java.net.SocketTimeoutException || e is java.io.InterruptedIOException) {
+                        Exception("Таймаут ответа от $model")
+                    } else {
+                        e
+                    }
                     overloadErrors++
                     AgentState.addDetailedOnly("[API] EXC (${durMs}ms) ; $model ; ${e.javaClass.simpleName}: ${e.message}")
                     if ((e is java.net.SocketTimeoutException || e is java.io.InterruptedIOException)) {
                         overloadedUntilMs[model] = System.currentTimeMillis() + OVERLOAD_COOLDOWN_MS
                         break
                     }
+                } finally {
+                    cancelHandle?.dispose()
                 }
-                if (geminiGeoBlocked) break
+                if (!retryNoThinkingNow) {
+                    if (shouldDelay) {
+                        delay(350)
+                    }
+                    break
+                }
+                } while (true)
+                if (geminiGeoBlocked || geminiDnsError) break
                 if (modelZeroLimit) break
                 if (overloadErrors >= 1) {
                     overloadedUntilMs[model] = System.currentTimeMillis() + OVERLOAD_COOLDOWN_MS
                     break
                 }
                 if (modelNotFound) {
-                    overloadedUntilMs[model] = System.currentTimeMillis() + 600_000L
+                    overloadedUntilMs[model] = System.currentTimeMillis() + MODEL_BLOCKED_COOLDOWN_MS
+                    modelBlockedUntilMs["gemini|$model"] = System.currentTimeMillis() + MODEL_BLOCKED_COOLDOWN_MS
                     break
                 }
                 if ((model != prefs.modelName && rateLimitErrors >= 3) || rateLimitErrors >= keys.size) {
                     overloadedUntilMs[model] = System.currentTimeMillis() + MODEL_429_COOLDOWN_MS
                     break
                 }
-                if (shouldDelay) {
-                    delay(350)
-                }
             }
 
-            if (geminiGeoBlocked) break
+            if (geminiGeoBlocked || geminiDnsError) break
             if (modelIdx == modelsToTry.size && !discovered) {
                 discovered = true
                 val probeKey = keys.firstOrNull { !GeminiKeyValidator.isVertexOnlyKey(it) }
@@ -514,6 +629,9 @@ $chatStyleRule
             }
             }
         }
+        if (triedProviders > 0 && dnsErrors >= triedProviders) {
+            return@withContext Result.failure(Exception("Нет связи с API (проверь интернет или VPN)"))
+        }
         Result.failure(lastError)
     }
 
@@ -536,7 +654,7 @@ $chatStyleRule
         val actionsList = mutableListOf<AgentAction>()
         if (stepsArr != null && stepsArr.length() > 0) {
             for (i in 0 until stepsArr.length()) {
-                val item = stepsArr.getJSONObject(i)
+                val item = stepsArr.optJSONObject(i) ?: continue
                 actionsList.add(
                     AgentAction(
                         action = item.optString("action", "done"),

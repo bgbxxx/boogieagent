@@ -29,6 +29,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 object UpdateChecker {
     private const val RELEASES_API = "https://api.github.com/repos/bgbxxx/boogieagent/releases/latest"
@@ -115,6 +116,7 @@ object UpdateChecker {
                     val bodyStr = resp.body?.string().orEmpty()
                     if (!resp.isSuccessful || bodyStr.isBlank()) {
                         activity.runOnUiThread {
+                            if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
                             onDone?.invoke()
                             Toast.makeText(activity, "Не удалось проверить обновления (HTTP ${resp.code})", Toast.LENGTH_SHORT).show()
                         }
@@ -152,6 +154,7 @@ object UpdateChecker {
                         (tag.isNotEmpty() && currentVer.contains(tag.removePrefix("v"), ignoreCase = true))
 
                     activity.runOnUiThread {
+                        if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
                         onDone?.invoke()
                         showResultDialog(
                             activity = activity,
@@ -167,6 +170,7 @@ object UpdateChecker {
                 }
             } catch (e: Exception) {
                 activity.runOnUiThread {
+                    if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
                     onDone?.invoke()
                     Toast.makeText(activity, "Ошибка сети: ${e.message}", Toast.LENGTH_SHORT).show()
                 }
@@ -259,7 +263,7 @@ object UpdateChecker {
         card.addView(progressBox)
 
         var dlg: AlertDialog? = null
-        var activeCall: Call? = null
+        val activeCall = AtomicReference<Call?>(null)
         var readyApkFile: File? = null
 
         val btnRow = LinearLayout(activity).apply {
@@ -360,7 +364,7 @@ object UpdateChecker {
                         .get()
                         .build()
                     val call = downloadClient.newCall(req)
-                    activeCall = call
+                    activeCall.set(call)
 
                     call.execute().use { resp ->
                         val body = resp.body
@@ -386,6 +390,7 @@ object UpdateChecker {
                                         lastUiMs = now
                                         val dlMb = String.format(Locale.US, "%.1f", downloaded / (1024.0 * 1024.0))
                                         activity.runOnUiThread {
+                                            if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
                                             if (totalBytes > 0L) {
                                                 val pct = ((downloaded * 100L) / totalBytes).toInt().coerceIn(0, 100)
                                                 val totMb = String.format(Locale.US, "%.1f", totalBytes / (1024.0 * 1024.0))
@@ -410,10 +415,11 @@ object UpdateChecker {
                         }
 
                         isDownloading = false
-                        activeCall = null
+                        activeCall.set(null)
                         readyApkFile = finalFile
 
                         activity.runOnUiThread {
+                            if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
                             dlg?.setCancelable(true)
                             progressBar.isIndeterminate = false
                             progressBar.progress = 100
@@ -427,11 +433,12 @@ object UpdateChecker {
                         }
                     }
                 } catch (e: Exception) {
-                    val canceled = activeCall?.isCanceled() == true
+                    val canceled = activeCall.get()?.isCanceled() == true
                     isDownloading = false
-                    activeCall = null
+                    activeCall.set(null)
                     tempFile.delete()
                     activity.runOnUiThread {
+                        if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
                         dlg?.setCancelable(true)
                         cancelBtn.text = "Закрыть"
                         primaryBtn.text = "Повторить"
@@ -453,7 +460,7 @@ object UpdateChecker {
 
         cancelBtn.setOnClickListener {
             if (isDownloading) {
-                activeCall?.cancel()
+                activeCall.get()?.cancel()
             } else {
                 dlg?.dismiss()
             }

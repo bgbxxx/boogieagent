@@ -321,6 +321,8 @@ class MainActivity : AppCompatActivity() {
     private var activeLiveBodyTv: TextView? = null
     private var activeLiveFreezeLogs: ((String) -> Unit)? = null
     private var activeTypewriter: CloudRevealController? = null
+    private var activeChatJob: kotlinx.coroutines.Job? = null
+    private var runBtnIcon: ImageView? = null
 
     private var swipeStartX = 0f
     private var swipeStartY = 0f
@@ -335,12 +337,6 @@ class MainActivity : AppCompatActivity() {
                 ?.firstOrNull()?.trim().orEmpty()
             if (spoken.isNotEmpty()) appendDictatedText(spoken)
         }
-    }
-
-    private val pickImagesLauncher = registerForActivityResult(
-        ActivityResultContracts.OpenMultipleDocuments()
-    ) { uris ->
-        if (!uris.isNullOrEmpty()) importAttachmentUris(uris)
     }
 
     private val pickFilesLauncher = registerForActivityResult(
@@ -555,7 +551,7 @@ class MainActivity : AppCompatActivity() {
             letterSpacing = -0.02f
         })
         subtitleTv = TextView(this).apply {
-            text = if (prefs.modelSelectionMode == "auto") "${prefs.activeProvider.shortName} • Авто ▾" else "${prefs.activeProvider.shortName} • ${prefs.getProviderModel(prefs.activeProvider)} ▾"
+            text = formatActiveModelLabel(withArrow = true)
             textSize = 11.5f
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
@@ -855,6 +851,7 @@ class MainActivity : AppCompatActivity() {
         attachmentsPreviewScroll.addView(attachmentsPreviewRow)
 
         runBtn = createIconCircleButton(R.drawable.ic_arrow_up, pal.primary, pal.onPrimary, 40, 21).apply {
+            runBtnIcon = getChildAt(0) as? ImageView
             (layoutParams as LinearLayout.LayoutParams).marginStart = dp(4)
             contentDescription = "Отправить"
             visibility = View.GONE
@@ -862,13 +859,14 @@ class MainActivity : AppCompatActivity() {
             scaleY = 0.5f
             alpha = 0f
             setOnClickListener {
+                if (isChatMode && isChatStreaming) {
+                    cancelActiveChatStream()
+                    Toast.makeText(this@MainActivity, "Генерация остановлена", Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
                 val prompt = goalInput.text.toString().trim()
                 val atts = pendingAttachments.toList()
                 if (prompt.isEmpty() && atts.isEmpty()) return@setOnClickListener
-                if (isChatMode && isChatStreaming) {
-                    Toast.makeText(this@MainActivity, "Дождись завершения текущего ответа", Toast.LENGTH_SHORT).show()
-                    return@setOnClickListener
-                }
                 if (!isChatMode && AgentAccessibilityService.instance == null) {
                     Toast.makeText(this@MainActivity, "Сначала включи Спец. возможности!", Toast.LENGTH_LONG).show()
                     showPermissionsDialog()
@@ -887,7 +885,9 @@ class MainActivity : AppCompatActivity() {
         goalInput.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
-                updateSendButtonVisibility(!s.isNullOrBlank() || pendingAttachments.isNotEmpty())
+                if (!(isChatMode && isChatStreaming)) {
+                    updateSendButtonVisibility(!s.isNullOrBlank() || pendingAttachments.isNotEmpty())
+                }
             }
             override fun afterTextChanged(s: Editable?) {}
         })
@@ -979,7 +979,7 @@ class MainActivity : AppCompatActivity() {
         )
 
         drawerLayout.addView(contentRoot)
-        drawerLayout.addView(drawerController.buildDrawerView(prefs.modelName))
+        drawerLayout.addView(drawerController.buildDrawerView(formatActiveModelLabel(withArrow = false)))
         setContentView(drawerLayout)
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
@@ -1183,7 +1183,7 @@ class MainActivity : AppCompatActivity() {
             modeToggleIcon.setImageResource(R.drawable.ic_chat)
             modeToggleIcon.setColorFilter(pal.onPrimary)
             (modeToggleBtn.background as? GradientDrawable)?.setColor(pal.primary)
-            goalInput.hint = "Спроси Gemini о чём угодно..."
+            goalInput.hint = "Спроси Niobi о чём угодно..."
             chipsScrollRef.visibility = View.GONE
             controlBarRef.visibility = View.GONE
         } else {
@@ -1194,6 +1194,7 @@ class MainActivity : AppCompatActivity() {
             chipsScrollRef.visibility = View.VISIBLE
             controlBarRef.visibility = if (isAgentActive) View.VISIBLE else View.GONE
         }
+        updateRunBtnAppearance()
     }
 
     private fun clearChatViews() {
@@ -1275,9 +1276,10 @@ class MainActivity : AppCompatActivity() {
         val headerTv: TextView
         val bodyTv: TextView
         val freezeLogsFn: (String) -> Unit
+        val initialProvLabel = prefs.getActiveProviderDisplayLabel()
         if (isReusing) {
             reuseCard!!.findViewWithTag<View>("gen_attachments_box")?.let { reuseCard.removeView(it) }
-            reusedHeader!!.text = "Gemini"
+            reusedHeader!!.text = initialProvLabel
             reusedBody!!.text = ""
             headerTv = reusedHeader
             bodyTv = reusedBody
@@ -1286,7 +1288,7 @@ class MainActivity : AppCompatActivity() {
             ChatHistoryStore.appendUserMessage(this, targetSessionId, prompt, attachments)
             appendUserBubble(prompt, attachments)
             drawerController.refreshSessions(targetSessionId)
-            val created = createAgentCardViews("Gemini", "", showCopyLogs = true)
+            val created = createAgentCardViews(initialProvLabel, "", showCopyLogs = true, isDirectChat = true)
             headerTv = created.first
             bodyTv = created.second
             freezeLogsFn = created.third
@@ -1294,9 +1296,10 @@ class MainActivity : AppCompatActivity() {
 
         val tw = startTypewriter(bodyTv, showCursor = true)
         isChatStreaming = true
-        if (runBtn.visibility == View.VISIBLE) runBtn.alpha = 0.5f
+        updateRunBtnAppearance()
 
-        lifecycleScope.launch {
+        var lastStreamSnapshot = ""
+        activeChatJob = lifecycleScope.launch {
             try {
                 val res = GeminiChatClient.streamReply(
                     context = this@MainActivity,
@@ -1305,6 +1308,7 @@ class MainActivity : AppCompatActivity() {
                     userPrompt = prompt,
                     attachments = attachments,
                     onDelta = { snapshot ->
+                        lastStreamSnapshot = snapshot
                         if (activeSessionId == targetSessionId) {
                             tw.updateTarget(snapshot)
                         }
@@ -1356,9 +1360,76 @@ class MainActivity : AppCompatActivity() {
                     tw.cancel()
                 }
                 drawerController.refreshSessions(activeSessionId)
+            } catch (_: kotlinx.coroutines.CancellationException) {
+                tw.cancel()
+                val partial = lastStreamSnapshot.trim()
+                val stoppedBody = if (partial.isNotEmpty()) "$partial\n\n(остановлено)" else "(Генерация остановлена)"
+                if (activeSessionId == targetSessionId) {
+                    bodyTv.text = stoppedBody
+                    freezeLogsFn(GeminiChatClient.getLiveLogSnapshot())
+                }
             } finally {
+                activeChatJob = null
                 isChatStreaming = false
-                if (runBtn.visibility == View.VISIBLE) runBtn.alpha = 1f
+                updateRunBtnAppearance()
+            }
+        }
+    }
+
+    private fun updateRunBtnAppearance() {
+        if (!::runBtn.isInitialized) return
+        val stopping = isChatMode && isChatStreaming
+        if (stopping) {
+            (runBtn.background as? GradientDrawable)?.setColor(pal.errorContainer)
+            runBtnIcon?.setImageResource(R.drawable.ic_stop)
+            runBtnIcon?.setColorFilter(pal.onErrorContainer)
+            runBtn.contentDescription = "Остановить ответ"
+            runBtn.alpha = 1f
+            updateSendButtonVisibility(true)
+        } else {
+            (runBtn.background as? GradientDrawable)?.setColor(pal.primary)
+            runBtnIcon?.setImageResource(R.drawable.ic_arrow_up)
+            runBtnIcon?.setColorFilter(pal.onPrimary)
+            runBtn.contentDescription = "Отправить"
+            runBtn.alpha = 1f
+            updateSendButtonVisibility(!goalInput.text.isNullOrBlank() || pendingAttachments.isNotEmpty())
+        }
+    }
+
+    private fun cancelActiveChatStream() {
+        val job = activeChatJob
+        activeChatJob = null
+        if (job != null || isChatStreaming) {
+            job?.cancel()
+            GeminiChatClient.cancelActiveChatRequests()
+            activeTypewriter?.cancel()
+            activeTypewriter = null
+            isChatStreaming = false
+            updateRunBtnAppearance()
+        }
+    }
+
+    private fun formatActiveModelLabel(withArrow: Boolean): String {
+        val prov = prefs.activeProvider
+        val provLabel = prefs.getActiveProviderDisplayLabel()
+        val model = prefs.getProviderModel(prov)
+        val core = if (prefs.modelSelectionMode == "auto") "$provLabel • Авто" else "$provLabel • $model"
+        return if (withArrow) "$core ▾" else core
+    }
+
+    private fun loadThumbAsync(iv: ImageView, localPath: String, maxSizePx: Int, fallbackBg: Int? = null) {
+        iv.tag = localPath
+        iv.setImageDrawable(null)
+        lifecycleScope.launch {
+            val bmp = withContext(Dispatchers.IO) {
+                AttachmentManager.loadThumbnail(localPath, maxSizePx)
+            }
+            if (iv.tag == localPath && !isFinishing && !isDestroyed) {
+                if (bmp != null) {
+                    iv.setImageBitmap(bmp)
+                } else if (fallbackBg != null) {
+                    iv.setBackgroundColor(fallbackBg)
+                }
             }
         }
     }
@@ -1441,12 +1512,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun refreshModelSubtitle() {
-        val prov = prefs.activeProvider
-        val model = prefs.getProviderModel(prov)
-        val label = if (prefs.modelSelectionMode == "auto") "${prov.shortName} • Авто ▾" else "${prov.shortName} • $model ▾"
-        val drawerLabel = if (prefs.modelSelectionMode == "auto") "${prov.shortName} • Авто" else "${prov.shortName} • $model"
-        if (::subtitleTv.isInitialized) subtitleTv.text = label
-        if (::drawerController.isInitialized) drawerController.updateModelSubtitle(drawerLabel)
+        if (::subtitleTv.isInitialized) subtitleTv.text = formatActiveModelLabel(withArrow = true)
+        if (::drawerController.isInitialized) drawerController.updateModelSubtitle(formatActiveModelLabel(withArrow = false))
+    }
+
+    override fun onDestroy() {
+        cancelActiveChatStream()
+        super.onDestroy()
     }
 
     override fun onResume() {
@@ -1458,6 +1530,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startNewSession() {
+        cancelActiveChatStream()
         activeTypewriter?.cancel()
         activeLiveHeaderTv = null
         activeLiveBodyTv = null
@@ -1472,6 +1545,7 @@ class MainActivity : AppCompatActivity() {
     private fun selectSession(sessionId: String) {
         if (sessionId == activeSessionId) return
         val target = ChatHistoryStore.getSession(this, sessionId) ?: return
+        cancelActiveChatStream()
         activeTypewriter?.cancel()
         activeLiveHeaderTv = null
         activeLiveBodyTv = null
@@ -1485,6 +1559,7 @@ class MainActivity : AppCompatActivity() {
     private fun performDeleteSession(sessionId: String) {
         ChatHistoryStore.deleteSession(this, sessionId)
         if (sessionId == activeSessionId) {
+            cancelActiveChatStream()
             activeTypewriter?.cancel()
             activeLiveHeaderTv = null
             activeLiveBodyTv = null
@@ -1503,12 +1578,20 @@ class MainActivity : AppCompatActivity() {
         if (session.messages.isEmpty()) {
             hasPlaceholderCard = true
             if (!prefs.isSystemScanned) {
-                val scanReport = SystemScanner.scanAndSave(this, prefs)
-                appendAgentCard("Первичное сканирование системы завершено", scanReport)
+                val (_, bodyTv, _) = createAgentCardViews("Первичное сканирование системы...", "Собираю список приложений и параметры экрана...", false)
+                lifecycleScope.launch {
+                    val scanReport = withContext(Dispatchers.IO) { SystemScanner.scanAndSave(this@MainActivity, prefs) }
+                    if (!isFinishing && !isDestroyed && hasPlaceholderCard) {
+                        bodyTv.text = scanReport
+                        (bodyTv.parent as? LinearLayout)?.let { card ->
+                            (card.getChildAt(0) as? TextView)?.text = "Первичное сканирование системы завершено"
+                        }
+                    }
+                }
             } else {
                 appendAgentCard(
                     "Готов к работе",
-                    "Переключай режим иконкой слева внизу: значок с галстуком — Агент (управляет смартфоном), иконка диалога — Чат с Gemini. Нажми на любое сообщение для действий или удерживай для выбора нескольких."
+                    "Переключай режим иконкой слева внизу: значок с галстуком — Агент (управляет смартфоном), иконка диалога — прямой Чат с ИИ. Нажми на любое сообщение для действий или удерживай для выбора нескольких."
                 )
             }
             return
@@ -1983,34 +2066,7 @@ class MainActivity : AppCompatActivity() {
             origX.coerceIn(dp(16), contentRoot.width - menuW - dp(16))
         }
 
-        val snapHolder: View = try {
-            val bw = item.bubbleView.width
-            val bh = item.bubbleView.height
-            if (bw > 0 && bh > 0) {
-                val bmp = android.graphics.Bitmap.createBitmap(bw, bh, android.graphics.Bitmap.Config.ARGB_8888)
-                val canvas = android.graphics.Canvas(bmp)
-                item.bubbleView.draw(canvas)
-                val iv = ImageView(this).apply {
-                    setImageBitmap(bmp)
-                    scaleType = ImageView.ScaleType.FIT_XY
-                    layoutParams = ViewGroup.LayoutParams(bw, bh)
-                }
-                if (needsScroll) {
-                    ScrollView(this).apply {
-                        isVerticalScrollBarEnabled = false
-                        addView(iv)
-                    }
-                } else {
-                    iv
-                }
-            } else {
-                previewHolder
-            }
-        } catch (_: Exception) {
-            previewHolder
-        }
-
-        snapHolder.layoutParams = FrameLayout.LayoutParams(
+        previewHolder.layoutParams = FrameLayout.LayoutParams(
             origW,
             if (needsScroll) previewH else ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply {
@@ -2025,11 +2081,11 @@ class MainActivity : AppCompatActivity() {
         focusHiddenBubble = item.bubbleView
         item.bubbleView.alpha = 0f
 
-        focusOverlay.addView(snapHolder)
+        focusOverlay.addView(previewHolder)
         focusOverlay.addView(menuCard)
 
-        snapHolder.translationY = (origY - targetBubbleY).toFloat()
-        snapHolder.animate()
+        previewHolder.translationY = (origY - targetBubbleY).toFloat()
+        previewHolder.animate()
             .translationY(0f)
             .scaleX(1.015f)
             .scaleY(1.015f)
@@ -2079,96 +2135,6 @@ class MainActivity : AppCompatActivity() {
                 focusOverlay.visibility = View.GONE
             }
             .start()
-    }
-
-    private fun showAttachPopup(anchor: View) {
-        hideKeyboard()
-        val card = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(6), dp(6), dp(6), dp(6))
-            background = GradientDrawable().apply {
-                setColor(pal.surfaceContainerHigh)
-                cornerRadius = dp(20).toFloat()
-                setStroke(dp(1), pal.outlineVariant)
-            }
-            elevation = dp(12).toFloat()
-        }
-        var popup: PopupWindow? = null
-
-        fun addAttachOption(iconRes: Int, title: String, onPick: () -> Unit) {
-            val row = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(14), dp(11), dp(18), dp(11))
-                background = GradientDrawable().apply {
-                    setColor(pal.surfaceContainer)
-                    cornerRadius = dp(14).toFloat()
-                }
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { bottomMargin = dp(4) }
-                applySpringTouch(this)
-                setOnClickListener {
-                    popup?.dismiss()
-                    onPick()
-                }
-            }
-            row.addView(ImageView(this).apply {
-                setImageResource(iconRes)
-                setColorFilter(pal.primary)
-                layoutParams = LinearLayout.LayoutParams(dp(20), dp(20)).apply { marginEnd = dp(10) }
-            })
-            row.addView(TextView(this).apply {
-                text = title
-                textSize = 14f
-                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-                setTextColor(pal.onSurface)
-            })
-            card.addView(row)
-        }
-
-        addAttachOption(R.drawable.ic_attach_photo, "Фото / Галерея") {
-            try {
-                pickImagesLauncher.launch(arrayOf("image/*"))
-            } catch (_: Exception) {
-                Toast.makeText(this, "Не удалось открыть галерею", Toast.LENGTH_SHORT).show()
-            }
-        }
-        addAttachOption(R.drawable.ic_attach_camera, "Камера") {
-            try {
-                val (uri, file) = AttachmentManager.createTempCameraTarget(this)
-                pendingCameraFile = file
-                takePhotoLauncher.launch(uri)
-            } catch (_: Exception) {
-                pendingCameraFile = null
-                Toast.makeText(this, "Камера недоступна", Toast.LENGTH_SHORT).show()
-            }
-        }
-        addAttachOption(R.drawable.ic_attach_file, "Файл / Документ") {
-            try {
-                pickFilesLauncher.launch(arrayOf("*/*"))
-            } catch (_: Exception) {
-                Toast.makeText(this, "Не удалось открыть выбор файлов", Toast.LENGTH_SHORT).show()
-            }
-        }
-
-        card.measure(
-            View.MeasureSpec.makeMeasureSpec(dp(260), View.MeasureSpec.AT_MOST),
-            View.MeasureSpec.makeMeasureSpec(dp(300), View.MeasureSpec.AT_MOST)
-        )
-        popup = PopupWindow(
-            card,
-            card.measuredWidth.coerceAtLeast(dp(200)),
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            true
-        ).apply {
-            isOutsideTouchable = true
-            elevation = dp(12).toFloat()
-            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-        }
-        val yOff = -(anchor.height + card.measuredHeight + dp(10))
-        popup.showAsDropDown(anchor, 0, yOff)
     }
 
     private fun importAttachmentUris(uris: List<Uri>) {
@@ -2240,7 +2206,7 @@ class MainActivity : AppCompatActivity() {
                         FrameLayout.LayoutParams.MATCH_PARENT
                     )
                 }
-                AttachmentManager.loadThumbnail(att.localPath, 200)?.let { iv.setImageBitmap(it) }
+                loadThumbAsync(iv, att.localPath, 200)
                 thumbBox.addView(iv)
                 itemWrap.addView(thumbBox)
             } else {
@@ -2396,12 +2362,7 @@ class MainActivity : AppCompatActivity() {
                                 FrameLayout.LayoutParams.MATCH_PARENT
                             )
                         }
-                        val bmp = AttachmentManager.loadThumbnail(att.localPath, 420)
-                        if (bmp != null) {
-                            iv.setImageBitmap(bmp)
-                        } else {
-                            iv.setBackgroundColor(pal.surfaceContainer)
-                        }
+                        loadThumbAsync(iv, att.localPath, 420, pal.surfaceContainer)
                         holder.addView(iv)
                         imgRow.addView(holder)
                     }
@@ -2682,7 +2643,7 @@ class MainActivity : AppCompatActivity() {
                         FrameLayout.LayoutParams.WRAP_CONTENT
                     )
                 }
-                AttachmentManager.loadThumbnail(att.localPath, 720)?.let { iv.setImageBitmap(it) }
+                loadThumbAsync(iv, att.localPath, 720)
                 holder.addView(iv)
                 box.addView(holder)
             }
@@ -2741,12 +2702,16 @@ class MainActivity : AppCompatActivity() {
                     cornerRadius = dp(12).toFloat()
                 }
                 setOnClickListener {
-                    val saved = AttachmentManager.saveToPublicStorage(this@MainActivity, att)
-                    Toast.makeText(
-                        this@MainActivity,
-                        if (saved != null) "Сохранено: $saved" else "Не удалось сохранить файл",
-                        Toast.LENGTH_SHORT
-                    ).show()
+                    lifecycleScope.launch {
+                        val saved = withContext(Dispatchers.IO) { AttachmentManager.saveToPublicStorage(this@MainActivity, att) }
+                        if (!isFinishing && !isDestroyed) {
+                            Toast.makeText(
+                                this@MainActivity,
+                                if (saved != null) "Сохранено: $saved" else "Не удалось сохранить файл",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    }
                 }
             }
             chip.addView(saveBtn)
@@ -2761,7 +2726,8 @@ class MainActivity : AppCompatActivity() {
         body: String,
         showCopyLogs: Boolean,
         initialFrozenLogs: String? = null,
-        animate: Boolean = true
+        animate: Boolean = true,
+        isDirectChat: Boolean = false
     ): Triple<TextView, TextView, (String) -> Unit> {
         var frozenLogsSnapshot: String? = initialFrozenLogs
         val row = LinearLayout(this).apply {
@@ -2828,9 +2794,8 @@ class MainActivity : AppCompatActivity() {
             getBody = { bodyTv.text?.toString().orEmpty() },
             hasLogs = showCopyLogs,
             getLogs = {
-                val curHeader = headerTv.text?.toString().orEmpty()
                 frozenLogsSnapshot?.takeIf { it.isNotBlank() }
-                    ?: if (curHeader == "Gemini" || curHeader == "Ошибка Gemini") {
+                    ?: if (isDirectChat) {
                         GeminiChatClient.getLiveLogSnapshot()
                             .ifBlank { "Логи чата ещё пусты (запрос выполняется)" }
                     } else {
@@ -2901,7 +2866,13 @@ class MainActivity : AppCompatActivity() {
 
     private fun startOverlayIfPermitted() {
         if (Settings.canDrawOverlays(this)) {
-            startForegroundService(Intent(this, OverlayService::class.java))
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    startForegroundService(Intent(this, OverlayService::class.java))
+                } else {
+                    startService(Intent(this, OverlayService::class.java))
+                }
+            } catch (_: Exception) {}
         }
     }
 

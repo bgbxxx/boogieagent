@@ -53,6 +53,11 @@ data class AgentAction(
 
 object AgentState {
     private val logLock = Any()
+    private const val MAX_DETAILED_LOG_LINES = 1200
+    private val tsFmt = object : ThreadLocal<java.text.SimpleDateFormat>() {
+        override fun initialValue() = java.text.SimpleDateFormat("HH:mm:ss.SSS", java.util.Locale.getDefault())
+    }
+    private fun nowTs(): String = tsFmt.get()!!.format(java.util.Date())
 
     private val _status = MutableStateFlow(Status.IDLE)
     val status: StateFlow<Status> = _status
@@ -143,10 +148,11 @@ object AgentState {
 
     fun addLog(entry: String, techDetail: String? = null) {
         _currentStepText.value = entry
-        val ts = java.text.SimpleDateFormat("HH:mm:ss.SSS", java.util.Locale.getDefault()).format(java.util.Date())
+        val ts = nowTs()
         val detailLine = if (!techDetail.isNullOrBlank()) "[$ts] $entry | $techDetail" else "[$ts] $entry"
         synchronized(logLock) {
             detailedActionLog.add(detailLine)
+            if (detailedActionLog.size > MAX_DETAILED_LOG_LINES) detailedActionLog.removeAt(0)
             _detailedLogs.value = detailedActionLog.toList()
 
             val isWait = isWaitLogEntry(entry)
@@ -167,9 +173,10 @@ object AgentState {
     }
 
     fun addDetailedOnly(detail: String) {
-        val ts = java.text.SimpleDateFormat("HH:mm:ss.SSS", java.util.Locale.getDefault()).format(java.util.Date())
+        val ts = nowTs()
         synchronized(logLock) {
             detailedActionLog.add("[$ts] $detail")
+            if (detailedActionLog.size > MAX_DETAILED_LOG_LINES) detailedActionLog.removeAt(0)
             _detailedLogs.value = detailedActionLog.toList()
         }
     }

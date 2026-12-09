@@ -1,15 +1,17 @@
 package com.boogie.agent
 
 import android.content.Context
+import org.json.JSONArray
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
 class PrefsManager(context: Context) {
-    private val prefs = context.getSharedPreferences("boogie_agent_prefs", Context.MODE_PRIVATE)
-    private val keyIndex = AtomicInteger(0)
+    private val prefs = context.applicationContext.getSharedPreferences("boogie_agent_prefs", Context.MODE_PRIVATE)
 
     companion object {
         private val providerKeyCursors = ConcurrentHashMap<String, AtomicInteger>()
+        private const val KEY_CUSTOM_ENDPOINTS_JSON = "custom_endpoints_json"
+        private const val KEY_ACTIVE_CUSTOM_ID = "active_custom_endpoint_id"
     }
 
     var apiKeysRaw: String
@@ -24,6 +26,10 @@ class PrefsManager(context: Context) {
         get() = prefs.getString("custom_provider_base_url", "") ?: ""
         set(value) = prefs.edit().putString("custom_provider_base_url", value.trim()).apply()
 
+    var activeCustomEndpointId: String
+        get() = prefs.getString(KEY_ACTIVE_CUSTOM_ID, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_ACTIVE_CUSTOM_ID, value.trim()).apply()
+
     var activeProvider: AiProvider
         get() = AiProvider.fromId(activeProviderId)
         set(value) {
@@ -37,6 +43,129 @@ class PrefsManager(context: Context) {
     var excludedAutoProvidersRaw: String
         get() = prefs.getString("excluded_auto_providers", "") ?: ""
         set(value) = prefs.edit().putString("excluded_auto_providers", value).apply()
+
+    fun getCustomEndpoints(): List<CustomEndpoint> {
+        val raw = prefs.getString(KEY_CUSTOM_ENDPOINTS_JSON, "") ?: ""
+        if (raw.isNotBlank()) {
+            return try {
+                val arr = JSONArray(raw)
+                val out = mutableListOf<CustomEndpoint>()
+                for (i in 0 until arr.length()) {
+                    arr.optJSONObject(i)?.let { CustomEndpoint.fromJson(it) }?.let { out.add(it) }
+                }
+                out
+            } catch (_: Exception) {
+                emptyList()
+            }
+        }
+        // Автомиграция со старого одиночного слота Свой API
+        val legacyUrl = customProviderBaseUrl.trim()
+        val legacyKeys = (prefs.getString("api_keys_custom", "") ?: "")
+            .lines().map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (legacyUrl.isNotEmpty() || legacyKeys.isNotEmpty()) {
+            val legacyModel = (prefs.getString("model_name_custom", AiProvider.CUSTOM.defaultModel) ?: AiProvider.CUSTOM.defaultModel)
+                .trim().ifEmpty { AiProvider.CUSTOM.defaultModel }
+            val legacyScanned = (prefs.getString("scanned_models_custom", "") ?: "")
+                .split(",", "\n").map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+            val migrated = CustomEndpoint(
+                id = "custom_migrated_1",
+                name = CustomEndpoint.deriveNameFromUrl(legacyUrl),
+                baseUrl = legacyUrl,
+                apiKey = legacyKeys.firstOrNull().orEmpty(),
+                defaultModel = legacyModel,
+                scannedModels = legacyScanned,
+                enabledInAuto = !isProviderExcludedFromAuto(AiProvider.CUSTOM)
+            )
+            saveCustomEndpoints(listOf(migrated))
+            activeCustomEndpointId = migrated.id
+            return listOf(migrated)
+        }
+        return emptyList()
+    }
+
+    fun saveCustomEndpoints(list: List<CustomEndpoint>) {
+        val arr = JSONArray()
+        list.forEach { arr.put(it.toJson(includeApiKey = true)) }
+        prefs.edit().putString(KEY_CUSTOM_ENDPOINTS_JSON, arr.toString()).apply()
+        val curId = activeCustomEndpointId
+        val active = list.firstOrNull { it.id == curId } ?: list.firstOrNull()
+        activeCustomEndpointId = active?.id.orEmpty()
+        syncLegacyCustomFields(active)
+    }
+
+    fun upsertCustomEndpoint(ep: CustomEndpoint, makeActive: Boolean = false) {
+        val list = getCustomEndpoints().toMutableList()
+        val idx = list.indexOfFirst { it.id == ep.id }
+        if (idx >= 0) list[idx] = ep else list.add(ep)
+        if (makeActive || activeCustomEndpointId.isBlank() || list.size == 1) {
+            activeCustomEndpointId = ep.id
+        }
+        saveCustomEndpoints(list)
+    }
+
+    fun deleteCustomEndpoint(id: String) {
+        val updated = getCustomEndpoints().filter { it.id != id }
+        if (activeCustomEndpointId == id) {
+            activeCustomEndpointId = updated.firstOrNull()?.id.orEmpty()
+        }
+        saveCustomEndpoints(updated)
+    }
+
+    fun getActiveCustomEndpoint(): CustomEndpoint? {
+        val list = getCustomEndpoints()
+        if (list.isEmpty()) return null
+        val id = activeCustomEndpointId
+        return list.firstOrNull { it.id == id } ?: list.first()
+    }
+
+    fun setActiveCustomEndpoint(id: String) {
+        val list = getCustomEndpoints()
+        val target = list.firstOrNull { it.id == id } ?: return
+        activeCustomEndpointId = target.id
+        syncLegacyCustomFields(target)
+    }
+
+    private fun syncLegacyCustomFields(active: CustomEndpoint?) {
+        val ed = prefs.edit()
+        if (active == null) {
+            ed.putString("custom_provider_base_url", "")
+            ed.putString("api_keys_custom", "")
+            ed.putString("scanned_models_custom", "")
+        } else {
+            ed.putString("custom_provider_base_url", active.baseUrl.trim())
+            ed.putString("api_keys_custom", active.apiKey.trim())
+            ed.putString("model_name_custom", active.defaultModel.trim().ifEmpty { AiProvider.CUSTOM.defaultModel })
+            ed.putString("scanned_models_custom", active.scannedModels.joinToString(","))
+        }
+        ed.apply()
+    }
+
+    fun getCustomEndpointsForRouting(isPrimaryProvider: Boolean): List<CustomEndpoint> {
+        val allReady = getCustomEndpoints().filter { it.isReady() }
+        if (allReady.isEmpty()) return emptyList()
+        val active = getActiveCustomEndpoint()?.takeIf { it.isReady() }
+        val result = mutableListOf<CustomEndpoint>()
+        if (isPrimaryProvider && active != null) {
+            result.add(active)
+        }
+        if (autoSwitchProvider) {
+            for (ep in allReady) {
+                if (ep.enabledInAuto && result.none { it.id == ep.id }) {
+                    result.add(ep)
+                }
+            }
+        }
+        return result
+    }
+
+    fun getActiveProviderDisplayLabel(): String {
+        val prov = activeProvider
+        return if (prov == AiProvider.CUSTOM) {
+            getActiveCustomEndpoint()?.name?.takeIf { it.isNotBlank() } ?: prov.shortName
+        } else {
+            prov.shortName
+        }
+    }
 
     fun getExcludedAutoProviders(): Set<AiProvider> {
         return excludedAutoProvidersRaw
@@ -74,11 +203,21 @@ class PrefsManager(context: Context) {
     }
 
     fun getProviderKeysList(provider: AiProvider): List<String> {
+        if (provider == AiProvider.CUSTOM) {
+            return getCustomEndpoints().filter { it.isReady() }.map { it.apiKey.trim() }.distinct()
+        }
         return getProviderKeysRaw(provider)
             .lines()
             .map { it.trim() }
             .filter { it.isNotEmpty() }
             .distinct()
+    }
+
+    fun isProviderReady(provider: AiProvider): Boolean {
+        if (provider == AiProvider.CUSTOM) {
+            return getCustomEndpoints().any { it.isReady() }
+        }
+        return getProviderKeysList(provider).isNotEmpty()
     }
 
     fun getNextProviderApiKey(provider: AiProvider): String? {
@@ -90,14 +229,21 @@ class PrefsManager(context: Context) {
     }
 
     fun getConfiguredProviders(): List<AiProvider> {
-        return AiProvider.values().filter { getProviderKeysList(it).isNotEmpty() }
+        return AiProvider.values().filter { isProviderReady(it) }
     }
 
     fun getTotalConfiguredKeysCount(): Int {
-        return AiProvider.values().sumOf { getProviderKeysList(it).size }
+        return AiProvider.values().sumOf { prov ->
+            if (prov == AiProvider.CUSTOM) getCustomEndpoints().count { it.isReady() }
+            else getProviderKeysList(prov).size
+        }
     }
 
     fun getProviderModel(provider: AiProvider): String {
+        if (provider == AiProvider.CUSTOM) {
+            return getActiveCustomEndpoint()?.defaultModel?.trim()?.ifEmpty { provider.defaultModel }
+                ?: (prefs.getString("model_name_custom", provider.defaultModel) ?: provider.defaultModel).trim().ifEmpty { provider.defaultModel }
+        }
         return if (provider == AiProvider.GEMINI) {
             modelName.trim().ifEmpty { provider.defaultModel }
         } else {
@@ -109,6 +255,15 @@ class PrefsManager(context: Context) {
 
     fun setProviderModel(provider: AiProvider, model: String) {
         val clean = model.trim().ifEmpty { provider.defaultModel }
+        if (provider == AiProvider.CUSTOM) {
+            val act = getActiveCustomEndpoint()
+            if (act != null) {
+                upsertCustomEndpoint(act.copy(defaultModel = clean))
+            } else {
+                prefs.edit().putString("model_name_custom", clean).apply()
+            }
+            return
+        }
         if (provider == AiProvider.GEMINI) {
             modelName = clean
         } else {
@@ -119,13 +274,16 @@ class PrefsManager(context: Context) {
     fun getProviderCandidateOrder(): List<AiProvider> {
         val active = activeProvider
         val result = mutableListOf<AiProvider>()
-        if (getProviderKeysList(active).isNotEmpty()) {
+        if (isProviderReady(active)) {
             result.add(active)
         }
         if (autoSwitchProvider) {
             val excluded = getExcludedAutoProviders()
             for (p in AiProvider.values()) {
-                if (p != active && p !in excluded && getProviderKeysList(p).isNotEmpty()) {
+                if (p != active && p !in excluded && isProviderReady(p)) {
+                    if (p == AiProvider.CUSTOM && getCustomEndpoints().none { it.isReady() && it.enabledInAuto }) {
+                        continue
+                    }
                     result.add(p)
                 }
             }
@@ -184,6 +342,9 @@ class PrefsManager(context: Context) {
     fun setScannedModelsList(models: List<String>) = setScannedModelsList(AiProvider.GEMINI, models)
 
     fun getScannedModelsList(provider: AiProvider): List<String> {
+        if (provider == AiProvider.CUSTOM) {
+            return getActiveCustomEndpoint()?.scannedModels.orEmpty()
+        }
         val raw = if (provider == AiProvider.GEMINI) {
             scannedModelsRaw
         } else {
@@ -197,7 +358,17 @@ class PrefsManager(context: Context) {
     }
 
     fun setScannedModelsList(provider: AiProvider, models: List<String>) {
-        val joined = models.map { it.trim() }.filter { it.isNotEmpty() }.distinct().joinToString(",")
+        val cleaned = models.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (provider == AiProvider.CUSTOM) {
+            val act = getActiveCustomEndpoint()
+            if (act != null) {
+                upsertCustomEndpoint(act.copy(scannedModels = cleaned))
+            } else {
+                prefs.edit().putString("scanned_models_custom", cleaned.joinToString(",")).apply()
+            }
+            return
+        }
+        val joined = cleaned.joinToString(",")
         if (provider == AiProvider.GEMINI) {
             scannedModelsRaw = joined
         } else {
@@ -223,6 +394,7 @@ class PrefsManager(context: Context) {
 
     init {
         AgentState.hideWaitsInReport = hideWaitsInReport
+        GeminiKeyValidator.attachPrefs(prefs)
     }
 
     fun applyMemoryUpdate(rawUpdate: String): String {
@@ -255,12 +427,8 @@ class PrefsManager(context: Context) {
         return apiKeysRaw.lines()
             .map { it.trim() }
             .filter { it.isNotEmpty() }
+            .distinct()
     }
 
-    fun getNextApiKey(): String? {
-        val keys = getApiKeysList()
-        if (keys.isEmpty()) return null
-        val idx = Math.floorMod(keyIndex.getAndIncrement(), keys.size)
-        return keys[idx]
-    }
+    fun getNextApiKey(): String? = getNextProviderApiKey(AiProvider.GEMINI)
 }

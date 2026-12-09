@@ -41,14 +41,18 @@ class ApiKeysActivity : AppCompatActivity() {
     private lateinit var keysListContainer: LinearLayout
 
     private val validationCache = linkedMapOf<String, KeyValidationResult>()
+    private fun cacheKey(prov: AiProvider, key: String): String = "${prov.id}|$key"
     private var isListExpanded: Boolean = true
     private var isCheckingAll: Boolean = false
     private var pendingClipboardCheckFromIntent: Boolean = false
     private var selectedProvider: AiProvider = AiProvider.GEMINI
     private var providerChipsRow: LinearLayout? = null
     private var makeActiveProvBtn: TextView? = null
-    private var customUrlCard: LinearLayout? = null
-    private var customUrlInput: EditText? = null
+    private var actionsCardRef: LinearLayout? = null
+    private var listCardRef: LinearLayout? = null
+    private var customEndpointsCard: LinearLayout? = null
+    private var customEndpointsList: LinearLayout? = null
+    private var customEndpointsSubtitleTv: TextView? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -123,6 +127,7 @@ class ApiKeysActivity : AppCompatActivity() {
 
         // Карточка действий (автополучение + ручное добавление + проверка)
         val actionsCard = makeCard()
+        actionsCardRef = actionsCard
         actionsCard.addView(TextView(this).apply {
             text = "Добавление и проверка"
             textSize = 13.5f
@@ -218,57 +223,51 @@ class ApiKeysActivity : AppCompatActivity() {
         providerCard.addView(provScroll)
         content.addView(providerCard, 0)
 
-        val urlCard = makeCard().apply {
+        val customCard = makeCard().apply {
             visibility = if (selectedProvider == AiProvider.CUSTOM) View.VISIBLE else View.GONE
         }
-        urlCard.addView(TextView(this).apply {
-            text = "Base URL (OpenAI-совместимый API)"
-            textSize = 14f
+        val customHdr = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, dp(4))
+        }
+        val customHdrCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(8)
+            }
+        }
+        customHdrCol.addView(TextView(this).apply {
+            text = "Свои OpenAI-совместимые API"
+            textSize = 14.5f
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             setTextColor(pal.onSurface)
-            setPadding(0, 0, 0, dp(6))
         })
-        val urlInput = EditText(this).apply {
-            hint = "https://api.example.com/v1"
-            setText(prefs.customProviderBaseUrl)
-            setTextColor(pal.onSurface)
-            setHintTextColor(pal.onSurfaceVariant)
-            textSize = 13.5f
-            typeface = Typeface.MONOSPACE
-            isSingleLine = true
-            setPadding(dp(12), dp(9), dp(12), dp(9))
-            background = GradientDrawable().apply {
-                setColor(pal.surfaceContainerHigh)
-                cornerRadius = dp(14).toFloat()
-                setStroke(dp(1), pal.outlineVariant)
-            }
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(8) }
+        customEndpointsSubtitleTv = TextView(this).apply {
+            text = "UnoRouter, AnyAPI, Kilo Gateway, локальный сервер и др."
+            textSize = 12f
+            setTextColor(pal.onSurfaceVariant)
         }
-        urlCard.addView(urlInput)
-        urlCard.addView(makePill("Сохранить Base URL", pal.primary, pal.onPrimary).apply {
-            gravity = Gravity.END
+        customHdrCol.addView(customEndpointsSubtitleTv)
+        customHdr.addView(customHdrCol)
+        customHdr.addView(makePill("+ Добавить", pal.primary, pal.onPrimary).apply {
             textSize = 12.5f
-            setPadding(dp(14), dp(8), dp(14), dp(8))
-            setOnClickListener {
-                val cleaned = urlInput.text.toString().trim()
-                prefs.customProviderBaseUrl = cleaned
-                val eff = AiProvider.CUSTOM.effectiveBaseUrl(prefs)
-                Toast.makeText(
-                    this@ApiKeysActivity,
-                    if (eff.isNotEmpty()) "Сохранён URL: $eff" else "Base URL очищен",
-                    Toast.LENGTH_SHORT
-                ).show()
-            }
+            setPadding(dp(12), dp(7), dp(12), dp(7))
+            setOnClickListener { showCustomEndpointDialog(null) }
         })
-        customUrlCard = urlCard
-        customUrlInput = urlInput
-        content.addView(urlCard, 1)
+        customCard.addView(customHdr)
+
+        customEndpointsList = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(10), 0, 0)
+        }
+        customCard.addView(customEndpointsList)
+        customEndpointsCard = customCard
+        content.addView(customCard, 1)
 
         // Карточка сворачиваемого списка ключей
         val listCard = makeCard()
+        listCardRef = listCard
         val collapseHeader = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -362,15 +361,27 @@ class ApiKeysActivity : AppCompatActivity() {
 
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return
+        val provId = intent.getStringExtra(EXTRA_PROVIDER_ID)?.trim().orEmpty()
+        if (provId.isNotEmpty()) {
+            intent.removeExtra(EXTRA_PROVIDER_ID)
+            selectedProvider = AiProvider.fromId(provId)
+        }
         val captured = intent.getStringExtra(EXTRA_CAPTURED_KEY)?.trim().orEmpty()
         if (captured.isNotEmpty()) {
             intent.removeExtra(EXTRA_CAPTURED_KEY)
+            if (captured.startsWith("AIza") || captured.startsWith("AQ.")) {
+                selectedProvider = AiProvider.GEMINI
+            }
             AgentState.pendingCapturedKey = captured
             consumePendingCapturedKey()
         }
         if (intent.getBooleanExtra(EXTRA_READ_CLIPBOARD, false)) {
             intent.removeExtra(EXTRA_READ_CLIPBOARD)
             pendingClipboardCheckFromIntent = true
+        }
+        if (::autoBtn.isInitialized) {
+            updateAutoButtonState()
+            refreshUi()
         }
     }
 
@@ -380,6 +391,9 @@ class ApiKeysActivity : AppCompatActivity() {
         AgentState.pendingCapturedKey = ""
         AgentState.awaitingClipboardKey = false
         AgentState.isKeyProvisioningActive = false
+        if (captured.startsWith("AIza") || captured.startsWith("AQ.")) {
+            selectedProvider = AiProvider.GEMINI
+        }
         if (AgentState.status.value == Status.PROVISIONING_KEY || AgentState.status.value == Status.PAUSED) {
             AgentState.setStatus(Status.IDLE, "Готов к работе")
         }
@@ -421,6 +435,10 @@ class ApiKeysActivity : AppCompatActivity() {
         }
 
         if (selectedProvider != AiProvider.GEMINI) {
+            if (selectedProvider.keysPageUrl.isBlank()) {
+                Toast.makeText(this, "Для «Свой API» укажи Base URL выше и добавь ключ кнопкой «+ Вручную»", Toast.LENGTH_LONG).show()
+                return
+            }
             AgentState.awaitingClipboardKey = true
             try {
                 val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse(selectedProvider.keysPageUrl)).apply {
@@ -492,12 +510,21 @@ class ApiKeysActivity : AppCompatActivity() {
     private fun updateAutoButtonState() {
         if (!::autoBtn.isInitialized) return
         if (selectedProvider != AiProvider.GEMINI) {
+            if (selectedProvider.keysPageUrl.isBlank()) {
+                autoBtn.visibility = View.GONE
+                autoHintTv.visibility = View.GONE
+                return
+            }
+            autoBtn.visibility = View.VISIBLE
+            autoHintTv.visibility = View.VISIBLE
             autoBtn.text = "Открыть ${selectedProvider.displayName} (Автоподхват)"
             autoBtn.setTextColor(pal.onPrimary)
             (autoBtn.background as? GradientDrawable)?.setColor(pal.primary)
             autoHintTv.text = "Откроет страницу ключей ${selectedProvider.shortName} в браузере — скопируй ключ (${selectedProvider.keyHint}) и вернись в Niobi."
             return
         }
+        autoBtn.visibility = View.VISIBLE
+        autoHintTv.visibility = View.VISIBLE
         val provisioning = AgentState.isKeyProvisioningActive || AgentState.status.value == Status.PROVISIONING_KEY
         val isPaused = provisioning && AgentState.status.value == Status.PAUSED
         val hasAcc = AgentAccessibilityService.instance != null
@@ -523,11 +550,13 @@ class ApiKeysActivity : AppCompatActivity() {
     }
 
     private fun addKeysAndValidate(candidates: List<String>, sourceLabel: String) {
-        val current = prefs.getProviderKeysList(selectedProvider).toMutableList()
+        val prov = selectedProvider
+        val minLen = if (prov == AiProvider.CUSTOM) 4 else 16
+        val current = prefs.getProviderKeysList(prov).toMutableList()
         val added = mutableListOf<String>()
         for (raw in candidates) {
             val clean = raw.trim()
-            if (clean.length >= 16 && clean !in current) {
+            if (clean.length >= minLen && clean !in current) {
                 current.add(clean)
                 added.add(clean)
             }
@@ -536,7 +565,7 @@ class ApiKeysActivity : AppCompatActivity() {
             Toast.makeText(this, "Новых уникальных ключей не найдено", Toast.LENGTH_SHORT).show()
             return
         }
-        prefs.setProviderKeysRaw(selectedProvider, current.joinToString("\n"))
+        prefs.setProviderKeysRaw(prov, current.joinToString("\n"))
         isListExpanded = true
         refreshUi()
 
@@ -547,21 +576,23 @@ class ApiKeysActivity : AppCompatActivity() {
         }
         Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
 
-        added.forEach { validateSingleKey(it) }
+        added.forEach { validateSingleKey(it, prov) }
     }
 
-    private fun validateSingleKey(key: String) {
-        validationCache[key] = KeyValidationResult(key, KeyCheckStatus.CHECKING, "Запрос к ${selectedProvider.shortName} API...")
+    private fun validateSingleKey(key: String, provider: AiProvider = selectedProvider) {
+        val cKey = cacheKey(provider, key)
+        validationCache[cKey] = KeyValidationResult(key, KeyCheckStatus.CHECKING, "Запрос к ${provider.shortName} API...")
         refreshUi()
         lifecycleScope.launch {
-            val result = ProviderKeyValidator.validateKey(selectedProvider, key, prefs)
-            validationCache[key] = result
+            val result = ProviderKeyValidator.validateKey(provider, key, prefs)
+            validationCache[cKey] = result
             refreshUi()
         }
     }
 
     private fun runCheckAllKeys() {
-        val keys = prefs.getProviderKeysList(selectedProvider)
+        val prov = selectedProvider
+        val keys = prefs.getProviderKeysList(prov)
         if (keys.isEmpty()) {
             Toast.makeText(this, "Список ключей пуст", Toast.LENGTH_SHORT).show()
             return
@@ -572,21 +603,21 @@ class ApiKeysActivity : AppCompatActivity() {
         checkAllBtn.alpha = 0.6f
         isListExpanded = true
         keys.forEach { k ->
-            validationCache[k] = KeyValidationResult(k, KeyCheckStatus.CHECKING, "Запрос к ${selectedProvider.shortName} API...")
+            validationCache[cacheKey(prov, k)] = KeyValidationResult(k, KeyCheckStatus.CHECKING, "Запрос к ${prov.shortName} API...")
         }
         refreshUi()
 
         lifecycleScope.launch {
             try {
-                val results = ProviderKeyValidator.validateAll(selectedProvider, keys, prefs) { single ->
-                    validationCache[single.key] = single
+                val results = ProviderKeyValidator.validateAll(prov, keys, prefs) { single ->
+                    validationCache[cacheKey(prov, single.key)] = single
                     refreshUi()
                 }
                 val validCnt = results.count { it.status == KeyCheckStatus.VALID || it.status == KeyCheckStatus.RATE_LIMITED }
                 val invalidCnt = results.count { it.status == KeyCheckStatus.INVALID }
                 val geoCnt = results.count { it.status == KeyCheckStatus.GEO_BLOCKED }
                 val summary = buildString {
-                    append("Рабочих: $validCnt/${results.size}")
+                    append("${prov.shortName}: рабочих $validCnt/${results.size}")
                     if (invalidCnt > 0) append(" • невалидных: $invalidCnt")
                     if (geoCnt > 0) append(" • нужен VPN: $geoCnt")
                 }
@@ -601,20 +632,22 @@ class ApiKeysActivity : AppCompatActivity() {
     }
 
     private fun deleteKey(key: String) {
-        val updated = prefs.getProviderKeysList(selectedProvider).filter { it != key }
-        prefs.setProviderKeysRaw(selectedProvider, updated.joinToString("\n"))
-        validationCache.remove(key)
+        val prov = selectedProvider
+        val updated = prefs.getProviderKeysList(prov).filter { it != key }
+        prefs.setProviderKeysRaw(prov, updated.joinToString("\n"))
+        validationCache.remove(cacheKey(prov, key))
         refreshUi()
         Toast.makeText(this, "Ключ ${GeminiKeyValidator.maskShort(key)} удалён", Toast.LENGTH_SHORT).show()
     }
 
     private fun removeAllInvalidKeys() {
-        val current = prefs.getProviderKeysList(selectedProvider)
-        val invalidSet = current.filter { validationCache[it]?.status == KeyCheckStatus.INVALID }.toSet()
+        val prov = selectedProvider
+        val current = prefs.getProviderKeysList(prov)
+        val invalidSet = current.filter { validationCache[cacheKey(prov, it)]?.status == KeyCheckStatus.INVALID }.toSet()
         if (invalidSet.isEmpty()) return
         val kept = current.filter { it !in invalidSet }
-        prefs.setProviderKeysRaw(selectedProvider, kept.joinToString("\n"))
-        invalidSet.forEach { validationCache.remove(it) }
+        prefs.setProviderKeysRaw(prov, kept.joinToString("\n"))
+        invalidSet.forEach { validationCache.remove(cacheKey(prov, it)) }
         refreshUi()
         Toast.makeText(this, "Удалено невалидных ключей: ${invalidSet.size}", Toast.LENGTH_SHORT).show()
     }
@@ -669,26 +702,28 @@ class ApiKeysActivity : AppCompatActivity() {
             setLineSpacing(dp(2).toFloat(), 1.06f)
             setTextColor(pal.onSurfaceVariant)
         })
-        guideCard.addView(makePill("Открыть ${selectedProvider.shortName} ↗", pal.secondaryContainer, pal.onSecondaryContainer).apply {
-            gravity = Gravity.CENTER
-            textSize = 12.5f
-            setPadding(dp(12), dp(8), dp(12), dp(8))
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(9) }
-            setOnClickListener {
-                try {
-                    startActivity(
-                        Intent(Intent.ACTION_VIEW, Uri.parse(selectedProvider.keysPageUrl)).apply {
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        }
-                    )
-                } catch (_: Exception) {
-                    Toast.makeText(this@ApiKeysActivity, "Не удалось открыть браузер", Toast.LENGTH_SHORT).show()
+        if (selectedProvider.keysPageUrl.isNotBlank()) {
+            guideCard.addView(makePill("Открыть ${selectedProvider.shortName} ↗", pal.secondaryContainer, pal.onSecondaryContainer).apply {
+                gravity = Gravity.CENTER
+                textSize = 12.5f
+                setPadding(dp(12), dp(8), dp(12), dp(8))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(9) }
+                setOnClickListener {
+                    try {
+                        startActivity(
+                            Intent(Intent.ACTION_VIEW, Uri.parse(selectedProvider.keysPageUrl)).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                        )
+                    } catch (_: Exception) {
+                        Toast.makeText(this@ApiKeysActivity, "Не удалось открыть браузер", Toast.LENGTH_SHORT).show()
+                    }
                 }
-            }
-        })
+            })
+        }
         card.addView(guideCard)
 
         card.addView(TextView(this).apply {
@@ -765,7 +800,7 @@ class ApiKeysActivity : AppCompatActivity() {
                 val toAdd = if (extracted.isNotEmpty()) {
                     extracted
                 } else {
-                    raw.lines().map { it.trim() }.filter { it.length >= 16 }
+                    raw.lines().map { it.trim() }.filter { it.length >= if (selectedProvider == AiProvider.CUSTOM) 4 else 16 }
                 }
                 dialog?.dismiss()
                 addKeysAndValidate(toAdd, sourceLabel = "Добавлено вручную")
@@ -791,6 +826,15 @@ class ApiKeysActivity : AppCompatActivity() {
 
     private fun refreshUi() {
         refreshProviderTabsUi()
+        if (selectedProvider == AiProvider.CUSTOM) {
+            val eps = prefs.getCustomEndpoints()
+            topSubtitleTv.text = if (eps.isEmpty()) {
+                "Нет сохранённых шлюзов • нажми «+ Добавить»"
+            } else {
+                "Слотов: ${eps.size} • активный: ${prefs.getActiveCustomEndpoint()?.name ?: "—"}"
+            }
+            return
+        }
         val keys = prefs.getProviderKeysList(selectedProvider)
         topSubtitleTv.text = when (keys.size) {
             0 -> "Ключи не добавлены • добавь вручную или через авторежим"
@@ -800,10 +844,10 @@ class ApiKeysActivity : AppCompatActivity() {
 
         collapseTitleTv.text = "Сохранённые ключи (${keys.size})"
         val validCnt = keys.count {
-            val st = validationCache[it]?.status
+            val st = validationCache[cacheKey(selectedProvider, it)]?.status
             st == KeyCheckStatus.VALID || st == KeyCheckStatus.RATE_LIMITED
         }
-        val invalidCnt = keys.count { validationCache[it]?.status == KeyCheckStatus.INVALID }
+        val invalidCnt = keys.count { validationCache[cacheKey(selectedProvider, it)]?.status == KeyCheckStatus.INVALID }
         collapseSummaryTv.text = when {
             keys.isEmpty() -> "Пока пусто — добавь первый ключ выше"
             validCnt > 0 || invalidCnt > 0 -> "Рабочих: $validCnt • невалидных: $invalidCnt • тап для сворачивания"
@@ -820,7 +864,7 @@ class ApiKeysActivity : AppCompatActivity() {
         keysListContainer.removeAllViews()
         if (keys.isEmpty()) {
             keysListContainer.addView(TextView(this).apply {
-                text = "Нет сохранённых ключей Gemini."
+                text = "Нет сохранённых ключей ${selectedProvider.shortName}."
                 textSize = 13.5f
                 setTextColor(pal.onSurfaceVariant)
                 gravity = Gravity.CENTER
@@ -836,7 +880,7 @@ class ApiKeysActivity : AppCompatActivity() {
     }
 
     private fun buildKeyRow(index: Int, key: String, density: Float): LinearLayout {
-        val res = validationCache[key]
+        val res = validationCache[cacheKey(selectedProvider, key)]
         val status = res?.status ?: KeyCheckStatus.UNKNOWN
 
         val (badgeBg, badgeFg) = when (status) {
@@ -1013,7 +1057,7 @@ class ApiKeysActivity : AppCompatActivity() {
         AiProvider.values().forEach { prov ->
             val isSel = prov == selectedProvider
             val isActive = prov == prefs.activeProvider
-            val cnt = prefs.getProviderKeysList(prov).size
+            val cnt = if (prov == AiProvider.CUSTOM) prefs.getCustomEndpoints().count { it.isReady() } else prefs.getProviderKeysList(prov).size
             val label = buildString {
                 if (isActive) append("● ")
                 append(prov.shortName)
@@ -1055,13 +1099,11 @@ class ApiKeysActivity : AppCompatActivity() {
             }
             row.addView(chip)
         }
-        customUrlCard?.visibility = if (selectedProvider == AiProvider.CUSTOM) View.VISIBLE else View.GONE
-        customUrlInput?.let { inp ->
-            val cur = prefs.customProviderBaseUrl
-            if (inp.text.toString().trim() != cur && !inp.hasFocus()) {
-                inp.setText(cur)
-            }
-        }
+        val isCustom = selectedProvider == AiProvider.CUSTOM
+        customEndpointsCard?.visibility = if (isCustom) View.VISIBLE else View.GONE
+        actionsCardRef?.visibility = if (isCustom) View.GONE else View.VISIBLE
+        listCardRef?.visibility = if (isCustom) View.GONE else View.VISIBLE
+        if (isCustom) refreshCustomEndpointsUi()
         val actBtn = makeActiveProvBtn
         if (actBtn != null) {
             val isAct = selectedProvider == prefs.activeProvider
@@ -1069,5 +1111,362 @@ class ApiKeysActivity : AppCompatActivity() {
             actBtn.isEnabled = !isAct
             actBtn.alpha = if (isAct) 0.65f else 1f
         }
+    }
+
+    private fun refreshCustomEndpointsUi() {
+        val listBox = customEndpointsList ?: return
+        listBox.removeAllViews()
+        val eps = prefs.getCustomEndpoints()
+        val activeId = prefs.getActiveCustomEndpoint()?.id
+        customEndpointsSubtitleTv?.text = if (eps.isEmpty()) {
+            "Добавь один или несколько шлюзов (UnoRouter, AnyAPI, Kilo и др.)"
+        } else {
+            "Слотов: ${eps.size} • активный участвует основным, отмеченные «Авто» — резервом"
+        }
+        if (eps.isEmpty()) {
+            listBox.addView(TextView(this).apply {
+                text = "Пока нет кастомных API. Нажми «+ Добавить» сверху."
+                textSize = 13.5f
+                setTextColor(pal.onSurfaceVariant)
+                gravity = Gravity.CENTER
+                setPadding(dp(12), dp(14), dp(12), dp(8))
+            })
+            return
+        }
+        val density = resources.displayMetrics.density
+        eps.forEach { ep ->
+            val isAct = ep.id == activeId
+            val cKey = "custom_ep|${ep.id}"
+            val res = validationCache[cKey]
+            val status = res?.status ?: KeyCheckStatus.UNKNOWN
+            val (badgeBg, badgeFg) = when (status) {
+                KeyCheckStatus.VALID -> Color.parseColor("#B5F1CC") to Color.parseColor("#0F3822")
+                KeyCheckStatus.RATE_LIMITED -> Color.parseColor("#FFE4A3") to Color.parseColor("#4D3400")
+                KeyCheckStatus.GEO_BLOCKED -> Color.parseColor("#FFD8B8") to Color.parseColor("#542800")
+                KeyCheckStatus.INVALID -> Color.parseColor("#F2B8B5") to Color.parseColor("#601410")
+                KeyCheckStatus.CHECKING -> pal.secondaryContainer to pal.onSecondaryContainer
+                else -> pal.surfaceContainer to pal.onSurfaceVariant
+            }
+
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(13), dp(11), dp(11), dp(11))
+                background = GradientDrawable().apply {
+                    setColor(pal.surfaceContainerHigh)
+                    cornerRadius = dp(18).toFloat()
+                    setStroke(dp(1), if (isAct) pal.primary else pal.outlineVariant)
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(8) }
+            }
+
+            val topRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            val titleCol = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginEnd = dp(8)
+                }
+            }
+            titleCol.addView(TextView(this).apply {
+                text = if (isAct) "● ${ep.name}" else ep.name
+                textSize = 14.5f
+                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                setTextColor(if (isAct) pal.primary else pal.onSurface)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            })
+            titleCol.addView(TextView(this).apply {
+                text = ep.normalizedBaseUrl().ifEmpty { "Base URL не задан" }
+                textSize = 11.5f
+                typeface = Typeface.MONOSPACE
+                setTextColor(pal.onSurfaceVariant)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.MIDDLE
+            })
+            if (ep.apiKey.isNotBlank()) {
+                titleCol.addView(TextView(this).apply {
+                    setLayerType(View.LAYER_TYPE_SOFTWARE, null)
+                    text = GeminiKeyValidator.formatBlurredKey(ep.apiKey, pal.onSurfaceVariant, density)
+                    textSize = 11.5f
+                    typeface = Typeface.MONOSPACE
+                    setTextColor(pal.onSurfaceVariant)
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.MIDDLE
+                    setPadding(0, dp(2), 0, 0)
+                })
+            }
+            topRow.addView(titleCol)
+
+            val checkBtn = TextView(this).apply {
+                text = "↻"
+                textSize = 16f
+                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                setTextColor(pal.onSecondaryContainer)
+                gravity = Gravity.CENTER
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(pal.secondaryContainer)
+                }
+                layoutParams = LinearLayout.LayoutParams(dp(32), dp(32)).apply { marginEnd = dp(5) }
+                applySpringTouch(this)
+                setOnClickListener { validateCustomEndpointRow(ep) }
+            }
+            val editBtn = LinearLayout(this).apply {
+                gravity = Gravity.CENTER
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(pal.surfaceContainer)
+                }
+                layoutParams = LinearLayout.LayoutParams(dp(32), dp(32)).apply { marginEnd = dp(5) }
+                applySpringTouch(this)
+                setOnClickListener { showCustomEndpointDialog(ep) }
+                addView(ImageView(this@ApiKeysActivity).apply {
+                    setImageResource(R.drawable.ic_edit)
+                    setColorFilter(pal.onSurfaceVariant)
+                    layoutParams = LinearLayout.LayoutParams(dp(15), dp(15))
+                })
+            }
+            val delBtn = LinearLayout(this).apply {
+                gravity = Gravity.CENTER
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(pal.surfaceContainer)
+                }
+                layoutParams = LinearLayout.LayoutParams(dp(32), dp(32))
+                applySpringTouch(this)
+                setOnClickListener {
+                    prefs.deleteCustomEndpoint(ep.id)
+                    validationCache.remove(cKey)
+                    refreshUi()
+                    Toast.makeText(this@ApiKeysActivity, "Слот «${ep.name}» удалён", Toast.LENGTH_SHORT).show()
+                }
+                addView(ImageView(this@ApiKeysActivity).apply {
+                    setImageResource(R.drawable.ic_delete)
+                    setColorFilter(pal.onSurfaceVariant)
+                    layoutParams = LinearLayout.LayoutParams(dp(15), dp(15))
+                })
+            }
+            topRow.addView(checkBtn)
+            topRow.addView(editBtn)
+            topRow.addView(delBtn)
+            card.addView(topRow)
+
+            val chipsRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, dp(8), 0, 0)
+            }
+            chipsRow.addView(makePill(
+                if (isAct) "Выбран ✓" else "Выбрать",
+                if (isAct) pal.primary else pal.surfaceContainer,
+                if (isAct) pal.onPrimary else pal.onSurface
+            ).apply {
+                textSize = 11.5f
+                setPadding(dp(10), dp(5), dp(10), dp(5))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { marginEnd = dp(6) }
+                setOnClickListener {
+                    prefs.setActiveCustomEndpoint(ep.id)
+                    prefs.activeProvider = AiProvider.CUSTOM
+                    refreshUi()
+                    Toast.makeText(this@ApiKeysActivity, "Активный шлюз: ${ep.name}", Toast.LENGTH_SHORT).show()
+                }
+            })
+            chipsRow.addView(makePill(
+                if (ep.enabledInAuto) "Авто ✓" else "Авто ✕",
+                if (ep.enabledInAuto) pal.secondaryContainer else pal.surfaceContainer,
+                if (ep.enabledInAuto) pal.onSecondaryContainer else pal.onSurfaceVariant
+            ).apply {
+                textSize = 11.5f
+                setPadding(dp(10), dp(5), dp(10), dp(5))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { marginEnd = dp(6) }
+                setOnClickListener {
+                    prefs.upsertCustomEndpoint(ep.copy(enabledInAuto = !ep.enabledInAuto))
+                    refreshUi()
+                }
+            })
+            if (status != KeyCheckStatus.UNKNOWN) {
+                chipsRow.addView(TextView(this).apply {
+                    text = status.badgeText
+                    textSize = 11f
+                    typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                    setTextColor(badgeFg)
+                    setPadding(dp(8), dp(3), dp(8), dp(3))
+                    background = GradientDrawable().apply {
+                        setColor(badgeBg)
+                        cornerRadius = dp(10).toFloat()
+                    }
+                })
+            }
+            card.addView(chipsRow)
+
+            val detailStr = res?.detail.orEmpty()
+            if (detailStr.isNotBlank()) {
+                card.addView(TextView(this).apply {
+                    text = detailStr
+                    textSize = 11.5f
+                    setTextColor(pal.onSurfaceVariant)
+                    maxLines = 2
+                    ellipsize = TextUtils.TruncateAt.END
+                    setPadding(0, dp(5), 0, 0)
+                })
+            }
+            listBox.addView(card)
+        }
+    }
+
+    private fun validateCustomEndpointRow(ep: CustomEndpoint) {
+        val cKey = "custom_ep|${ep.id}"
+        validationCache[cKey] = KeyValidationResult(ep.apiKey, KeyCheckStatus.CHECKING, "Запрос к ${ep.name}...")
+        refreshCustomEndpointsUi()
+        lifecycleScope.launch {
+            val res = ProviderKeyValidator.validateCustomEndpoint(ep)
+            validationCache[cKey] = res
+            refreshCustomEndpointsUi()
+        }
+    }
+
+    private fun showCustomEndpointDialog(existing: CustomEndpoint?) {
+        val scrollWrap = ScrollView(this).apply { isVerticalScrollBarEnabled = false }
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(18), dp(18), dp(16))
+            background = GradientDrawable().apply {
+                setColor(pal.bgSurface)
+                cornerRadius = dp(28).toFloat()
+                setStroke(dp(1), pal.outlineVariant)
+            }
+        }
+        card.addView(TextView(this).apply {
+            text = if (existing == null) "Новый OpenAI-совместимый API" else "Редактировать «${existing.name}»"
+            textSize = 18f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setTextColor(pal.onSurface)
+            setPadding(0, 0, 0, dp(10))
+        })
+
+        fun makeInput(hintText: String, initial: String, mono: Boolean = false): EditText {
+            return EditText(this).apply {
+                hint = hintText
+                setText(initial)
+                setTextColor(pal.onSurface)
+                setHintTextColor(pal.onSurfaceVariant)
+                textSize = 13.5f
+                if (mono) typeface = Typeface.MONOSPACE
+                isSingleLine = true
+                setPadding(dp(12), dp(9), dp(12), dp(9))
+                background = GradientDrawable().apply {
+                    setColor(pal.surfaceContainerHigh)
+                    cornerRadius = dp(14).toFloat()
+                    setStroke(dp(1), pal.outlineVariant)
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(10) }
+            }
+        }
+
+        fun addLbl(t: String) {
+            card.addView(TextView(this).apply {
+                text = t
+                textSize = 12f
+                setTextColor(pal.onSurfaceVariant)
+                setPadding(dp(2), 0, dp(2), dp(4))
+            })
+        }
+
+        addLbl("Название (например, UnoRouter, AnyAPI, Kilo):")
+        val nameIn = makeInput("UnoRouter", existing?.name.orEmpty(), mono = false)
+        card.addView(nameIn)
+
+        addLbl("Base URL:")
+        val urlIn = makeInput("https://api.unorouter.com/v1", existing?.baseUrl.orEmpty(), mono = true)
+        card.addView(urlIn)
+
+        addLbl("API-ключ (для бесплатных шлюзов без ключа — любую заглушку от 4 симв.):")
+        val keyIn = makeInput("sk-... или free-key", existing?.apiKey.orEmpty(), mono = true)
+        card.addView(keyIn)
+
+        var dialog: AlertDialog? = null
+        val btnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+            setPadding(0, dp(4), 0, 0)
+        }
+        btnRow.addView(makePill("Ключ из буфера", pal.surfaceContainerHigh, pal.onSurface).apply {
+            textSize = 12f
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = dp(6) }
+            setOnClickListener {
+                val cm = getSystemService(CLIPBOARD_SERVICE) as? ClipboardManager
+                val clipTxt = cm?.primaryClip?.takeIf { it.itemCount > 0 }
+                    ?.getItemAt(0)?.coerceToText(this@ApiKeysActivity)?.toString()?.trim().orEmpty()
+                if (clipTxt.isNotBlank()) {
+                    if (clipTxt.startsWith("http://", ignoreCase = true) || clipTxt.startsWith("https://", ignoreCase = true)) {
+                        urlIn.setText(clipTxt)
+                    } else {
+                        keyIn.setText(clipTxt)
+                    }
+                } else {
+                    Toast.makeText(this@ApiKeysActivity, "Буфер обмена пуст", Toast.LENGTH_SHORT).show()
+                }
+            }
+        })
+        btnRow.addView(makePill("Отмена", pal.surfaceContainerHigh, pal.onSurfaceVariant).apply {
+            textSize = 12f
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = dp(6) }
+            setOnClickListener { dialog?.dismiss() }
+        })
+        btnRow.addView(makePill("Сохранить", pal.primary, pal.onPrimary).apply {
+            textSize = 12.5f
+            setPadding(dp(13), dp(8), dp(13), dp(8))
+            setOnClickListener {
+                val rawUrl = urlIn.text.toString().trim()
+                val normUrl = AiProvider.normalizeCustomBaseUrl(rawUrl)
+                val rawKey = keyIn.text.toString().trim()
+                if (normUrl.isEmpty()) {
+                    Toast.makeText(this@ApiKeysActivity, "Укажи корректный Base URL", Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
+                if (rawKey.length < 4) {
+                    Toast.makeText(this@ApiKeysActivity, "Укажи ключ (минимум 4 символа)", Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
+                val finalName = nameIn.text.toString().trim().ifEmpty { CustomEndpoint.deriveNameFromUrl(normUrl) }
+                val updated = (existing ?: CustomEndpoint(name = finalName, baseUrl = normUrl, apiKey = rawKey)).copy(
+                    name = finalName,
+                    baseUrl = normUrl,
+                    apiKey = rawKey
+                )
+                prefs.upsertCustomEndpoint(updated, makeActive = (existing == null))
+                dialog?.dismiss()
+                refreshUi()
+                validateCustomEndpointRow(updated)
+            }
+        })
+        card.addView(btnRow)
+        scrollWrap.addView(card)
+
+        dialog = AlertDialog.Builder(this).setView(scrollWrap).create()
+        dialog.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+        dialog.show()
     }
 }
