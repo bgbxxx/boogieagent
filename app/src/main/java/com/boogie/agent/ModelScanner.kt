@@ -8,14 +8,16 @@ import java.util.concurrent.TimeUnit
 object ModelScanner {
     private val client = OkHttpClient.Builder()
         .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(14, TimeUnit.SECONDS)
         .build()
 
     private val excludedCommon = listOf(
-        "embedding", "aqa", "tts", "audio", "imagen", "veo",
+        "embedding", "embed", "aqa", "tts", "audio", "imagen", "veo",
         "robotics", "computer-use", "deep-research", "vision-only", "learnlm",
         "transcribe", "nano-banana", "whisper", "moderation", "dall-e",
-        "sora", "realtime", "babbage", "davinci", "guard", "playai"
+        "sora", "realtime", "babbage", "davinci", "guard", "playai",
+        "rerank", "reward", "shield", "ocr", "voxtral", "canary", "parakeet",
+        "riva", "flux", "sdxl", "stable-diffusion", "cosmos", "trellis", "clip", "deplot"
     )
 
     fun scanAsync(
@@ -160,12 +162,19 @@ object ModelScanner {
                                 low.startsWith("deepseek/")
                             if (!isFree && !isTopVendor) continue
                         }
+                        if (provider == AiProvider.NVIDIA) {
+                            if (low.contains("parse") || low.contains("translate") || low.contains("paligemma")) continue
+                        }
                         found.add(id)
                     }
                     val sortedAll = found.distinct().sortedWith(
                         compareByDescending<String> { scoreModel(provider, it) }.thenBy { it }
                     )
-                    val sorted = if (provider == AiProvider.OPENROUTER) sortedAll.take(60) else sortedAll
+                    val sorted = if (provider == AiProvider.OPENROUTER || provider == AiProvider.NVIDIA) {
+                        sortedAll.take(60)
+                    } else {
+                        sortedAll
+                    }
                     if (sorted.isNotEmpty()) {
                         prefs.setScannedModelsList(provider, sorted)
                         onResult(sorted, null)
@@ -258,11 +267,34 @@ object ModelScanner {
             }
             AiProvider.GROQ -> {
                 if (low.contains("llama-4")) score += 100
-                else if (low.contains("llama-3.3")) score += 95
+                else if (low.contains("gpt-oss")) score += 95
+                else if (low.contains("llama-3.3")) score += 90
                 else if (low.contains("qwen3") || low.contains("qwen-3")) score += 85
                 else if (low.contains("llama-3.1")) score += 70
-                if (low.contains("70b") || low.contains("scout") || low.contains("maverick")) score += 20
+                if (low.contains("70b") || low.contains("120b") || low.contains("scout") || low.contains("maverick")) score += 20
                 if (low.contains("versatile") || low.contains("instant")) score += 10
+            }
+            AiProvider.MISTRAL -> {
+                if (low == "mistral-small-latest") score += 120
+                else if (low == "mistral-medium-latest") score += 115
+                else if (low == "mistral-large-latest") score += 110
+                else if (low == "ministral-8b-latest") score += 100
+                else if (low == "ministral-14b-latest") score += 98
+                else if (low == "codestral-latest") score += 90
+                if (low.endsWith("-latest")) score += 30
+                if (low.contains("mistral-large") || low.contains("mistral-medium") || low.contains("mistral-small")) score += 20
+            }
+            AiProvider.NVIDIA -> {
+                if (low.contains("nemotron-3.5")) score += 130
+                else if (low.contains("nemotron-3")) score += 115
+                else if (low.contains("deepseek")) score += 110
+                else if (low.contains("kimi") || low.contains("glm")) score += 105
+                else if (low.contains("qwen3") || low.contains("qwen-3") || low.contains("qwen2.5")) score += 100
+                else if (low.contains("llama-4")) score += 95
+                else if (low.contains("llama-3.3")) score += 90
+                else if (low.contains("gemma")) score += 85
+                if (low.contains("-vl") || low.contains("vision") || low.contains("omni")) score += 20
+                if (low.contains("super") || low.contains("lightning") || low.contains("instruct")) score += 10
             }
             AiProvider.OPENROUTER -> {
                 if (low == "openrouter/free") score += 1000

@@ -366,7 +366,7 @@ object MultiProviderAdapter {
                                 geoBlocked = true
                                 return@use
                             }
-                            if (resp.code == 400 && useJsonMode && !retriedWithoutJsonMode && (low.contains("response_format") || low.contains("json_object") || provider == AiProvider.OPENROUTER)) {
+                            if (resp.code == 400 && useJsonMode && !retriedWithoutJsonMode && (low.contains("response_format") || low.contains("json_object") || provider == AiProvider.OPENROUTER || provider == AiProvider.NVIDIA)) {
                                 useJsonMode = false
                                 retriedWithoutJsonMode = true
                                 shouldRetryJson = true

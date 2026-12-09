@@ -500,7 +500,7 @@ class ApiKeysActivity : AppCompatActivity() {
     }
 
     private fun validateSingleKey(key: String) {
-        validationCache[key] = KeyValidationResult(key, KeyCheckStatus.CHECKING, "Запрос к Gemini API...")
+        validationCache[key] = KeyValidationResult(key, KeyCheckStatus.CHECKING, "Запрос к ${selectedProvider.shortName} API...")
         refreshUi()
         lifecycleScope.launch {
             val result = ProviderKeyValidator.validateKey(selectedProvider, key)
@@ -521,7 +521,7 @@ class ApiKeysActivity : AppCompatActivity() {
         checkAllBtn.alpha = 0.6f
         isListExpanded = true
         keys.forEach { k ->
-            validationCache[k] = KeyValidationResult(k, KeyCheckStatus.CHECKING, "Запрос к Gemini API...")
+            validationCache[k] = KeyValidationResult(k, KeyCheckStatus.CHECKING, "Запрос к ${selectedProvider.shortName} API...")
         }
         refreshUi()
 
@@ -629,7 +629,7 @@ class ApiKeysActivity : AppCompatActivity() {
             setOnClickListener {
                 try {
                     startActivity(
-                        Intent(Intent.ACTION_VIEW, Uri.parse(ApiKeyProvisioner.AI_STUDIO_KEY_URL)).apply {
+                        Intent(Intent.ACTION_VIEW, Uri.parse(selectedProvider.keysPageUrl)).apply {
                             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                         }
                     )

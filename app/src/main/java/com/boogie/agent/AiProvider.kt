@@ -66,6 +66,51 @@ enum class AiProvider(
             "3. Скопируй ключ формата gsk_... и после добавления нажми «Сканировать» в выборе модели."
         )
     ),
+    MISTRAL(
+        id = "mistral",
+        displayName = "Mistral AI",
+        shortName = "Mistral",
+        protocol = ApiProtocol.OPENAI,
+        baseUrl = "https://api.mistral.ai/v1",
+        keysPageUrl = "https://console.mistral.ai/api-keys",
+        keyHint = "ключ из console.mistral.ai",
+        defaultModel = "mistral-small-latest",
+        defaultModels = listOf(
+            "mistral-small-latest",
+            "mistral-medium-latest",
+            "mistral-large-latest",
+            "ministral-8b-latest",
+            "codestral-latest"
+        ),
+        supportsAutoProvision = false,
+        guideSteps = listOf(
+            "1. Открой console.mistral.ai/api-keys и войди в аккаунт (бесплатный план работает без карты).",
+            "2. При первом входе может потребоваться подтверждение номера телефона.",
+            "3. Нажми «Create new key», скопируй ключ сразу (повторно он не показывается) и вставь сюда."
+        )
+    ),
+    NVIDIA(
+        id = "nvidia",
+        displayName = "NVIDIA NIM",
+        shortName = "NVIDIA",
+        protocol = ApiProtocol.OPENAI,
+        baseUrl = "https://integrate.api.nvidia.com/v1",
+        keysPageUrl = "https://build.nvidia.com/settings/api-keys",
+        keyHint = "nvapi-...",
+        defaultModel = "nvidia/nemotron-3.5-super-vl-120b-a12b",
+        defaultModels = listOf(
+            "nvidia/nemotron-3.5-super-vl-120b-a12b",
+            "nvidia/nemotron-3.5-lightning-30b-a3b",
+            "moonshotai/kimi-k3.1-pro",
+            "nvidia/nemotron-3-ultra-550b-a55b"
+        ),
+        supportsAutoProvision = false,
+        guideSteps = listOf(
+            "1. Открой build.nvidia.com и войди в аккаунт NVIDIA (бесплатно, карта не нужна).",
+            "2. Перейди в настройки API Keys или открой любую модель и нажми «Generate API Key».",
+            "3. Скопируй ключ формата nvapi-... и вставь сюда, затем нажми «Сканировать» в выборе модели."
+        )
+    ),
     OPENROUTER(
         id = "openrouter",
         displayName = "OpenRouter",
@@ -159,6 +204,10 @@ enum class AiProvider(
             CLAUDE -> low.contains("claude-3") || low.contains("claude-4") || low.contains("sonnet") || low.contains("opus") || low.contains("haiku")
             OPENAI -> low.contains("4o") || low.contains("4.1") || low.contains("gpt-5") || low.contains("vision") || low.startsWith("o3") || low.startsWith("o4")
             GROQ -> low.contains("llama-4") || low.contains("vision")
+            MISTRAL -> low.contains("pixtral") || low.contains("mistral-small") || low.contains("mistral-medium") ||
+                low.contains("mistral-large") || low.contains("ministral")
+            NVIDIA -> low.contains("-vl") || low.contains("vision") || low.contains("vlm") ||
+                low.contains("llama-4") || low.contains("gemma") || low.contains("omni")
             OPENROUTER -> low == "openrouter/free" || low == "openrouter/auto" ||
                 low.contains("-vl") || low.contains("vision") || low.contains("gemini") ||
                 low.contains("claude") || low.contains("gpt-4o") || low.contains("gpt-4.1") ||
@@ -173,10 +222,12 @@ enum class AiProvider(
         if (this == GEMINI) return GeminiKeyValidator.extractKeysFromText(raw)
         val regex = when (this) {
             GROQ -> Regex("""gsk_[0-9A-Za-z_\-]{20,120}""")
+            NVIDIA -> Regex("""nvapi-[0-9A-Za-z_\-]{20,160}""")
             OPENROUTER -> Regex("""sk-or-v1-[0-9A-Za-z_\-]{20,160}""")
             CLAUDE -> Regex("""sk-ant-[0-9A-Za-z_\-]{20,160}""")
             OPENAI -> Regex("""sk-(?:proj-|svcacct-)?[0-9A-Za-z_\-]{20,180}""")
             DEEPSEEK -> Regex("""sk-[0-9A-Za-z_\-]{20,120}""")
+            MISTRAL -> Regex("""(?<![0-9A-Za-z_\-])[0-9A-Za-z]{28,64}(?![0-9A-Za-z_\-])""")
             GEMINI -> Regex("""AIza[0-9A-Za-z_\-]{30,50}""")
         }
         val matched = regex.findAll(raw).map { it.value.trim() }.distinct().toList()

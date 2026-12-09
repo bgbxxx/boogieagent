@@ -261,6 +261,7 @@ $chatStyleRule
             while (modelIdx < modelsToTry.size) {
             val model = modelsToTry[modelIdx++]
             var modelNotFound = false
+            var modelZeroLimit = false
             var notFoundErrors = 0
             var overloadErrors = 0
             var rateLimitErrors = 0
@@ -371,6 +372,13 @@ $chatStyleRule
                             return@use
                         }
                         if (response.code == 429) {
+                            if (bodyStr.contains("limit: 0", ignoreCase = true)) {
+                                lastError = Exception("HTTP 429 ($model, limit: 0)")
+                                AgentState.addDetailedOnly("[API] <- HTTP 429 (${durMs}ms) ; $model ; FreeTier limit: 0 — пропускаю модель на 10 мин")
+                                overloadedUntilMs[model] = System.currentTimeMillis() + 600_000L
+                                modelZeroLimit = true
+                                return@use
+                            }
                             rateLimitErrors++
                             val isDaily429 = bodyStr.contains("PerDay", ignoreCase = true) || bodyStr.contains("daily", ignoreCase = true)
                             keyRateLimitedUntilMs[keySlot] = System.currentTimeMillis() + if (isDaily429) KEY_DAILY_429_COOLDOWN_MS else KEY_429_COOLDOWN_MS
@@ -454,6 +462,7 @@ $chatStyleRule
                     }
                 }
                 if (geminiGeoBlocked) break
+                if (modelZeroLimit) break
                 if (overloadErrors >= 1) {
                     overloadedUntilMs[model] = System.currentTimeMillis() + OVERLOAD_COOLDOWN_MS
                     break

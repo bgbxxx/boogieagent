@@ -406,6 +406,7 @@ object GeminiChatClient {
             var overloadErrors = 0
             var notFoundErrors = 0
             var modelNotFound = false
+            var modelZeroLimit = false
             var timedOut = false
             var modelAllowsSearch = true
             var gotReply: DirectChatResult? = null
@@ -453,6 +454,13 @@ object GeminiChatClient {
                                     lastError = "Доступ к Google API заблокирован (HTTP 403 — проверь VPN/прокси)"
                                     log("[CHAT-WARN] $lastError — прекращаю попытки Gemini")
                                     geminiGeoBlocked = true
+                                    return@use
+                                }
+                                if (code == 429 && errBody.contains("limit: 0", ignoreCase = true)) {
+                                    lastError = "HTTP 429 ($effModel): FreeTier limit: 0"
+                                    log("[CHAT-FALLBACK] У $effModel квота limit: 0 — пропускаю модель на 10 мин")
+                                    modelOverloadedUntilMs[model] = System.currentTimeMillis() + 600_000L
+                                    modelZeroLimit = true
                                     return@use
                                 }
                                 if (attemptSearch && (code == 400 || code == 403 || code == 429)) {
@@ -576,6 +584,7 @@ object GeminiChatClient {
 
                 gotReply?.let { return@withContext it }
                 if (geminiGeoBlocked) break
+                if (modelZeroLimit) break
 
                 val overloadLimit = 1
                 if (timedOut || overloadErrors >= overloadLimit) {
