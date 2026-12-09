@@ -26,8 +26,13 @@ object ProviderKeyValidator {
             return@withContext KeyValidationResult(clean, KeyCheckStatus.INVALID, "Слишком короткий ключ")
         }
 
+        val checkUrl = if (provider == AiProvider.OPENROUTER) {
+            "${provider.baseUrl}/key"
+        } else {
+            "${provider.baseUrl}/models"
+        }
         val reqBuilder = Request.Builder()
-            .url("${provider.baseUrl}/models")
+            .url(checkUrl)
             .get()
 
         when (provider.protocol) {
@@ -46,14 +51,25 @@ object ProviderKeyValidator {
                 val low = body.lowercase()
                 when {
                     resp.isSuccessful -> {
-                        val cnt = try {
-                            JSONObject(body).optJSONArray("data")?.length() ?: 0
-                        } catch (_: Exception) { 0 }
-                        KeyValidationResult(
-                            clean,
-                            KeyCheckStatus.VALID,
-                            if (cnt > 0) "${provider.shortName} OK • моделей: $cnt" else "${provider.shortName} HTTP 200 OK"
-                        )
+                        if (provider == AiProvider.OPENROUTER) {
+                            val isFree = try {
+                                JSONObject(body).optJSONObject("data")?.optBoolean("is_free_tier", true) ?: true
+                            } catch (_: Exception) { true }
+                            KeyValidationResult(
+                                clean,
+                                KeyCheckStatus.VALID,
+                                if (isFree) "OpenRouter OK (Free tier)" else "OpenRouter OK (Paid tier)"
+                            )
+                        } else {
+                            val cnt = try {
+                                JSONObject(body).optJSONArray("data")?.length() ?: 0
+                            } catch (_: Exception) { 0 }
+                            KeyValidationResult(
+                                clean,
+                                KeyCheckStatus.VALID,
+                                if (cnt > 0) "${provider.shortName} OK • моделей: $cnt" else "${provider.shortName} HTTP 200 OK"
+                            )
+                        }
                     }
                     code == 429 -> KeyValidationResult(
                         clean,

@@ -273,6 +273,7 @@ object ModelPickerDialog {
                 val isSelected = isActiveProv && !isAuto && mName.equals(currentModel, ignoreCase = true)
                 val low = mName.lowercase()
                 val badge = when {
+                    low == "openrouter/free" || low.endsWith(":free") -> "Free"
                     low.contains("image") -> "Image"
                     low.contains("reasoner") || low.startsWith("o3") || low.startsWith("o4") -> "Think"
                     prov.supportsVisionModel(mName) && prov != AiProvider.GEMINI -> "Vision"

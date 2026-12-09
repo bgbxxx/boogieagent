@@ -142,7 +142,13 @@ object MultiProviderAdapter {
                     .url(url)
                     .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
                 when (provider.protocol) {
-                    ApiProtocol.OPENAI -> reqBuilder.header("Authorization", "Bearer $apiKey")
+                    ApiProtocol.OPENAI -> {
+                        reqBuilder.header("Authorization", "Bearer $apiKey")
+                        if (provider == AiProvider.OPENROUTER) {
+                            reqBuilder.header("HTTP-Referer", "https://github.com/bgbxxx/boogieagent")
+                            reqBuilder.header("X-Title", "Niobi")
+                        }
+                    }
                     ApiProtocol.ANTHROPIC -> {
                         reqBuilder.header("x-api-key", apiKey)
                         reqBuilder.header("anthropic-version", "2023-06-01")
@@ -328,7 +334,13 @@ object MultiProviderAdapter {
                         .url(url)
                         .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
                     when (provider.protocol) {
-                        ApiProtocol.OPENAI -> reqBuilder.header("Authorization", "Bearer $apiKey")
+                        ApiProtocol.OPENAI -> {
+                        reqBuilder.header("Authorization", "Bearer $apiKey")
+                        if (provider == AiProvider.OPENROUTER) {
+                            reqBuilder.header("HTTP-Referer", "https://github.com/bgbxxx/boogieagent")
+                            reqBuilder.header("X-Title", "Niobi")
+                        }
+                    }
                         ApiProtocol.ANTHROPIC -> {
                             reqBuilder.header("x-api-key", apiKey)
                             reqBuilder.header("anthropic-version", "2023-06-01")
@@ -354,7 +366,7 @@ object MultiProviderAdapter {
                                 geoBlocked = true
                                 return@use
                             }
-                            if (resp.code == 400 && useJsonMode && !retriedWithoutJsonMode && low.contains("response_format")) {
+                            if (resp.code == 400 && useJsonMode && !retriedWithoutJsonMode && (low.contains("response_format") || low.contains("json_object") || provider == AiProvider.OPENROUTER)) {
                                 useJsonMode = false
                                 retriedWithoutJsonMode = true
                                 shouldRetryJson = true

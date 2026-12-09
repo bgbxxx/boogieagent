@@ -133,6 +133,10 @@ object ModelScanner {
                         return@use
                     }
                     val found = mutableListOf<String>()
+                    if (provider == AiProvider.OPENROUTER) {
+                        found.add("openrouter/free")
+                        found.add("openrouter/auto")
+                    }
                     for (i in 0 until arr.length()) {
                         val m = arr.optJSONObject(i) ?: continue
                         val id = m.optString("id", "").trim()
@@ -144,11 +148,24 @@ object ModelScanner {
                                 low.startsWith("o3") || low.startsWith("o4") || low.startsWith("chatgpt-")
                             if (!okPrefix || low.contains("instruct") || low.contains("search-preview")) continue
                         }
+                        if (provider == AiProvider.OPENROUTER) {
+                            val pricing = m.optJSONObject("pricing")
+                            val isZeroPrice = pricing != null &&
+                                pricing.optString("prompt", "") == "0" &&
+                                pricing.optString("completion", "") == "0"
+                            val isFree = low.endsWith(":free") || isZeroPrice
+                            val isTopVendor = low.startsWith("anthropic/claude") ||
+                                low.startsWith("openai/gpt-") ||
+                                low.startsWith("google/gemini") ||
+                                low.startsWith("deepseek/")
+                            if (!isFree && !isTopVendor) continue
+                        }
                         found.add(id)
                     }
-                    val sorted = found.distinct().sortedWith(
+                    val sortedAll = found.distinct().sortedWith(
                         compareByDescending<String> { scoreModel(provider, it) }.thenBy { it }
                     )
+                    val sorted = if (provider == AiProvider.OPENROUTER) sortedAll.take(60) else sortedAll
                     if (sorted.isNotEmpty()) {
                         prefs.setScannedModelsList(provider, sorted)
                         onResult(sorted, null)
@@ -246,6 +263,23 @@ object ModelScanner {
                 else if (low.contains("llama-3.1")) score += 70
                 if (low.contains("70b") || low.contains("scout") || low.contains("maverick")) score += 20
                 if (low.contains("versatile") || low.contains("instant")) score += 10
+            }
+            AiProvider.OPENROUTER -> {
+                if (low == "openrouter/free") score += 1000
+                else if (low.endsWith(":free")) {
+                    score += 500
+                    if (low.contains("nemotron") || low.contains("gemma") || low.contains("deepseek")) score += 40
+                    if (low.contains("vl") || low.contains("vision") || low.contains("flash")) score += 25
+                    if (low.contains("qwen") || low.contains("llama-4")) score += 20
+                } else if (low == "openrouter/auto") {
+                    score += 220
+                } else {
+                    if (low.startsWith("anthropic/claude")) score += 150
+                    else if (low.startsWith("openai/gpt-")) score += 140
+                    else if (low.startsWith("google/gemini")) score += 135
+                    else if (low.startsWith("deepseek/")) score += 130
+                    if (low.contains("flash") || low.contains("mini") || low.contains("sonnet")) score += 15
+                }
             }
             AiProvider.DEEPSEEK -> {
                 if (low == "deepseek-chat") score += 100

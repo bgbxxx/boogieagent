@@ -613,8 +613,7 @@ class ApiKeysActivity : AppCompatActivity() {
             setPadding(0, 0, 0, dp(5))
         })
         guideCard.addView(TextView(this).apply {
-            text = selectedProvider.guideSteps.joinToString("
-")
+            text = selectedProvider.guideSteps.joinToString("\n")
             textSize = 12.2f
             setLineSpacing(dp(2).toFloat(), 1.06f)
             setTextColor(pal.onSurfaceVariant)

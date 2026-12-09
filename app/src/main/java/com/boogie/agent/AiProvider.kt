@@ -52,18 +52,39 @@ enum class AiProvider(
         baseUrl = "https://api.groq.com/openai/v1",
         keysPageUrl = "https://console.groq.com/keys",
         keyHint = "gsk_...",
-        defaultModel = "llama-3.3-70b-versatile",
+        defaultModel = "meta-llama/llama-4-scout-17b-16e-instruct",
         defaultModels = listOf(
-            "llama-3.3-70b-versatile",
             "meta-llama/llama-4-scout-17b-16e-instruct",
-            "qwen/qwen3-32b",
-            "llama-3.1-8b-instant"
+            "openai/gpt-oss-120b",
+            "openai/gpt-oss-20b",
+            "qwen/qwen3-32b"
         ),
         supportsAutoProvision = false,
         guideSteps = listOf(
             "1. Открой console.groq.com/keys и войди через Google или GitHub.",
             "2. Нажми «Create API Key», задай любое имя и подтверди.",
-            "3. Скопируй ключ формата gsk_... — у Groq есть щедрый бесплатный лимит и очень быстрый отклик."
+            "3. Скопируй ключ формата gsk_... и после добавления нажми «Сканировать» в выборе модели."
+        )
+    ),
+    OPENROUTER(
+        id = "openrouter",
+        displayName = "OpenRouter",
+        shortName = "OpenRouter",
+        protocol = ApiProtocol.OPENAI,
+        baseUrl = "https://openrouter.ai/api/v1",
+        keysPageUrl = "https://openrouter.ai/settings/keys",
+        keyHint = "sk-or-v1-...",
+        defaultModel = "openrouter/free",
+        defaultModels = listOf(
+            "openrouter/free",
+            "openrouter/auto"
+        ),
+        supportsAutoProvision = false,
+        guideSteps = listOf(
+            "1. Открой openrouter.ai/settings/keys и войди через Google или GitHub (карта не нужна).",
+            "2. Нажми «Create API Key», задай имя и скопируй ключ формата sk-or-v1-...",
+            "3. Без пополнения доступно 50 запросов/день на :free и openrouter/free (1000/день после пополнения от $10).",
+            "4. После добавления ключа нажми «Сканировать» в выборе модели, чтобы подтянуть живые :free модели."
         )
     ),
     DEEPSEEK(
@@ -138,6 +159,11 @@ enum class AiProvider(
             CLAUDE -> low.contains("claude-3") || low.contains("claude-4") || low.contains("sonnet") || low.contains("opus") || low.contains("haiku")
             OPENAI -> low.contains("4o") || low.contains("4.1") || low.contains("gpt-5") || low.contains("vision") || low.startsWith("o3") || low.startsWith("o4")
             GROQ -> low.contains("llama-4") || low.contains("vision")
+            OPENROUTER -> low == "openrouter/free" || low == "openrouter/auto" ||
+                low.contains("-vl") || low.contains("vision") || low.contains("gemini") ||
+                low.contains("claude") || low.contains("gpt-4o") || low.contains("gpt-4.1") ||
+                low.contains("gpt-5") || low.contains("gemma") || low.contains("llama-4") ||
+                low.contains("pixtral")
             DEEPSEEK -> low.contains("vl") || low.contains("vision")
         }
     }
@@ -147,6 +173,7 @@ enum class AiProvider(
         if (this == GEMINI) return GeminiKeyValidator.extractKeysFromText(raw)
         val regex = when (this) {
             GROQ -> Regex("""gsk_[0-9A-Za-z_\-]{20,120}""")
+            OPENROUTER -> Regex("""sk-or-v1-[0-9A-Za-z_\-]{20,160}""")
             CLAUDE -> Regex("""sk-ant-[0-9A-Za-z_\-]{20,160}""")
             OPENAI -> Regex("""sk-(?:proj-|svcacct-)?[0-9A-Za-z_\-]{20,180}""")
             DEEPSEEK -> Regex("""sk-[0-9A-Za-z_\-]{20,120}""")
