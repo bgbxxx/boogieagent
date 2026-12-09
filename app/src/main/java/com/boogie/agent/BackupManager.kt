@@ -47,6 +47,7 @@ object BackupManager {
                 put("activeProviderId", prefs.activeProviderId)
                 put("autoSwitchProvider", prefs.autoSwitchProvider)
                 put("excludedAutoProviders", prefs.excludedAutoProvidersRaw)
+                put("customProviderBaseUrl", prefs.customProviderBaseUrl)
                 put("providerModels", providerModelsObj)
             })
             put("userMemory", userMemory)
@@ -124,7 +125,10 @@ object BackupManager {
                 if (s.has("autoSwitchProvider")) {
                     prefs.autoSwitchProvider = s.optBoolean("autoSwitchProvider", true)
                 }
-                if (s.has("excludedAutoProviders")) {
+                if (s.has("customProviderBaseUrl")) {
+                    prefs.customProviderBaseUrl = s.optString("customProviderBaseUrl", "").trim()
+                }
+if (s.has("excludedAutoProviders")) {
                     prefs.excludedAutoProvidersRaw = s.optString("excludedAutoProviders", "")
                 }
                 s.optJSONObject("providerModels")?.let { pm ->

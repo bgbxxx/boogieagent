@@ -47,6 +47,8 @@ class ApiKeysActivity : AppCompatActivity() {
     private var selectedProvider: AiProvider = AiProvider.GEMINI
     private var providerChipsRow: LinearLayout? = null
     private var makeActiveProvBtn: TextView? = null
+    private var customUrlCard: LinearLayout? = null
+    private var customUrlInput: EditText? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -215,6 +217,55 @@ class ApiKeysActivity : AppCompatActivity() {
         provScroll.addView(providerChipsRow)
         providerCard.addView(provScroll)
         content.addView(providerCard, 0)
+
+        val urlCard = makeCard().apply {
+            visibility = if (selectedProvider == AiProvider.CUSTOM) View.VISIBLE else View.GONE
+        }
+        urlCard.addView(TextView(this).apply {
+            text = "Base URL (OpenAI-совместимый API)"
+            textSize = 14f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setTextColor(pal.onSurface)
+            setPadding(0, 0, 0, dp(6))
+        })
+        val urlInput = EditText(this).apply {
+            hint = "https://api.example.com/v1"
+            setText(prefs.customProviderBaseUrl)
+            setTextColor(pal.onSurface)
+            setHintTextColor(pal.onSurfaceVariant)
+            textSize = 13.5f
+            typeface = Typeface.MONOSPACE
+            singleLine = true
+            setPadding(dp(12), dp(9), dp(12), dp(9))
+            background = GradientDrawable().apply {
+                setColor(pal.surfaceContainerHigh)
+                cornerRadius = dp(14).toFloat()
+                setStroke(dp(1), pal.outlineVariant)
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(8) }
+        }
+        urlCard.addView(urlInput)
+        urlCard.addView(makePill("Сохранить Base URL", pal.primary, pal.onPrimary).apply {
+            gravity = Gravity.END
+            textSize = 12.5f
+            setPadding(dp(14), dp(8), dp(14), dp(8))
+            setOnClickListener {
+                val cleaned = urlInput.text.toString().trim()
+                prefs.customProviderBaseUrl = cleaned
+                val eff = AiProvider.CUSTOM.effectiveBaseUrl(prefs)
+                Toast.makeText(
+                    this@ApiKeysActivity,
+                    if (eff.isNotEmpty()) "Сохранён URL: $eff" else "Base URL очищен",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        })
+        customUrlCard = urlCard
+        customUrlInput = urlInput
+        content.addView(urlCard, 1)
 
         // Карточка сворачиваемого списка ключей
         val listCard = makeCard()
@@ -1003,6 +1054,13 @@ class ApiKeysActivity : AppCompatActivity() {
                 }
             }
             row.addView(chip)
+        }
+        customUrlCard?.visibility = if (selectedProvider == AiProvider.CUSTOM) View.VISIBLE else View.GONE
+        customUrlInput?.let { inp ->
+            val cur = prefs.customProviderBaseUrl
+            if (inp.text.toString().trim() != cur && !inp.hasFocus()) {
+                inp.setText(cur)
+            }
         }
         val actBtn = makeActiveProvBtn
         if (actBtn != null) {

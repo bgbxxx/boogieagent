@@ -195,6 +195,28 @@ enum class AiProvider(
             "2. Проверь наличие кредитов в разделе Billing.",
             "3. Нажми «Create Key», скопируй ключ формата sk-ant-... и добавь в Niobi."
         )
+    ),
+    CUSTOM(
+        id = "custom",
+        displayName = "Свой API (OpenAI-совместимый)",
+        shortName = "Свой API",
+        protocol = ApiProtocol.OPENAI,
+        baseUrl = "",
+        keysPageUrl = "",
+        keyHint = "sk-... или токен доступа",
+        defaultModel = "gpt-4o-mini",
+        defaultModels = listOf(
+            "gpt-4o-mini",
+            "gpt-4.1-mini",
+            "deepseek-chat",
+            "llama-3.3-70b-versatile"
+        ),
+        supportsAutoProvision = false,
+        guideSteps = listOf(
+            "1. Укажи Base URL совместимого с OpenAI эндпоинта (например https://example.com/v1 или локальный хост).",
+            "2. Вставь API-ключ или токен для этого сервера.",
+            "3. Нажми «Сканировать» в выборе модели, чтобы подтянуть список моделей с /models."
+        )
     );
 
     fun supportsVisionModel(model: String): Boolean {
@@ -214,6 +236,7 @@ enum class AiProvider(
                 low.contains("gpt-5") || low.contains("gemma") || low.contains("llama-4") ||
                 low.contains("pixtral")
             DEEPSEEK -> low.contains("vl") || low.contains("vision")
+            CUSTOM -> low.contains("vl") || low.contains("vision") || low.contains("4o") || low.contains("4.1") || low.contains("omni")
         }
     }
 
@@ -229,6 +252,7 @@ enum class AiProvider(
             DEEPSEEK -> Regex("""sk-[0-9A-Za-z_\-]{20,120}""")
             MISTRAL -> Regex("""(?<![0-9A-Za-z_\-])[0-9A-Za-z]{28,64}(?![0-9A-Za-z_\-])""")
             GEMINI -> Regex("""AIza[0-9A-Za-z_\-]{30,50}""")
+            CUSTOM -> Regex("""[0-9A-Za-z_\-.]{16,220}""")
         }
         val matched = regex.findAll(raw).map { it.value.trim() }.distinct().toList()
         if (matched.isNotEmpty()) return matched
@@ -236,6 +260,18 @@ enum class AiProvider(
             .map { it.trim() }
             .filter { it.length >= 16 && !it.contains(' ') }
             .distinct()
+    }
+
+    fun effectiveBaseUrl(prefs: PrefsManager): String {
+        if (this != CUSTOM) return baseUrl
+        val raw = prefs.customProviderBaseUrl.trim().trimEnd('/')
+        if (raw.isEmpty()) return ""
+        val withScheme = if (raw.startsWith("http://", ignoreCase = true) || raw.startsWith("https://", ignoreCase = true)) {
+            raw
+        } else {
+            "https://$raw"
+        }
+        return if (Regex("""/v\d+$""").containsMatchIn(withScheme)) withScheme else "$withScheme/v1"
     }
 
     companion object {

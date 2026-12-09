@@ -132,8 +132,8 @@ object MultiProviderAdapter {
                 }
 
                 val url = when (provider.protocol) {
-                    ApiProtocol.OPENAI -> "${provider.baseUrl}/chat/completions"
-                    ApiProtocol.ANTHROPIC -> "${provider.baseUrl}/messages"
+                    ApiProtocol.OPENAI -> "${provider.effectiveBaseUrl(prefs)}/chat/completions"
+                    ApiProtocol.ANTHROPIC -> "${provider.effectiveBaseUrl(prefs)}/messages"
                     ApiProtocol.GEMINI -> ""
                 }
                 log("[CHAT-API] -> ${provider.shortName}/$model ; key=${keyIdx + 1}/${keys.size} ; history=${recentHistory.size}")
@@ -326,8 +326,8 @@ object MultiProviderAdapter {
                         ApiProtocol.GEMINI -> ""
                     }
                     val url = when (provider.protocol) {
-                        ApiProtocol.OPENAI -> "${provider.baseUrl}/chat/completions"
-                        ApiProtocol.ANTHROPIC -> "${provider.baseUrl}/messages"
+                        ApiProtocol.OPENAI -> "${provider.effectiveBaseUrl(prefs)}/chat/completions"
+                        ApiProtocol.ANTHROPIC -> "${provider.effectiveBaseUrl(prefs)}/messages"
                         ApiProtocol.GEMINI -> ""
                     }
                     val reqBuilder = Request.Builder()

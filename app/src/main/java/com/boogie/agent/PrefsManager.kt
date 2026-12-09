@@ -20,6 +20,10 @@ class PrefsManager(context: Context) {
         get() = prefs.getString("active_provider_id", AiProvider.GEMINI.id) ?: AiProvider.GEMINI.id
         set(value) = prefs.edit().putString("active_provider_id", AiProvider.fromId(value).id).apply()
 
+    var customProviderBaseUrl: String
+        get() = prefs.getString("custom_provider_base_url", "") ?: ""
+        set(value) = prefs.edit().putString("custom_provider_base_url", value.trim()).apply()
+
     var activeProvider: AiProvider
         get() = AiProvider.fromId(activeProviderId)
         set(value) {

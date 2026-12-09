@@ -28,14 +28,17 @@ object ProviderKeyValidator {
         if (clean.length < 16) {
             return@withContext KeyValidationResult(clean, KeyCheckStatus.INVALID, "Слишком короткий ключ")
         }
+        if (provider == AiProvider.CUSTOM && provider.baseUrl.isEmpty() && clean.isBlank()) {
+            return@withContext KeyValidationResult(clean, KeyCheckStatus.INVALID, "Укажи ключ и Base URL")
+        }
         if (provider == AiProvider.NVIDIA) {
             return@withContext validateNvidiaKey(clean)
         }
 
         val checkUrl = if (provider == AiProvider.OPENROUTER) {
-            "${provider.baseUrl}/key"
+            "${provider.effectiveBaseUrl(prefs)}/key"
         } else {
-            "${provider.baseUrl}/models"
+            "${provider.effectiveBaseUrl(prefs)}/models"
         }
         val reqBuilder = Request.Builder()
             .url(checkUrl)

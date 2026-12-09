@@ -115,7 +115,7 @@ object ModelScanner {
         for (apiKey in keys.take(3)) {
             try {
                 val req = Request.Builder()
-                    .url("${provider.baseUrl}/models")
+                    .url("${provider.effectiveBaseUrl(prefs)}/models")
                     .header("Authorization", "Bearer $apiKey")
                     .get()
                     .build()
@@ -204,7 +204,7 @@ object ModelScanner {
         for (apiKey in keys.take(3)) {
             try {
                 val req = Request.Builder()
-                    .url("${provider.baseUrl}/models?limit=100")
+                    .url("${provider.effectiveBaseUrl(prefs)}/models?limit=100")
                     .header("x-api-key", apiKey)
                     .header("anthropic-version", "2023-06-01")
                     .get()
@@ -312,6 +312,9 @@ object ModelScanner {
                     else if (low.startsWith("deepseek/")) score += 130
                     if (low.contains("flash") || low.contains("mini") || low.contains("sonnet")) score += 15
                 }
+            }
+            AiProvider.CUSTOM -> {
+                if (low.contains("mini") || low.contains("flash") || low.contains("chat") || low.contains("instruct")) score += 50
             }
             AiProvider.DEEPSEEK -> {
                 if (low == "deepseek-chat") score += 100
