@@ -446,6 +446,7 @@ class MainActivity : AppCompatActivity() {
         prefs = PrefsManager(this)
         AgentState.windowMode = WindowMode.fromId(prefs.windowModeId)
         AgentState.hideWaitsInReport = prefs.hideWaitsInReport
+        UpdateChecker.cleanupAfterUpdate(this)
 
         drawerLayout = DrawerLayout(this).apply {
             setScrimColor(Color.argb(145, 0, 0, 0))
