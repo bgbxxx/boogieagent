@@ -3057,22 +3057,28 @@ class MainActivity : AppCompatActivity() {
                 bodyTv.text = ""
                 return
             }
-            if (MarkdownRenderer.hasRichBlocks(rawText)) {
-                bodyTv.visibility = View.GONE
-                val mdBox = LinearLayout(this).apply {
-                    tag = "md_rich_box"
-                    orientation = LinearLayout.VERTICAL
-                    layoutParams = LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.MATCH_PARENT,
-                        LinearLayout.LayoutParams.WRAP_CONTENT
-                    )
+            try {
+                if (MarkdownRenderer.hasRichBlocks(rawText)) {
+                    bodyTv.visibility = View.GONE
+                    val mdBox = LinearLayout(this).apply {
+                        tag = "md_rich_box"
+                        orientation = LinearLayout.VERTICAL
+                        layoutParams = LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT
+                        )
+                    }
+                    MarkdownRenderer.renderInto(this, mdBox, rawText, pal, isSelectable = false)
+                    val insertIdx = (card.indexOfChild(bodyTv) + 1).coerceIn(0, card.childCount)
+                    card.addView(mdBox, insertIdx)
+                } else {
+                    bodyTv.visibility = View.VISIBLE
+                    bodyTv.text = MarkdownRenderer.formatTextOnly(rawText, pal)
                 }
-                MarkdownRenderer.renderInto(this, mdBox, rawText, pal, isSelectable = false)
-                val insertIdx = (card.indexOfChild(bodyTv) + 1).coerceIn(0, card.childCount)
-                card.addView(mdBox, insertIdx)
-            } else {
+            } catch (_: Throwable) {
+                card.findViewWithTag<View>("md_rich_box")?.let { card.removeView(it) }
                 bodyTv.visibility = View.VISIBLE
-                bodyTv.text = MarkdownRenderer.formatTextOnly(rawText, pal)
+                bodyTv.text = rawText
             }
         }
 

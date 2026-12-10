@@ -544,7 +544,7 @@ object MarkdownRenderer {
                     continue
                 }
             }
-            if (i + 1 < n && line.startsWith("--", i) && !line[i + 2].isWhitespace() && line[i + 2] != '-') {
+            if (i + 4 < n && (i == 0 || line[i - 1] != '-') && line.startsWith("--", i) && !line[i + 2].isWhitespace() && line[i + 2] != '-') {
                 val end = line.indexOf("--", i + 2)
                 if (end > i + 2 && !line[end - 1].isWhitespace()) {
                     val inner = formatInlineSpan(line.substring(i + 2, end), pal)
