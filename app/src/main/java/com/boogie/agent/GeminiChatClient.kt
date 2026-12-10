@@ -47,9 +47,9 @@ object GeminiChatClient {
 
     private val searchDisabledUntilMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private const val SEARCH_COOLDOWN_MS = 900_000L
-    private val SWITCH_AGENT_REGEX = Regex("""\[\[\s*SWITCH_TO_AGENT(?:\s*:\s*([^\]]*))?\s*\]\]""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+    private val SWITCH_AGENT_REGEX = Regex("""\[\[\s*SWITCH_TO_AGENT(?:\s*:\s*([^\]]*))?\s*\]\s*[^\w\s\]]{0,2}\s*\]""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
     private val FILE_BLOCK_REGEX = Regex("""\[\[\s*FILE\s*:\s*([^\]]+)\s*\]\]\r?\n?(.*?)\r?\n?\[\[\s*/FILE\s*\]\]""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
-    private val GEN_IMAGE_REGEX = Regex("""\[\[\s*GEN_IMAGE\s*:\s*([^\]]+)\s*\]\]""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+    private val GEN_IMAGE_REGEX = Regex("""\[\[\s*GEN_IMAGE\s*:\s*([^\]]+)\s*\]\s*[^\w\s\]]{0,2}\s*\]""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(8, TimeUnit.SECONDS)

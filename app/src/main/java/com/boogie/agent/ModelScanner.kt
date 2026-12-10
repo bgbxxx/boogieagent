@@ -25,6 +25,17 @@ object ModelScanner {
         "riva", "flux", "sdxl", "stable-diffusion", "cosmos", "trellis", "clip", "deplot"
     )
 
+    private fun isTinyModel(low: String): Boolean {
+        return Regex("""(?:^|[-_/:])(?:0\.\d+b|[1-4](?:\.\d+)?b)(?:$|[-_/:])""").containsMatchIn(low) ||
+            low.contains("lfm-") ||
+            low.contains("smollm") ||
+            low.contains("tinyllama")
+    }
+
+    private fun isLargeModel(low: String): Boolean {
+        return Regex("""(?:^|[-_/:])(?:[2-9]\d|\d{3,})b(?:$|[-_/:])""").containsMatchIn(low)
+    }
+
     private fun isImageOnlyOpenAiModel(low: String): Boolean {
         return low.contains("gpt-image") ||
             low.contains("-image") ||
@@ -399,6 +410,8 @@ object ModelScanner {
                     if (low.contains("nemotron") || low.contains("gemma") || low.contains("deepseek")) score += 40
                     if (low.contains("vl") || low.contains("vision") || low.contains("flash")) score += 25
                     if (low.contains("qwen") || low.contains("llama-4")) score += 20
+                    if (isLargeModel(low)) score += 25
+                    if (isTinyModel(low)) score -= 300
                 } else if (low == "openrouter/auto") {
                     score += 220
                 } else {
@@ -412,8 +425,11 @@ object ModelScanner {
             AiProvider.CUSTOM -> {
                 if (low == "openrouter/free") score += 1000
                 else if (low.endsWith(":free")) score += 500
-                if (low.contains("flash") || low.contains("mini") || low.contains("chat") || low.contains("instruct")) score += 50
-                if (low.contains("gemini") || low.contains("claude") || low.contains("gpt-") || low.contains("deepseek") || low.contains("qwen") || low.contains("llama")) score += 30
+                if (low.contains("deepseek") || low.contains("qwen") || low.contains("gemma") || low.contains("nemotron") || low.contains("llama-4") || low.contains("llama-3.3") || low.contains("glm")) score += 60
+                if (low.contains("gemini") || low.contains("claude") || low.contains("gpt-")) score += 40
+                if (isLargeModel(low)) score += 35
+                if (low.contains("flash") || low.contains("mini") || low.contains("chat") || low.contains("instruct")) score += 20
+                if (isTinyModel(low)) score -= 300
                 if (low.endsWith("-cli") || low.contains("-cli-")) score -= 200
             }
             AiProvider.DEEPSEEK -> {

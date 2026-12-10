@@ -30,7 +30,8 @@ class DrawerController(
     private val onSelectSession: (String) -> Unit,
     private val onDeleteSession: (String) -> Unit,
     private val onOpenSettings: () -> Unit,
-    private val onExportSessionLogs: (String) -> Unit = {}
+    private val onExportSessionLogs: (String) -> Unit = {},
+    private val onImportGeminiLink: () -> Unit = {}
 ) {
     private lateinit var sessionsContainer: LinearLayout
     private lateinit var countBadgeTv: TextView
@@ -116,7 +117,7 @@ class DrawerController(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply {
-                bottomMargin = dp(14)
+                bottomMargin = dp(8)
             }
             applySpringTouch(this)
             setOnClickListener {
@@ -138,6 +139,41 @@ class DrawerController(
             setTextColor(pal.onPrimary)
         })
         drawer.addView(newChatBtn)
+
+        val importGeminiBtn = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            background = GradientDrawable().apply {
+                setColor(pal.secondaryContainer)
+                cornerRadius = dp(20).toFloat()
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = dp(14)
+            }
+            applySpringTouch(this)
+            setOnClickListener {
+                drawerLayout.closeDrawer(GravityCompat.START)
+                onImportGeminiLink()
+            }
+        }
+        importGeminiBtn.addView(ImageView(activity).apply {
+            setImageResource(R.drawable.ic_chat)
+            setColorFilter(pal.onSecondaryContainer)
+            layoutParams = LinearLayout.LayoutParams(dp(16), dp(16)).apply {
+                marginEnd = dp(8)
+            }
+        })
+        importGeminiBtn.addView(TextView(activity).apply {
+            text = "Импорт из Gemini"
+            textSize = 13.5f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setTextColor(pal.onSecondaryContainer)
+        })
+        drawer.addView(importGeminiBtn)
 
         // Заголовок списка чатов + счётчик
         val listHeaderRow = LinearLayout(activity).apply {

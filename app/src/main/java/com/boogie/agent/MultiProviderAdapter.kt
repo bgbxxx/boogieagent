@@ -29,7 +29,7 @@ object MultiProviderAdapter {
 
     private val chatClient = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(35, TimeUnit.SECONDS)
+        .readTimeout(18, TimeUnit.SECONDS)
         .writeTimeout(25, TimeUnit.SECONDS)
         .callTimeout(75, TimeUnit.SECONDS)
         .build()

@@ -242,6 +242,38 @@ object ChatHistoryStore {
         }
     }
 
+    fun importExternalSession(
+        context: Context,
+        title: String,
+        messages: List<ChatMessage>
+    ): ChatSession {
+        synchronized(lock) {
+            val list = ensureLoaded(context)
+            val now = System.currentTimeMillis()
+            val cleanTitle = title.replace("\n", " ").replace(Regex("\\s+"), " ").trim()
+                .let { if (it.length > 42) it.take(42) + "…" else it }
+                .ifEmpty {
+                    val firstUser = messages.firstOrNull { it.role == "user" }?.body
+                        ?.replace("\n", " ")?.replace(Regex("\\s+"), " ")?.trim().orEmpty()
+                    if (firstUser.length > 38) firstUser.take(38) + "…" else firstUser.ifEmpty { "Импорт из Gemini" }
+                }
+            val session = ChatSession(
+                id = UUID.randomUUID().toString(),
+                title = cleanTitle,
+                createdAt = now,
+                updatedAt = now,
+                messages = messages.toMutableList()
+            )
+            list.add(0, session)
+            val dropped = if (list.size > MAX_SESSIONS) {
+                list.subList(MAX_SESSIONS, list.size).toList().also { list.subList(MAX_SESSIONS, list.size).clear() }
+            } else emptyList()
+            persistLocked(context, list)
+            if (dropped.isNotEmpty()) cleanupOrphanAttachmentsAsync(context, list, dropped)
+            return session.copy(messages = session.messages.toMutableList())
+        }
+    }
+
     fun deleteSession(context: Context, sessionId: String) {
         synchronized(lock) {
             val list = ensureLoaded(context)

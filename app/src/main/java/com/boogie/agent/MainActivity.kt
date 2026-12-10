@@ -975,7 +975,8 @@ class MainActivity : AppCompatActivity() {
             onSelectSession = { selectSession(it) },
             onDeleteSession = { performDeleteSession(it) },
             onOpenSettings = { startActivity(Intent(this, SettingsActivity::class.java)) },
-            onExportSessionLogs = { exportSessionLogs(it) }
+            onExportSessionLogs = { exportSessionLogs(it) },
+            onImportGeminiLink = { showImportGeminiLinkDialog() }
         )
 
         drawerLayout.addView(contentRoot)
@@ -1126,6 +1127,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        handleShareIntent(intent)
         if (intent?.getBooleanExtra(EXTRA_LAUNCH_VOICE, false) == true) {
             intent.removeExtra(EXTRA_LAUNCH_VOICE)
             window.decorView.post { launchVoiceDictation() }
@@ -1505,6 +1507,7 @@ class MainActivity : AppCompatActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        handleShareIntent(intent)
         if (intent.getBooleanExtra(EXTRA_LAUNCH_VOICE, false)) {
             intent.removeExtra(EXTRA_LAUNCH_VOICE)
             window.decorView.post { launchVoiceDictation() }
@@ -3102,5 +3105,202 @@ class MainActivity : AppCompatActivity() {
         } catch (e: Exception) {
             Toast.makeText(this, "Ошибка сохранения логов: ${e.message}", Toast.LENGTH_LONG).show()
         }
+    }
+
+    private fun handleShareIntent(intent: Intent?) {
+        if (intent?.action != Intent.ACTION_SEND) return
+        val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim().orEmpty()
+        intent.action = null
+        intent.removeExtra(Intent.EXTRA_TEXT)
+        if (sharedText.isEmpty()) return
+        val geminiUrl = GeminiShareImporter.extractShareUrl(sharedText)
+        if (geminiUrl != null) {
+            window.decorView.post { showImportGeminiLinkDialog(prefillUrl = geminiUrl) }
+        } else {
+            window.decorView.post {
+                goalInput.setText(sharedText)
+                goalInput.setSelection(sharedText.length)
+                goalInput.requestFocus()
+            }
+        }
+    }
+
+    private fun showImportGeminiLinkDialog(prefillUrl: String? = null) {
+        val autoClipUrl = prefillUrl?.trim().takeIf { !it.isNullOrEmpty() } ?: run {
+            val cm = getSystemService(CLIPBOARD_SERVICE) as? ClipboardManager
+            val clipTxt = cm?.primaryClip?.takeIf { it.itemCount > 0 }
+                ?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
+            GeminiShareImporter.extractShareUrl(clipTxt).orEmpty()
+        }
+
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(18), dp(20), dp(16))
+            background = GradientDrawable().apply {
+                setColor(pal.bgSurface)
+                cornerRadius = dp(28).toFloat()
+                setStroke(dp(1), pal.outlineVariant)
+            }
+        }
+        card.addView(TextView(this).apply {
+            text = "Импорт чата из Gemini"
+            textSize = 18.5f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setTextColor(pal.onSurface)
+        })
+        card.addView(TextView(this).apply {
+            text = "Вставь публичную ссылку (Поделиться → Создать общедоступную ссылку в Gemini). Чат загрузится целиком, и ты сможешь продолжить его в Niobi."
+            textSize = 12.5f
+            setLineSpacing(dp(2).toFloat(), 1.08f)
+            setTextColor(pal.onSurfaceVariant)
+            setPadding(0, dp(6), 0, dp(12))
+        })
+
+        val input = EditText(this).apply {
+            hint = "https://g.co/gemini/share/..."
+            setText(autoClipUrl)
+            if (autoClipUrl.isNotEmpty()) setSelection(autoClipUrl.length)
+            setTextColor(pal.onSurface)
+            setHintTextColor(pal.onSurfaceVariant)
+            textSize = 13.5f
+            typeface = Typeface.MONOSPACE
+            isSingleLine = true
+            setPadding(dp(13), dp(10), dp(13), dp(10))
+            background = GradientDrawable().apply {
+                setColor(pal.surfaceContainerHigh)
+                cornerRadius = dp(16).toFloat()
+                setStroke(dp(1), pal.outlineVariant)
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(10) }
+        }
+        card.addView(input)
+
+        val statusTv = TextView(this).apply {
+            textSize = 12.5f
+            setTextColor(pal.primary)
+            visibility = View.GONE
+            setPadding(dp(2), 0, dp(2), dp(10))
+        }
+        card.addView(statusTv)
+
+        var dlg: AlertDialog? = null
+        var importJob: kotlinx.coroutines.Job? = null
+
+        val btnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+        }
+        val pasteBtn = createPillButton("Из буфера", pal.surfaceContainerHigh, pal.onSurface).apply {
+            textSize = 12.5f
+            setPadding(dp(11), dp(9), dp(11), dp(9))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = dp(6) }
+            setOnClickListener {
+                val cm = getSystemService(CLIPBOARD_SERVICE) as? ClipboardManager
+                val clipTxt = cm?.primaryClip?.takeIf { it.itemCount > 0 }
+                    ?.getItemAt(0)?.coerceToText(this@MainActivity)?.toString()?.trim().orEmpty()
+                val extracted = GeminiShareImporter.extractShareUrl(clipTxt) ?: clipTxt
+                if (extracted.isNotBlank()) {
+                    input.setText(extracted)
+                    input.setSelection(extracted.length)
+                } else {
+                    Toast.makeText(this@MainActivity, "Буфер обмена пуст", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+        val cancelBtn = createPillButton("Отмена", pal.surfaceContainerHigh, pal.onSurfaceVariant).apply {
+            textSize = 12.5f
+            setPadding(dp(11), dp(9), dp(11), dp(9))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = dp(6) }
+            setOnClickListener {
+                importJob?.cancel()
+                dlg?.dismiss()
+            }
+        }
+        lateinit var importBtn: TextView
+        importBtn = createPillButton("Импортировать", pal.primary, pal.onPrimary).apply {
+            textSize = 12.5f
+            setPadding(dp(13), dp(9), dp(13), dp(9))
+            setOnClickListener {
+                val raw = input.text.toString().trim()
+                val url = GeminiShareImporter.extractShareUrl(raw)
+                if (url == null) {
+                    statusTv.setTextColor(pal.onErrorContainer)
+                    statusTv.text = "Неверная ссылка. Нужна публичная ссылка вида g.co/gemini/share/..."
+                    statusTv.visibility = View.VISIBLE
+                    return@setOnClickListener
+                }
+                input.isEnabled = false
+                pasteBtn.isEnabled = false
+                importBtn.isEnabled = false
+                importBtn.alpha = 0.55f
+                importBtn.text = "Загрузка..."
+                statusTv.setTextColor(pal.primary)
+                statusTv.text = "Подключаюсь к Gemini..."
+                statusTv.visibility = View.VISIBLE
+
+                importJob = lifecycleScope.launch {
+                    val res = GeminiShareImporter.importFromLink(
+                        activity = this@MainActivity,
+                        rawInput = url,
+                        onProgress = { msg ->
+                            runOnUiThread {
+                                if (!isFinishing && !isDestroyed) {
+                                    statusTv.setTextColor(pal.primary)
+                                    statusTv.text = msg
+                                }
+                            }
+                        }
+                    )
+                    if (isFinishing || isDestroyed) return@launch
+                    res.onSuccess { imported ->
+                        cancelActiveChatStream()
+                        val newSession = ChatHistoryStore.importExternalSession(
+                            context = this@MainActivity,
+                            title = imported.title,
+                            messages = imported.messages
+                        )
+                        activeSessionId = newSession.id
+                        prefs.lastSessionId = activeSessionId
+                        isChatMode = true
+                        updateModeUi()
+                        renderSession(newSession)
+                        drawerController.refreshSessions(activeSessionId)
+                        dlg?.dismiss()
+                        Toast.makeText(
+                            this@MainActivity,
+                            "Импортировано: ${imported.messages.size} сообщ. (${imported.method})",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }.onFailure { err ->
+                        input.isEnabled = true
+                        pasteBtn.isEnabled = true
+                        importBtn.isEnabled = true
+                        importBtn.alpha = 1f
+                        importBtn.text = "Импортировать"
+                        statusTv.setTextColor(pal.onErrorContainer)
+                        statusTv.text = err.message ?: "Не удалось импортировать чат"
+                    }
+                }
+            }
+        }
+        btnRow.addView(pasteBtn)
+        btnRow.addView(cancelBtn)
+        btnRow.addView(importBtn)
+        card.addView(btnRow)
+
+        val created = AlertDialog.Builder(this).setView(card).create()
+        dlg = created
+        created.setOnDismissListener { importJob?.cancel() }
+        created.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+        created.show()
     }
 }
