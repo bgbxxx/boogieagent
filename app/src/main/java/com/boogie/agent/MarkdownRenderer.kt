@@ -119,13 +119,13 @@ object MarkdownRenderer {
                         val r = Runnable {
                             longTriggered = true
                             activeSpan = null
-                            var p = tv.parent
-                            while (p is View) {
+                            var p: View? = tv.parent as? View
+                            while (p != null) {
                                 if (p.isLongClickable) {
                                     p.performLongClick()
                                     break
                                 }
-                                p = p.parent
+                                p = p.parent as? View
                             }
                         }
                         longPressRunnable = r
