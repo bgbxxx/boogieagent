@@ -3462,13 +3462,14 @@ class MainActivity : AppCompatActivity() {
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             setTextColor(pal.onSurface)
         })
-        card.addView(TextView(this).apply {
+        val descTv = TextView(this).apply {
             text = "Вставь публичную ссылку (Поделиться → Создать общедоступную ссылку в Gemini). Чат загрузится целиком, и ты сможешь продолжить его в Niobi."
             textSize = 12.5f
             setLineSpacing(dp(2).toFloat(), 1.08f)
             setTextColor(pal.onSurfaceVariant)
             setPadding(0, dp(6), 0, dp(12))
-        })
+        }
+        card.addView(descTv)
 
         val input = EditText(this).apply {
             hint = "https://share.gemini.google/..."
@@ -3499,6 +3500,26 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(2), 0, dp(2), dp(10))
         }
         card.addView(statusTv)
+
+        val captchaHost = FrameLayout(this).apply {
+            visibility = View.GONE
+            background = GradientDrawable().apply {
+                setColor(Color.WHITE)
+                cornerRadius = dp(16).toFloat()
+                setStroke(dp(1), pal.outlineVariant)
+            }
+            clipToOutline = true
+            outlineProvider = object : android.view.ViewOutlineProvider() {
+                override fun getOutline(view: View, outline: android.graphics.Outline) {
+                    outline.setRoundRect(0, 0, view.width, view.height, dp(16).toFloat())
+                }
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(10) }
+        }
+        card.addView(captchaHost)
 
         var dlg: AlertDialog? = null
         var importJob: kotlinx.coroutines.Job? = null
@@ -3552,6 +3573,7 @@ class MainActivity : AppCompatActivity() {
                     statusTv.visibility = View.VISIBLE
                     return@setOnClickListener
                 }
+                hideKeyboard()
                 input.isEnabled = false
                 pasteBtn.isEnabled = false
                 importBtn.isEnabled = false
@@ -3565,6 +3587,16 @@ class MainActivity : AppCompatActivity() {
                     val res = GeminiShareImporter.importFromLink(
                         activity = this@MainActivity,
                         rawInput = url,
+                        webViewHost = captchaHost,
+                        onCaptchaModeChanged = { showCaptcha ->
+                            if (!isFinishing && !isDestroyed) {
+                                captchaHost.visibility = if (showCaptcha) View.VISIBLE else View.GONE
+                                descTv.visibility = if (showCaptcha) View.GONE else View.VISIBLE
+                                input.visibility = if (showCaptcha) View.GONE else View.VISIBLE
+                                pasteBtn.visibility = if (showCaptcha) View.GONE else View.VISIBLE
+                                importBtn.visibility = if (showCaptcha) View.GONE else View.VISIBLE
+                            }
+                        },
                         onProgress = { msg ->
                             runOnUiThread {
                                 if (!isFinishing && !isDestroyed) {
@@ -3595,6 +3627,11 @@ class MainActivity : AppCompatActivity() {
                             Toast.LENGTH_LONG
                         ).show()
                     }.onFailure { err ->
+                        captchaHost.visibility = View.GONE
+                        descTv.visibility = View.VISIBLE
+                        input.visibility = View.VISIBLE
+                        pasteBtn.visibility = View.VISIBLE
+                        importBtn.visibility = View.VISIBLE
                         input.isEnabled = true
                         pasteBtn.isEnabled = true
                         importBtn.isEnabled = true
@@ -3611,10 +3648,18 @@ class MainActivity : AppCompatActivity() {
         btnRow.addView(importBtn)
         card.addView(btnRow)
 
-        val created = AlertDialog.Builder(this).setView(card).create()
+        val scrollWrap = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false
+            addView(card)
+        }
+        val created = AlertDialog.Builder(this).setView(scrollWrap).create()
         dlg = created
         created.setOnDismissListener { importJob?.cancel() }
         created.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
         created.show()
+        created.window?.clearFlags(
+            android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                android.view.WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM
+        )
     }
 }

@@ -1,7 +1,9 @@
 package com.boogie.agent
 
 import android.annotation.SuppressLint
+import android.net.Uri
 import android.view.View
+import android.widget.FrameLayout
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.WebResourceError
@@ -13,6 +15,7 @@ import androidx.appcompat.app.AppCompatActivity
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -49,7 +52,8 @@ object GeminiShareImporter {
 
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(35, TimeUnit.SECONDS)
+        .callTimeout(45, TimeUnit.SECONDS)
         .followRedirects(true)
         .followSslRedirects(true)
         .build()
@@ -64,32 +68,40 @@ object GeminiShareImporter {
         }
     }
 
+    private fun unwrapTargetUrl(finalUrl: String, fallbackUrl: String): String {
+        if (finalUrl.isBlank()) return fallbackUrl
+        if (finalUrl.contains("/sorry", ignoreCase = true)) {
+            val cont = try { Uri.parse(finalUrl).getQueryParameter("continue")?.trim().orEmpty() } catch (_: Exception) { "" }
+            if (cont.contains("gemini.google.com/share/", ignoreCase = true)) return cont
+            return fallbackUrl
+        }
+        return finalUrl
+    }
+
     suspend fun importFromLink(
         activity: AppCompatActivity,
         rawInput: String,
+        webViewHost: ViewGroup? = null,
+        onCaptchaModeChanged: (Boolean) -> Unit = {},
         onProgress: (String) -> Unit = {}
     ): Result<ImportedGeminiChat> {
         val startUrl = extractShareUrl(rawInput)
-            ?: return Result.failure(IllegalArgumentException("Вставь ссылку вида g.co/gemini/share/... или gemini.google.com/share/..."))
-
+            ?: return Result.failure(IllegalArgumentException("Вставь ссылку вида share.gemini.google/... или gemini.google.com/share/..."))
         onProgress("Загружаю ссылку Gemini...")
         val httpOutcome = fetchViaHttp(startUrl)
-        if (httpOutcome.chat != null) {
-            return Result.success(httpOutcome.chat)
-        }
-        if (httpOutcome.fatalError != null) {
-            return Result.failure(Exception(httpOutcome.fatalError))
-        }
+        if (httpOutcome.chat != null) return Result.success(httpOutcome.chat)
+        if (httpOutcome.fatalError != null) return Result.failure(Exception(httpOutcome.fatalError))
 
-        val targetUrl = httpOutcome.resolvedUrl.ifBlank { startUrl }
-        onProgress("Загружаю переписку через WebView...")
-        return fetchViaWebView(activity, targetUrl, onProgress)
+        val targetUrl = unwrapTargetUrl(httpOutcome.resolvedUrl, startUrl)
+        onProgress(if (httpOutcome.hitSorryPage) "Google запросил проверку (sorry/index) — открываю WebView..." else "Загружаю переписку через WebView...")
+        return fetchViaWebView(activity, targetUrl, webViewHost, onCaptchaModeChanged, onProgress)
     }
 
     private data class HttpOutcome(
         val chat: ImportedGeminiChat? = null,
         val resolvedUrl: String = "",
-        val fatalError: String? = null
+        val fatalError: String? = null,
+        val hitSorryPage: Boolean = false
     )
 
     private suspend fun fetchViaHttp(url: String): HttpOutcome = withContext(Dispatchers.IO) {
@@ -109,6 +121,9 @@ object GeminiShareImporter {
                 val html = resp.body?.string().orEmpty()
                 val low = html.lowercase()
 
+                if (finalUrl.contains("/sorry", ignoreCase = true) || low.contains("unusual traffic") || low.contains("подозрительный трафик")) {
+                    return@withContext HttpOutcome(resolvedUrl = finalUrl, hitSorryPage = true)
+                }
                 if (code == 404) {
                     return@withContext HttpOutcome(fatalError = "Чат по ссылке не найден (HTTP 404) — возможно, доступ закрыт")
                 }
@@ -386,19 +401,61 @@ object GeminiShareImporter {
         return 0L
     }
 
+    private fun mergeTurnLists(
+        prev: List<Pair<String, String>>,
+        cur: List<Pair<String, String>>
+    ): List<Pair<String, String>> {
+        if (prev.isEmpty()) return cur
+        if (cur.isEmpty()) return prev
+        if (cur.size >= prev.size && (prev.first() == cur.first() ||
+            (prev.first().first == cur.first().first && cur.first().second.startsWith(prev.first().second.take(40))))
+        ) return cur
+        val anchor = cur.first()
+        val matchIdx = prev.indexOfLast { it.first == anchor.first && it.second.take(80) == anchor.second.take(80) }
+        if (matchIdx >= 0) return prev.subList(0, matchIdx) + cur
+        return if (cur.size > prev.size) cur else prev
+    }
+
     // -----------------------------------------------------------------
-    // STAGE 2: Offscreen WebView DOM Extractor (универсальный фоллбэк)
+    // STAGE 2: WebView DOM Extractor + интерактивная капча + автоскролл
     // -----------------------------------------------------------------
     @SuppressLint("SetJavaScriptEnabled")
     private suspend fun fetchViaWebView(
         activity: AppCompatActivity,
         url: String,
+        webViewHost: ViewGroup?,
+        onCaptchaModeChanged: (Boolean) -> Unit,
         onProgress: (String) -> Unit
     ): Result<ImportedGeminiChat> {
         val pageFinished = AtomicBoolean(false)
         val mainFrameErr = AtomicReference<String?>(null)
         val webViewRef = AtomicReference<WebView?>(null)
-        val parentRef = AtomicReference<ViewGroup?>(null)
+        var captchaVisible = false
+
+        suspend fun setInteractiveMode(visible: Boolean) {
+            if (visible == captchaVisible || (visible && webViewHost == null)) return
+            captchaVisible = visible
+            withContext(Dispatchers.Main) {
+                if (activity.isFinishing || activity.isDestroyed) return@withContext
+                val wv = webViewRef.get() ?: return@withContext
+                (wv.parent as? ViewGroup)?.removeView(wv)
+                if (visible && webViewHost != null) {
+                    val d = activity.resources.displayMetrics.density
+                    val hPx = (activity.resources.displayMetrics.heightPixels * 0.48f).toInt().coerceIn((280 * d).toInt(), (440 * d).toInt())
+                    wv.visibility = View.VISIBLE; wv.alpha = 1f; wv.isFocusable = true; wv.isFocusableInTouchMode = true
+                    webViewHost.addView(wv, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, hPx))
+                    onCaptchaModeChanged(true)
+                    wv.requestFocus()
+                } else {
+                    onCaptchaModeChanged(false)
+                    val decor = activity.window?.decorView as? ViewGroup
+                    val sw = activity.resources.displayMetrics.widthPixels.coerceAtLeast(720)
+                    val sh = activity.resources.displayMetrics.heightPixels.coerceAtLeast(1280)
+                    wv.alpha = 0f; wv.visibility = View.INVISIBLE; wv.isFocusable = false
+                    decor?.addView(wv, FrameLayout.LayoutParams(sw, sh))
+                }
+            }
+        }
 
         try {
             withContext(Dispatchers.Main) {
@@ -410,121 +467,121 @@ object GeminiShareImporter {
                 cm.flush()
 
                 val wv = WebView(activity).apply {
-                    alpha = 0f
-                    visibility = View.INVISIBLE
-                    settings.javaScriptEnabled = true
-                    settings.domStorageEnabled = true
-                    settings.loadsImagesAutomatically = false
-                    settings.blockNetworkImage = true
-                    settings.cacheMode = WebSettings.LOAD_NO_CACHE
-                    settings.userAgentString = DESKTOP_UA
+                    alpha = 0f; visibility = View.INVISIBLE; isFocusable = false
+                    settings.javaScriptEnabled = true; settings.domStorageEnabled = true
+                    settings.loadsImagesAutomatically = true; settings.blockNetworkImage = false
+                    settings.cacheMode = WebSettings.LOAD_DEFAULT; settings.userAgentString = DESKTOP_UA
+                    cm.setAcceptThirdPartyCookies(this, true)
                     webViewClient = object : WebViewClient() {
-                        override fun onPageFinished(view: WebView?, loadedUrl: String?) {
-                            pageFinished.set(true)
-                        }
-                        override fun onReceivedError(
-                            view: WebView?,
-                            request: WebResourceRequest?,
-                            error: WebResourceError?
-                        ) {
-                            if (request?.isForMainFrame == true) {
-                                mainFrameErr.set(error?.description?.toString() ?: "Ошибка загрузки страницы")
-                            }
+                        override fun onPageFinished(view: WebView?, loadedUrl: String?) { pageFinished.set(true) }
+                        override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
+                            if (request?.isForMainFrame == true) mainFrameErr.set(error?.description?.toString() ?: "Ошибка загрузки страницы")
                         }
                     }
                 }
+                val sw = activity.resources.displayMetrics.widthPixels.coerceAtLeast(720)
+                val sh = activity.resources.displayMetrics.heightPixels.coerceAtLeast(1280)
                 val decor = activity.window?.decorView as? ViewGroup
-                if (decor != null) {
-                    decor.addView(wv, ViewGroup.LayoutParams(1, 1))
-                    parentRef.set(decor)
-                } else {
-                    wv.layout(0, 0, 1080, 1920)
-                }
+                if (decor != null) decor.addView(wv, FrameLayout.LayoutParams(sw, sh)) else wv.layout(0, 0, sw, sh)
                 webViewRef.set(wv)
                 wv.loadUrl(url)
             }
 
-            var bestTitle = ""
-            var bestMessages = emptyList<Pair<String, String>>()
-            var lastTotalChars = -1
-            var stableTicks = 0
-            val deadlineMs = System.currentTimeMillis() + 20_000L
+            var bestTitle = ""; var bestMessages = emptyList<Pair<String, String>>()
+            var lastTotalChars = -1; var stableTicks = 0; var consentTicks = 0; var scrollSteps = 0
+            var everHitCaptcha = false
+            var deadlineMs = System.currentTimeMillis() + 45_000L
 
-            while (kotlinx.coroutines.currentCoroutineContext().isActive && System.currentTimeMillis() < deadlineMs) {
-                delay(650L)
+            while (currentCoroutineContext().isActive && System.currentTimeMillis() < deadlineMs) {
+                delay(if (captchaVisible) 900L else 700L)
                 val wv = webViewRef.get() ?: break
                 val err = mainFrameErr.get()
-                if (err != null && bestMessages.isEmpty()) {
-                    val friendly = if (err.contains("NAME_NOT_RESOLVED", ignoreCase = true) || err.contains("INTERNET_DISCONNECTED", ignoreCase = true)) {
+                if (err != null && bestMessages.isEmpty() && !captchaVisible) {
+                    val friendly = if (err.contains("NAME_NOT_RESOLVED", true) || err.contains("INTERNET_DISCONNECTED", true)) {
                         "Нет связи с Gemini (проверь интернет или VPN/прокси)"
-                    } else {
-                        "Ошибка загрузки страницы: $err"
-                    }
+                    } else "Ошибка загрузки страницы: $err"
                     return Result.failure(Exception(friendly))
                 }
-
                 val rawJson = evalJs(wv, DOM_EXTRACTOR_JS) ?: continue
                 val obj = try {
                     val unquoted = JSONTokener(rawJson).nextValue() as? String ?: continue
                     JSONObject(unquoted)
-                } catch (_: Exception) {
-                    continue
-                }
+                } catch (_: Exception) { continue }
 
                 when (obj.optString("status", "")) {
                     "geo" -> return Result.failure(Exception("Gemini недоступен в этом регионе — включи VPN/прокси"))
                     "not_found" -> return Result.failure(Exception("Чат по этой ссылке не найден или доступ закрыт"))
                     "login" -> return Result.failure(Exception("Ссылка требует входа в аккаунт — сделай ссылку публичной в Gemini"))
+                    "captcha" -> {
+                        val hasWidget = obj.optBoolean("hasCaptcha", false)
+                        if (!everHitCaptcha) { everHitCaptcha = true; deadlineMs = System.currentTimeMillis() + 120_000L }
+                        if (webViewHost != null) {
+                            setInteractiveMode(true)
+                            onProgress(if (hasWidget) "Пройди капчу Google ниже — импорт продолжится сам" else "Google заблокировал IP (sorry/index). Смени узел VPN/прокси или пройди проверку ниже")
+                            continue
+                        } else {
+                            return Result.failure(Exception("Google заблокировал запрос (google.com/sorry) — смени узел VPN/прокси"))
+                        }
+                    }
                     "consent" -> {
-                        onProgress("Прохожу экран согласия Google...")
+                        consentTicks++
+                        if (consentTicks >= 3 && webViewHost != null) {
+                            setInteractiveMode(true)
+                            onProgress("Нажми «Принять» на экране Google ниже...")
+                        } else onProgress("Прохожу экран согласия Google...")
                         continue
                     }
+                }
+
+                if (captchaVisible) {
+                    setInteractiveMode(false)
+                    deadlineMs = System.currentTimeMillis() + 45_000L
+                    onProgress("Проверка пройдена! Загружаю сообщения...")
                 }
 
                 val t = cleanTitle(obj.optString("title", ""))
                 if (t.isNotEmpty()) bestTitle = t
 
                 val turnsArr = obj.optJSONArray("turns")
+                val scrolledMore = obj.optBoolean("scrolledMore", false)
+                if (scrolledMore) scrollSteps++
                 if (turnsArr != null && turnsArr.length() > 0) {
                     val parsed = mutableListOf<Pair<String, String>>()
-                    var totalChars = 0
                     for (i in 0 until turnsArr.length()) {
                         val item = turnsArr.optJSONObject(i) ?: continue
                         val role = item.optString("role", "")
                         val txt = item.optString("text", "").trim()
-                        if ((role == "user" || role == "agent") && txt.isNotEmpty()) {
-                            parsed.add(role to txt)
-                            totalChars += txt.length
-                        }
+                        if ((role == "user" || role == "agent") && txt.isNotEmpty()) parsed.add(role to txt)
                     }
                     if (parsed.isNotEmpty()) {
-                        if (totalChars == lastTotalChars && parsed.size == bestMessages.size) {
-                            stableTicks++
+                        val merged = mergeTurnLists(bestMessages, parsed)
+                        val totalChars = merged.sumOf { it.second.length }
+                        if (totalChars == lastTotalChars && merged.size == bestMessages.size) {
+                            if (!scrolledMore) stableTicks++
                         } else {
-                            stableTicks = 0
-                            lastTotalChars = totalChars
-                            bestMessages = parsed
-                            onProgress("Найдено сообщений: ${parsed.size}...")
+                            stableTicks = 0; lastTotalChars = totalChars; bestMessages = merged
+                            onProgress("Найдено сообщений: ${merged.size}" + if (scrolledMore) " (прокручиваю...)" else "")
+                            if (deadlineMs - System.currentTimeMillis() < 12_000L && scrollSteps < 60) {
+                                deadlineMs = System.currentTimeMillis() + 12_000L
+                            }
                         }
-                        if ((pageFinished.get() && stableTicks >= 2) || stableTicks >= 3) {
-                            break
-                        }
+                        if (!scrolledMore && ((pageFinished.get() && stableTicks >= 2) || stableTicks >= 3)) break
                     }
                 }
             }
 
             if (bestMessages.isEmpty()) {
-                return Result.failure(Exception("Не удалось извлечь сообщения по ссылке. Проверь VPN и что ссылка открывается публично в браузере."))
+                val msg = if (everHitCaptcha) "Проверка Google (sorry/index) не пройдена — смени узел VPN/прокси." else "Не удалось извлечь сообщения по ссылке. Проверь VPN и публичность ссылки."
+                return Result.failure(Exception(msg))
             }
             val finalUrl = withContext(Dispatchers.Main) { webViewRef.get()?.url ?: url }
-            return Result.success(buildImportedChat(bestTitle, bestMessages, finalUrl, method = "WebView"))
+            return Result.success(buildImportedChat(bestTitle, bestMessages, finalUrl, method = if (everHitCaptcha) "WebView+Captcha" else "WebView"))
         } finally {
             withContext(NonCancellable + Dispatchers.Main) {
-                val wv = webViewRef.getAndSet(null)
-                val parent = parentRef.getAndSet(null)
-                if (wv != null) {
+                if (captchaVisible) onCaptchaModeChanged(false)
+                webViewRef.getAndSet(null)?.let { wv ->
                     try { wv.stopLoading() } catch (_: Exception) {}
-                    try { parent?.removeView(wv) } catch (_: Exception) {}
+                    try { (wv.parent as? ViewGroup)?.removeView(wv) } catch (_: Exception) {}
                     try { wv.destroy() } catch (_: Exception) {}
                 }
             }
@@ -583,104 +640,91 @@ object GeminiShareImporter {
             var bodyTxt = String((document.body && document.body.innerText) || '');
             var low = bodyTxt.toLowerCase();
 
+            if (href.indexOf('/sorry') >= 0 || low.indexOf('unusual traffic') >= 0 || low.indexOf('подозрительный трафик') >= 0) {
+              var hasCaptcha = !!document.querySelector('iframe[src*="recaptcha"], .g-recaptcha, #captcha-form, input[name="captcha"], #recaptcha');
+              return JSON.stringify({ status: 'captcha', hasCaptcha: hasCaptcha, title: '', turns: [], scrolledMore: false });
+            }
             if (href.indexOf('consent.google.com') >= 0) {
               var btns = document.querySelectorAll('button, input[type="submit"]');
               for (var i = 0; i < btns.length; i++) {
                 var t = String(btns[i].innerText || btns[i].value || '').toLowerCase();
-                if (t.indexOf('accept') >= 0 || t.indexOf('agree') >= 0 || t.indexOf('принять') >= 0) {
-                  btns[i].click();
-                  break;
-                }
+                if (t.indexOf('accept') >= 0 || t.indexOf('agree') >= 0 || t.indexOf('принять') >= 0) { btns[i].click(); break; }
               }
-              return JSON.stringify({ status: 'consent', title: '', turns: [] });
+              return JSON.stringify({ status: 'consent', hasCaptcha: false, title: '', turns: [], scrolledMore: false });
             }
+            if (href.indexOf('accounts.google.com') >= 0) return JSON.stringify({ status: 'login', hasCaptcha: false, title: '', turns: [], scrolledMore: false });
+            if (low.indexOf('not available in your country') >= 0 || low.indexOf('isn\'t available in your country') >= 0 || low.indexOf('недоступно в вашей стране') >= 0)
+              return JSON.stringify({ status: 'geo', hasCaptcha: false, title: '', turns: [], scrolledMore: false });
+            if (low.indexOf('conversation not found') >= 0 || low.indexOf('can\'t find that page') >= 0 || low.indexOf('не удалось найти') >= 0)
+              return JSON.stringify({ status: 'not_found', hasCaptcha: false, title: '', turns: [], scrolledMore: false });
 
-            if (href.indexOf('accounts.google.com') >= 0) {
-              return JSON.stringify({ status: 'login', title: '', turns: [] });
-            }
-            if (low.indexOf('not available in your country') >= 0 || low.indexOf('isn\'t available in your country') >= 0 || low.indexOf('недоступно в вашей стране') >= 0) {
-              return JSON.stringify({ status: 'geo', title: '', turns: [] });
-            }
-            if (low.indexOf('conversation not found') >= 0 || low.indexOf('can\'t find that page') >= 0 || low.indexOf('не удалось найти') >= 0) {
-              return JSON.stringify({ status: 'not_found', title: '', turns: [] });
-            }
-
-            function collectDeep(root, selector, acc) {
+            function collectDeep(root, sel, acc) {
               if (!root) return;
-              try {
-                var list = root.querySelectorAll(selector);
-                for (var i = 0; i < list.length; i++) acc.push(list[i]);
-              } catch (e) {}
+              try { var l = root.querySelectorAll(sel); for (var i = 0; i < l.length; i++) acc.push(l[i]); } catch (e) {}
               var all = root.querySelectorAll ? root.querySelectorAll('*') : [];
-              for (var j = 0; j < all.length; j++) {
-                if (all[j].shadowRoot) collectDeep(all[j].shadowRoot, selector, acc);
-              }
+              for (var j = 0; j < all.length; j++) if (all[j].shadowRoot) collectDeep(all[j].shadowRoot, sel, acc);
             }
-
             function nodeToText(el) {
               if (!el) return '';
-              var clone = el.cloneNode(true);
-              var junk = clone.querySelectorAll('button, svg, mat-icon, style, script, .response-footer, .buttons-container, .code-block-decoration, .header-formatted, [aria-hidden="true"]');
-              for (var i = 0; i < junk.length; i++) {
-                if (junk[i].parentNode) junk[i].parentNode.removeChild(junk[i]);
-              }
-              var pres = clone.querySelectorAll('pre');
+              var cl = el.cloneNode(true);
+              var junk = cl.querySelectorAll('button, svg, mat-icon, style, script, .response-footer, .buttons-container, .code-block-decoration, .header-formatted, [aria-hidden="true"]');
+              for (var i = 0; i < junk.length; i++) if (junk[i].parentNode) junk[i].parentNode.removeChild(junk[i]);
+              var pres = cl.querySelectorAll('pre');
               for (var p = 0; p < pres.length; p++) {
-                var codeTxt = String(pres[p].textContent || '').trim();
-                if (codeTxt) {
-                  var marker = document.createTextNode('\n```\n' + codeTxt + '\n```\n');
-                  pres[p].parentNode.replaceChild(marker, pres[p]);
-                }
+                var c = String(pres[p].textContent || '').trim();
+                if (c) pres[p].parentNode.replaceChild(document.createTextNode('\n```\n' + c + '\n```\n'), pres[p]);
               }
-              var raw = String(clone.innerText || clone.textContent || '');
-              return raw.replace(/\r/g, '').replace(/\n{3,}/g, '\n\n').trim();
+              return String(cl.innerText || cl.textContent || '').replace(/\r/g, '').replace(/\n{3,}/g, '\n\n').trim();
             }
 
             var turns = [];
-            var seen = {};
             function pushTurn(role, text) {
-              var clean = String(text || '').trim();
-              if (!clean) return;
-              var key = role + '|' + clean.slice(0, 120) + '|' + clean.length;
-              if (seen[key]) return;
-              seen[key] = true;
-              turns.push({ role: role, text: clean });
+              var c = String(text || '').trim();
+              if (!c) return;
+              if (turns.length > 0 && turns[turns.length - 1].role === role && turns[turns.length - 1].text === c) return;
+              turns.push({ role: role, text: c });
             }
 
-            var containers = [];
-            collectDeep(document, 'share-turn-viewer, .conversation-container, conversation-container', containers);
-            for (var c = 0; c < containers.length; c++) {
-              var box = containers[c];
-              var uEl = box.querySelector('user-query-content, .query-text, user-query');
-              var mEl = box.querySelector('message-content, .markdown, model-response');
+            var boxes = [];
+            collectDeep(document, 'share-turn-viewer, .conversation-container, conversation-container', boxes);
+            for (var c = 0; c < boxes.length; c++) {
+              var uEl = boxes[c].querySelector('user-query-content, .query-text, user-query');
+              var mEl = boxes[c].querySelector('message-content, .markdown, model-response');
               if (uEl) pushTurn('user', nodeToText(uEl));
               if (mEl) pushTurn('agent', nodeToText(mEl));
             }
-
             if (turns.length === 0) {
               var flat = [];
               collectDeep(document, 'user-query, model-response, user-query-content, message-content', flat);
               for (var f = 0; f < flat.length; f++) {
                 var tag = String(flat[f].tagName || '').toLowerCase();
-                if (tag === 'user-query' || tag === 'user-query-content') {
-                  var qInner = flat[f].querySelector ? (flat[f].querySelector('.query-text, .query-content') || flat[f]) : flat[f];
-                  pushTurn('user', nodeToText(qInner));
-                } else if (tag === 'model-response' || tag === 'message-content') {
-                  var mInner = flat[f].querySelector ? (flat[f].querySelector('.markdown, .model-response-text') || flat[f]) : flat[f];
-                  pushTurn('agent', nodeToText(mInner));
+                if (tag === 'user-query' || tag === 'user-query-content') pushTurn('user', nodeToText((flat[f].querySelector && flat[f].querySelector('.query-text, .query-content')) || flat[f]));
+                else if (tag === 'model-response' || tag === 'message-content') pushTurn('agent', nodeToText((flat[f].querySelector && flat[f].querySelector('.markdown, .model-response-text')) || flat[f]));
+              }
+            }
+
+            var scrolledMore = false;
+            if (turns.length > 0) {
+              var scrollers = [];
+              collectDeep(document, 'infinite-scroller, [class*="scroller"], main, [role="main"]', scrollers);
+              if (document.scrollingElement) scrollers.push(document.scrollingElement);
+              if (document.documentElement) scrollers.push(document.documentElement);
+              if (document.body) scrollers.push(document.body);
+              for (var s = 0; s < scrollers.length; s++) {
+                var el = scrollers[s];
+                if (!el) continue;
+                var sh = el.scrollHeight || 0, ch = el.clientHeight || 0, st = el.scrollTop || 0;
+                if (sh > ch + 100 && (st + ch) < (sh - 50)) {
+                  el.scrollTop = Math.min(sh, st + Math.max(900, Math.floor(ch * 1.4)));
+                  if (el.scrollTop > st + 10) { scrolledMore = true; break; }
                 }
               }
             }
 
             var h1 = document.querySelector('h1, .conversation-title');
-            var pageTitle = String((h1 && h1.innerText) || document.title || '').trim();
-            return JSON.stringify({
-              status: turns.length > 0 ? 'ok' : 'loading',
-              title: pageTitle,
-              turns: turns
-            });
+            return JSON.stringify({ status: turns.length > 0 ? 'ok' : 'loading', hasCaptcha: false, title: String((h1 && h1.innerText) || document.title || '').trim(), turns: turns, scrolledMore: scrolledMore });
           } catch (err) {
-            return JSON.stringify({ status: 'loading', title: '', turns: [] });
+            return JSON.stringify({ status: 'loading', hasCaptcha: false, title: '', turns: [], scrolledMore: false });
           }
         })();
     """.trimIndent()
