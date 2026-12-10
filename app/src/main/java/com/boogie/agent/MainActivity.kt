@@ -3157,7 +3157,7 @@ class MainActivity : AppCompatActivity() {
         })
 
         val input = EditText(this).apply {
-            hint = "https://g.co/gemini/share/..."
+            hint = "https://share.gemini.google/..."
             setText(autoClipUrl)
             if (autoClipUrl.isNotEmpty()) setSelection(autoClipUrl.length)
             setTextColor(pal.onSurface)
@@ -3234,7 +3234,7 @@ class MainActivity : AppCompatActivity() {
                 val url = GeminiShareImporter.extractShareUrl(raw)
                 if (url == null) {
                     statusTv.setTextColor(pal.onErrorContainer)
-                    statusTv.text = "Неверная ссылка. Нужна публичная ссылка вида g.co/gemini/share/..."
+                    statusTv.text = "Неверная ссылка. Нужна публичная ссылка вида share.gemini.google/... или g.co/gemini/share/..."
                     statusTv.visibility = View.VISIBLE
                     return@setOnClickListener
                 }

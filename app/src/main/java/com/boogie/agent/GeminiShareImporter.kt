@@ -43,7 +43,7 @@ object GeminiShareImporter {
         "SOCS=CAESHAgBEhJnd3NfMjAyNDAxMDEtMF9SQzIaAmVuIAEaBgiA_LyaBg"
 
     private val SHARE_URL_REGEX = Regex(
-        """(?:https?://)?(?:g\.co/gemini/share/[A-Za-z0-9_\-]+|gemini\.google\.com/(?:u/\d+/)?share/[A-Za-z0-9_\-]+)""",
+        """(?:https?://)?(?:share\.gemini\.google/(?:[A-Za-z0-9_\-]+/)?[A-Za-z0-9_\-]+|g\.co/gemini/share/[A-Za-z0-9_\-]+|gemini\.google\.com/(?:u/\d+/)?share/[A-Za-z0-9_\-]+)""",
         RegexOption.IGNORE_CASE
     )
 
@@ -406,6 +406,7 @@ object GeminiShareImporter {
                 cm.setAcceptCookie(true)
                 cm.setCookie("https://google.com", "$CONSENT_COOKIE; path=/; domain=.google.com")
                 cm.setCookie("https://gemini.google.com", "$CONSENT_COOKIE; path=/; domain=.google.com")
+                cm.setCookie("https://share.gemini.google", "$CONSENT_COOKIE; path=/; domain=.gemini.google")
                 cm.flush()
 
                 val wv = WebView(activity).apply {
