@@ -24,11 +24,11 @@ import android.widget.Toast
 
 object MarkdownRenderer {
 
-    private val TABLE_SEP_REGEX = Regex("""^\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|?$""")
+    private val TABLE_SEP_REGEX = Regex("""^\s*\|?\s*:?-{2,}:?\s*(?:\|\s*:?-{2,}:?\s*)+\|?\s*$""")
     private val HR_REGEX = Regex("""^\s*(?:-{3,}|\*{3,}|_{3,})\s*$""")
     private val HEADING_REGEX = Regex("""^(#{1,4})\s+(.+)$""")
     private val BULLET_REGEX = Regex("""^(\s*)[-*+]\s+(.+)$""")
-    private val FENCE_START_REGEX = Regex("""^```([A-Za-z0-9_+#.\-]*)\s*$""")
+    private val FENCE_START_REGEX = Regex("""^\s*```([A-Za-z0-9_+#.\-]*)\s*$""")
 
     private sealed class MdBlock {
         data class TextBlock(val text: String) : MdBlock()
@@ -133,18 +133,41 @@ object MarkdownRenderer {
             val line = lines[i]
             val trimmed = line.trim()
 
-            // 1. Fenced code block ```lang
+            // 1. Fenced code block ```lang (с поддержкой вложенных ``` внутри)
             val fenceMatch = FENCE_START_REGEX.matchEntire(trimmed)
             if (fenceMatch != null) {
                 flushText()
                 val lang = fenceMatch.groupValues[1].trim()
                 val codeLines = mutableListOf<String>()
+                var nestedDepth = 0
                 i++
-                while (i < lines.size && !lines[i].trim().startsWith("```")) {
+                while (i < lines.size) {
+                    val curTrim = lines[i].trim()
+                    val innerMatch = FENCE_START_REGEX.matchEntire(curTrim)
+                    if (innerMatch != null) {
+                        val innerLang = innerMatch.groupValues[1].trim()
+                        if (innerLang.isNotEmpty() && lang.isNotEmpty()) {
+                            nestedDepth++
+                            codeLines.add(lines[i])
+                            i++
+                            continue
+                        }
+                        if (innerLang.isEmpty() && nestedDepth > 0) {
+                            nestedDepth--
+                            codeLines.add(lines[i])
+                            i++
+                            continue
+                        }
+                        if (innerLang.isEmpty() && nestedDepth == 0) {
+                            i++
+                            break
+                        }
+                        // Если встретился другой ```lang без явного закрытия — закрываем предыдущий блок и начинаем новый
+                        break
+                    }
                     codeLines.add(lines[i])
                     i++
                 }
-                if (i < lines.size && lines[i].trim().startsWith("```")) i++
                 blocks.add(MdBlock.CodeBlock(lang, codeLines.joinToString("\n").trimEnd()))
                 continue
             }
@@ -509,10 +532,21 @@ object MarkdownRenderer {
                 }
             }
 
-            // Strikethrough ~~...~~
+            // Strikethrough ~~...~~ (и редкий вариант --...-- без пробелов на концах)
             if (i + 1 < n && line.startsWith("~~", i)) {
                 val end = line.indexOf("~~", i + 2)
                 if (end > i + 2) {
+                    val inner = formatInlineSpan(line.substring(i + 2, end), pal)
+                    val s = ssb.length
+                    ssb.append(inner)
+                    ssb.setSpan(StrikethroughSpan(), s, ssb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    i = end + 2
+                    continue
+                }
+            }
+            if (i + 1 < n && line.startsWith("--", i) && !line[i + 2].isWhitespace() && line[i + 2] != '-') {
+                val end = line.indexOf("--", i + 2)
+                if (end > i + 2 && !line[end - 1].isWhitespace()) {
                     val inner = formatInlineSpan(line.substring(i + 2, end), pal)
                     val s = ssb.length
                     ssb.append(inner)
