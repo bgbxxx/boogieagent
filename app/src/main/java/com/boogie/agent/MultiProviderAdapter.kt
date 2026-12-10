@@ -845,7 +845,7 @@ object MultiProviderAdapter {
 
         return JSONObject().apply {
             put("model", model)
-            put("max_tokens", 4096)
+            put("max_tokens", 8192)
             put("temperature", 0.7)
             put("system", systemPrompt)
             put("messages", msgsArr)

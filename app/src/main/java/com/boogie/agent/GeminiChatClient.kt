@@ -438,8 +438,20 @@ object GeminiChatClient {
                         customEndpoint = ep
                     )
                     if (!ext.rawText.isNullOrBlank()) {
+                        val fullRaw = autoContinueExternalReply(
+                            provider = AiProvider.CUSTOM,
+                            prefs = prefs,
+                            systemPrompt = buildSysPrompt(useSearch = false),
+                            recentHistory = recent,
+                            userPrompt = userPrompt,
+                            attachments = attachments,
+                            initialRaw = ext.rawText,
+                            onDelta = onDelta,
+                            log = ::log,
+                            customEndpoint = ep
+                        )
                         return@withContext finalizeChatText(
-                            rawFinal = ext.rawText,
+                            rawFinal = fullRaw,
                             provider = AiProvider.CUSTOM,
                             modelLabel = ext.usedModel,
                             startMs = ext.startedAtMs,
@@ -471,8 +483,19 @@ object GeminiChatClient {
                     hasOtherProviders = hasOtherProviders
                 )
                 if (!ext.rawText.isNullOrBlank()) {
+                    val fullRaw = autoContinueExternalReply(
+                        provider = provider,
+                        prefs = prefs,
+                        systemPrompt = buildSysPrompt(useSearch = false),
+                        recentHistory = recent,
+                        userPrompt = userPrompt,
+                        attachments = attachments,
+                        initialRaw = ext.rawText,
+                        onDelta = onDelta,
+                        log = ::log
+                    )
                     return@withContext finalizeChatText(
-                        rawFinal = ext.rawText,
+                        rawFinal = fullRaw,
                         provider = provider,
                         modelLabel = ext.usedModel,
                         startMs = ext.startedAtMs,
@@ -515,6 +538,7 @@ object GeminiChatClient {
                     })
                     put("generationConfig", JSONObject().apply {
                         put("temperature", 0.7)
+                        put("maxOutputTokens", 8192)
                     })
                 }.toString()
             }
@@ -677,6 +701,7 @@ object GeminiChatClient {
                             val searchQueries = LinkedHashSet<String>()
                             val searchSources = LinkedHashSet<String>()
                             var gotSse = false
+                            var lastFinishReason = ""
                             val reader = BufferedReader(InputStreamReader(body.byteStream(), Charsets.UTF_8))
 
                             while (isActive) {
@@ -686,6 +711,8 @@ object GeminiChatClient {
                                     if (dataStr.isEmpty() || dataStr == "[DONE]") continue
                                     gotSse = true
                                     extractGroundingFromChunk(dataStr, searchQueries, searchSources)
+                                    val fr = extractFinishReasonFromChunk(dataStr)
+                                    if (fr.isNotEmpty()) lastFinishReason = fr
                                     val chunkText = extractTextFromChunk(dataStr)
                                     if (chunkText.isNotEmpty()) {
                                         acc.append(chunkText)
@@ -700,6 +727,8 @@ object GeminiChatClient {
                             if (!gotSse && rawFallback.isNotEmpty()) {
                                 val rawStr = rawFallback.toString()
                                 extractGroundingFromChunk(rawStr, searchQueries, searchSources)
+                                val fr = extractFinishReasonFromChunk(rawStr)
+                                if (fr.isNotEmpty()) lastFinishReason = fr
                                 val singleText = extractTextFromChunk(rawStr)
                                 if (singleText.isNotEmpty()) {
                                     acc.append(singleText)
@@ -708,7 +737,107 @@ object GeminiChatClient {
                                 }
                             }
 
-                            val rawFinal = acc.toString().trim()
+                            var combinedRaw = acc.toString().trim()
+                            var contAttempt = 0
+                            while (isActive && combinedRaw.isNotEmpty() && contAttempt < 2 && looksTruncatedReply(combinedRaw, lastFinishReason)) {
+                                contAttempt++
+                                log("[CHAT-CONT] $effModel оборвал ответ (finishReason=${lastFinishReason.ifEmpty { "TRUNCATED" }}, ${combinedRaw.length} симв.) — дописываю часть ${contAttempt + 1}/3...")
+                                val contContents = JSONArray()
+                                for (i in 0 until contents.length()) {
+                                    contContents.put(contents.get(i))
+                                }
+                                contContents.put(JSONObject().apply {
+                                    put("role", "model")
+                                    put("parts", JSONArray().put(JSONObject().put("text", combinedRaw)))
+                                })
+                                contContents.put(JSONObject().apply {
+                                    put("role", "user")
+                                    put("parts", JSONArray().put(JSONObject().put("text", "Продолжи свой предыдущий ответ ровно с места обрыва, без повторения уже написанного текста и без вступлений.")))
+                                })
+                                val contPayload = JSONObject().apply {
+                                    put("systemInstruction", JSONObject().apply {
+                                        put("parts", JSONArray().put(JSONObject().put("text", buildSysPrompt(useSearch = false))))
+                                    })
+                                    put("contents", contContents)
+                                    put("safetySettings", JSONArray().apply {
+                                        listOf(
+                                            "HARM_CATEGORY_HARASSMENT",
+                                            "HARM_CATEGORY_HATE_SPEECH",
+                                            "HARM_CATEGORY_SEXUALLY_EXPLICIT",
+                                            "HARM_CATEGORY_DANGEROUS_CONTENT"
+                                        ).forEach { cat ->
+                                            put(JSONObject().apply {
+                                                put("category", cat)
+                                                put("threshold", "BLOCK_NONE")
+                                            })
+                                        }
+                                    })
+                                    put("generationConfig", JSONObject().apply {
+                                        put("temperature", 0.7)
+                                        put("maxOutputTokens", 8192)
+                                    })
+                                }.toString()
+
+                                val contReq = Request.Builder()
+                                    .url(url)
+                                    .post(contPayload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                                    .build()
+                                val contCall = client.newCall(contReq)
+                                val contCancel = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+                                    if (cause != null) contCall.cancel()
+                                }
+                                var nextFinish = ""
+                                val partAcc = StringBuilder()
+                                try {
+                                    contCall.execute().use { cResp ->
+                                        val cBody = cResp.body
+                                        if (cResp.isSuccessful && cBody != null) {
+                                            var cGotSse = false
+                                            val cRawFb = StringBuilder()
+                                            val cReader = BufferedReader(InputStreamReader(cBody.byteStream(), Charsets.UTF_8))
+                                            while (isActive) {
+                                                val cLine = cReader.readLine() ?: break
+                                                if (cLine.startsWith("data:")) {
+                                                    val cData = cLine.removePrefix("data:").trim()
+                                                    if (cData.isEmpty() || cData == "[DONE]") continue
+                                                    cGotSse = true
+                                                    val fr = extractFinishReasonFromChunk(cData)
+                                                    if (fr.isNotEmpty()) nextFinish = fr
+                                                    val cChunk = extractTextFromChunk(cData)
+                                                    if (cChunk.isNotEmpty()) {
+                                                        partAcc.append(cChunk)
+                                                        val mergedLive = mergeContinuationChunk(combinedRaw, partAcc.toString())
+                                                        val snap = sanitizeStreamingReply(mergedLive)
+                                                        withContext(Dispatchers.Main) { onDelta(snap) }
+                                                    }
+                                                } else if (!cGotSse) {
+                                                    cRawFb.append(cLine)
+                                                }
+                                            }
+                                            if (!cGotSse && cRawFb.isNotEmpty()) {
+                                                val fbStr = cRawFb.toString()
+                                                val fr = extractFinishReasonFromChunk(fbStr)
+                                                if (fr.isNotEmpty()) nextFinish = fr
+                                                partAcc.append(extractTextFromChunk(fbStr))
+                                            }
+                                        }
+                                    }
+                                } catch (_: Exception) {
+                                    break
+                                } finally {
+                                    contCancel?.dispose()
+                                }
+                                val addedRaw = partAcc.toString().trim()
+                                if (addedRaw.isEmpty()) break
+                                val nextCombined = mergeContinuationChunk(combinedRaw, addedRaw)
+                                if (nextCombined.length <= combinedRaw.length + 10) break
+                                combinedRaw = nextCombined
+                                lastFinishReason = nextFinish
+                                val snapFinal = sanitizeStreamingReply(combinedRaw)
+                                withContext(Dispatchers.Main) { onDelta(snapFinal) }
+                            }
+
+                            val rawFinal = combinedRaw
                             if (rawFinal.isNotEmpty()) {
                                 gotReply = finalizeChatText(
                                     rawFinal = rawFinal,
@@ -934,6 +1063,103 @@ object GeminiChatClient {
                 }
             }
         } catch (_: Exception) {}
+    }
+
+    private fun extractFinishReasonFromChunk(jsonStr: String): String {
+        return try {
+            val root = JSONObject(jsonStr)
+            val first = root.optJSONArray("candidates")?.optJSONObject(0) ?: return ""
+            first.optString("finishReason", "").trim()
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
+    private fun looksTruncatedReply(text: String, finishReason: String): Boolean {
+        val fr = finishReason.uppercase()
+        if (fr == "MAX_TOKENS" || fr == "LENGTH") return true
+        val t = text.trimEnd()
+        if (t.length < 900) return false
+        // Незакрытый блок кода ```
+        val fenceCount = Regex("""(?m)^\s*```""").findAll(t).count()
+        if (fenceCount % 2 == 1) return true
+        // Заканчивается на открытую кавычку/скобку/тире или букву/цифру без финальной пунктуации
+        val last = t.last()
+        if (last in charArrayOf('.', '!', '?', '…', '»', '"', '\'', ')', ']', '}', ':', ';', '*', '`', '—', '–')) {
+            return false
+        }
+        return last.isLetterOrDigit() || last == ','
+    }
+
+    private fun mergeContinuationChunk(existing: String, addition: String): String {
+        val add = addition.trimStart('\r', '\n')
+        if (add.isEmpty()) return existing
+        if (existing.isEmpty()) return add
+        val tailWindow = existing.takeLast(minOf(160, existing.length))
+        val maxOverlap = minOf(tailWindow.length, add.length)
+        var overlapLen = 0
+        for (len in maxOverlap downTo 4) {
+            if (tailWindow.endsWith(add.substring(0, len))) {
+                overlapLen = len
+                break
+            }
+        }
+        val cleanAdd = if (overlapLen > 0) add.substring(overlapLen) else add
+        if (cleanAdd.isEmpty()) return existing
+        val needSpace = existing.last().isLetterOrDigit() && cleanAdd.first().isLetterOrDigit() &&
+            overlapLen == 0 && existing.last() in ".,:;!?"
+        return if (needSpace) "$existing $cleanAdd" else "$existing$cleanAdd"
+    }
+
+    private suspend fun autoContinueExternalReply(
+        provider: AiProvider,
+        prefs: PrefsManager,
+        systemPrompt: String,
+        recentHistory: List<ChatMessage>,
+        userPrompt: String,
+        attachments: List<ChatAttachment>,
+        initialRaw: String,
+        onDelta: (String) -> Unit,
+        log: (String) -> Unit,
+        customEndpoint: CustomEndpoint? = null
+    ): String {
+        var combined = initialRaw
+        var contStep = 0
+        while (contStep < 2 && looksTruncatedReply(combined, "")) {
+            contStep++
+            log("[CHAT-CONT] ответ выглядит оборванным (${combined.length} симв.) — дописываю часть ${contStep + 1}/3...")
+            val extHistory = recentHistory.toMutableList()
+            val lastIsUser = extHistory.lastOrNull()?.let { it.role == "user" && it.body.trim() == userPrompt.trim() } == true
+            if (!lastIsUser && userPrompt.isNotBlank()) {
+                extHistory.add(ChatMessage(role = "user", body = userPrompt))
+            }
+            extHistory.add(ChatMessage(role = "agent", body = combined))
+            val contPrompt = "Продолжи свой предыдущий ответ ровно с места обрыва. Не повторяй уже написанное и не добавляй вступлений."
+            val basePrefix = combined
+            val nextPart = MultiProviderAdapter.streamChat(
+                provider = provider,
+                prefs = prefs,
+                systemPrompt = systemPrompt,
+                recentHistory = extHistory,
+                userPrompt = contPrompt,
+                attachments = emptyList(),
+                sanitize = { partSnap ->
+                    val merged = mergeContinuationChunk(basePrefix, sanitizeStreamingReply(partSnap))
+                    merged
+                },
+                onDelta = onDelta,
+                log = log,
+                hasOtherProviders = false,
+                customEndpoint = customEndpoint
+            )
+            val rawPart = nextPart.rawText?.trim().orEmpty()
+            if (rawPart.isEmpty()) break
+            val updated = mergeContinuationChunk(combined, rawPart)
+            if (updated.length <= combined.length + 10) break
+            combined = updated
+            onDelta(sanitizeStreamingReply(combined))
+        }
+        return combined
     }
 
     private fun extractTextFromChunk(jsonStr: String): String {
