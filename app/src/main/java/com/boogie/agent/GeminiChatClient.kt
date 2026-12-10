@@ -36,12 +36,9 @@ data class DirectChatResult(
     val isFallback: Boolean = false,
     val searchQueries: List<String> = emptyList(),
     val memoryApplied: String = ""
-),
-    val providerName: String = "Gemini"
 )
 
 object GeminiChatClient {
-
     private val keyCursor = AtomicInteger(0)
     @Volatile private var liveLogSnapshot: String = ""
     fun getLiveLogSnapshot(): String = liveLogSnapshot
