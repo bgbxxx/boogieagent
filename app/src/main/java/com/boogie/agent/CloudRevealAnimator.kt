@@ -55,6 +55,7 @@ class CloudRevealController(
 
     @Volatile var targetText: String = ""
     @Volatile var streamCompleted: Boolean = false
+    @Volatile var wasCanceled: Boolean = false
     private var job: Job? = null
 
     private val bucketStyles: Array<BucketStyle> = Array(BUCKETS) { b ->
@@ -91,6 +92,7 @@ class CloudRevealController(
             var shown = 0
             var lastScrollMs = 0L
             var pulseStep = 0
+            var lastStaticLen = -1
 
             while (isActive) {
                 val target = targetText
@@ -142,8 +144,12 @@ class CloudRevealController(
 
                 if (shown > 0) {
                     if (activeChars.isEmpty()) {
-                        bodyTv.text = target.substring(0, shown)
+                        if (lastStaticLen != shown) {
+                            bodyTv.text = target.substring(0, shown)
+                            lastStaticLen = shown
+                        }
                     } else {
+                        lastStaticLen = -1
                         val ssb = SpannableStringBuilder(target.substring(0, shown))
                         var runStart = -1
                         var runEnd = -1
@@ -204,6 +210,7 @@ class CloudRevealController(
     }
 
     fun cancel() {
+        wasCanceled = true
         job?.cancel()
         job = null
     }

@@ -50,8 +50,6 @@ class MainActivity : AppCompatActivity() {
         const val EXTRA_LAUNCH_VOICE = "launch_voice"
     }
 
-    private enum class BlurEdge { TOP, BOTTOM }
-
     private data class MessageMeta(
         val modelUsed: String = "",
         val latencyMs: Long = 0L,
@@ -63,7 +61,9 @@ class MainActivity : AppCompatActivity() {
     private class CardHooks(
         val freezeLogs: (String) -> Unit,
         val updateMeta: (MessageMeta) -> Unit,
-        val bindMessageId: (String) -> Unit
+        val bindMessageId: (String) -> Unit,
+        val renderMarkdown: (String) -> Unit,
+        val resetBody: () -> Unit
     )
 
     private data class AgentCardCreated(
@@ -101,201 +101,6 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private inner class ObservableChatContainer(ctx: Context) : LinearLayout(ctx) {
-        var onFrameDrawn: (() -> Unit)? = null
-        override fun dispatchDraw(canvas: Canvas) {
-            super.dispatchDraw(canvas)
-            if (!isCapturingBlurSource) {
-                onFrameDrawn?.invoke()
-            }
-        }
-    }
-
-    private inner class ProgressiveBlurView(
-        ctx: Context,
-        private val edge: BlurEdge,
-        private val sourceView: View,
-        private val tintColor: Int
-    ) : View(ctx) {
-        private var lastW = 0
-        private var lastH = 0
-        private var bleedPx = 0
-        private val myLoc = IntArray(2)
-        private val srcLoc = IntArray(2)
-
-        private var sourceNodeObj: Any? = null
-        private var band1NodeObj: Any? = null
-        private var band2NodeObj: Any? = null
-        private var band3NodeObj: Any? = null
-        private var band4NodeObj: Any? = null
-
-        private var mask1Paint: Paint? = null
-        private var mask2Paint: Paint? = null
-        private var mask3Paint: Paint? = null
-        private var mask4Paint: Paint? = null
-        private var tintPaint: Paint? = null
-        private var fallbackPaint: Paint? = null
-
-        private fun withAlpha(color: Int, a: Float): Int {
-            val alphaInt = (a * 255f).toInt().coerceIn(0, 255)
-            return Color.argb(alphaInt, Color.red(color), Color.green(color), Color.blue(color))
-        }
-
-        private fun makeSmoothMaskPaint(
-            hf: Float,
-            startPx: Float,
-            endPx: Float,
-            power: Double = 1.0
-        ): Paint {
-            val steps = 24
-            val stops = FloatArray(steps + 1)
-            val colors = IntArray(steps + 1)
-            val span = (endPx - startPx).coerceAtLeast(1f)
-            for (i in 0..steps) {
-                val yNorm = i.toFloat() / steps.toFloat()
-                stops[i] = yNorm
-                val distPx = if (edge == BlurEdge.TOP) (1f - yNorm) * hf else yNorm * hf
-                val u = ((distPx - startPx) / span).coerceIn(0f, 1f)
-                val smooth = u * u * (3f - 2f * u)
-                val eased = if (power == 1.0) smooth else Math.pow(smooth.toDouble(), power).toFloat()
-                colors[i] = Color.argb((eased * 255f).toInt().coerceIn(0, 255), 0, 0, 0)
-            }
-            return Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
-                shader = LinearGradient(0f, 0f, 0f, hf, colors, stops, Shader.TileMode.CLAMP)
-            }
-        }
-
-        private fun makeSmoothTintPaint(
-            hf: Float,
-            startPx: Float,
-            maxAlpha: Float,
-            power: Double
-        ): Paint {
-            val steps = 24
-            val stops = FloatArray(steps + 1)
-            val colors = IntArray(steps + 1)
-            val span = (hf - startPx).coerceAtLeast(1f)
-            for (i in 0..steps) {
-                val yNorm = i.toFloat() / steps.toFloat()
-                stops[i] = yNorm
-                val distPx = if (edge == BlurEdge.TOP) (1f - yNorm) * hf else yNorm * hf
-                val u = ((distPx - startPx) / span).coerceIn(0f, 1f)
-                val smooth = u * u * (3f - 2f * u)
-                val alpha = Math.pow(smooth.toDouble(), power).toFloat() * maxAlpha
-                colors[i] = withAlpha(tintColor, alpha)
-            }
-            return Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                shader = LinearGradient(0f, 0f, 0f, hf, colors, stops, Shader.TileMode.CLAMP)
-            }
-        }
-
-        @SuppressLint("NewApi")
-        private fun ensureResources(w: Int, h: Int) {
-            if (w == lastW && h == lastH && tintPaint != null) return
-            lastW = w
-            lastH = h
-            val hf = h.toFloat().coerceAtLeast(1f)
-            val d = resources.displayMetrics.density
-            bleedPx = (32f * d).toInt()
-            val recH = h + bleedPx
-
-            mask1Paint = makeSmoothMaskPaint(hf, 0f, minOf(44f * d, hf), power = 1.35)
-            mask2Paint = makeSmoothMaskPaint(hf, minOf(16f * d, hf * 0.35f), minOf(62f * d, hf), power = 1.1)
-            mask3Paint = makeSmoothMaskPaint(hf, minOf(32f * d, hf * 0.55f), minOf(82f * d, hf), power = 1.0)
-            mask4Paint = makeSmoothMaskPaint(hf, minOf(48f * d, hf * 0.72f), minOf(102f * d, hf), power = 1.0)
-            tintPaint = makeSmoothTintPaint(hf, minOf(14f * d, hf * 0.25f), maxAlpha = 0.95f, power = 1.35)
-            fallbackPaint = makeSmoothTintPaint(hf, 0f, maxAlpha = 0.97f, power = 1.2)
-
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                val src = (sourceNodeObj as? RenderNode) ?: RenderNode("blurSrc").also { sourceNodeObj = it }
-                val b1 = (band1NodeObj as? RenderNode) ?: RenderNode("blurB1").also { band1NodeObj = it }
-                val b2 = (band2NodeObj as? RenderNode) ?: RenderNode("blurB2").also { band2NodeObj = it }
-                val b3 = (band3NodeObj as? RenderNode) ?: RenderNode("blurB3").also { band3NodeObj = it }
-                val b4 = (band4NodeObj as? RenderNode) ?: RenderNode("blurB4").also { band4NodeObj = it }
-
-                src.setPosition(0, 0, w, recH)
-                b1.setPosition(0, 0, w, recH)
-                b2.setPosition(0, 0, w, recH)
-                b3.setPosition(0, 0, w, recH)
-                b4.setPosition(0, 0, w, recH)
-
-                b1.setRenderEffect(RenderEffect.createBlurEffect(2.2f * d, 2.2f * d, Shader.TileMode.CLAMP))
-                b2.setRenderEffect(RenderEffect.createBlurEffect(6.0f * d, 6.0f * d, Shader.TileMode.CLAMP))
-                b3.setRenderEffect(RenderEffect.createBlurEffect(13.0f * d, 13.0f * d, Shader.TileMode.CLAMP))
-                b4.setRenderEffect(RenderEffect.createBlurEffect(24.0f * d, 24.0f * d, Shader.TileMode.CLAMP))
-            }
-        }
-
-        @SuppressLint("NewApi")
-        override fun onDraw(canvas: Canvas) {
-            val w = width
-            val h = height
-            if (w <= 0 || h <= 0) return
-            ensureResources(w, h)
-
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-                canvas.isHardwareAccelerated &&
-                sourceView.width > 0 &&
-                sourceView.height > 0
-            ) {
-                val src = sourceNodeObj as? RenderNode
-                val b1 = band1NodeObj as? RenderNode
-                val b2 = band2NodeObj as? RenderNode
-                val b3 = band3NodeObj as? RenderNode
-                val b4 = band4NodeObj as? RenderNode
-                if (src != null && b1 != null && b2 != null && b3 != null && b4 != null) {
-                    try {
-                        getLocationInWindow(myLoc)
-                        sourceView.getLocationInWindow(srcLoc)
-                        val dx = (srcLoc[0] - myLoc[0]).toFloat()
-                        val dy = (srcLoc[1] - myLoc[1]).toFloat()
-                        val recH = h + bleedPx
-                        val yShift = if (edge == BlurEdge.BOTTOM) bleedPx.toFloat() else 0f
-
-                        val rec = src.beginRecording(w, recH)
-                        rec.drawColor(tintColor)
-                        rec.translate(dx, dy + yShift)
-                        isCapturingBlurSource = true
-                        try {
-                            sourceView.draw(rec)
-                        } finally {
-                            isCapturingBlurSource = false
-                        }
-                        src.endRecording()
-
-                        fun drawBlurBand(node: RenderNode, maskPaint: Paint) {
-                            val bRec = node.beginRecording(w, recH)
-                            bRec.drawRenderNode(src)
-                            node.endRecording()
-                            val save = canvas.saveLayer(0f, 0f, w.toFloat(), h.toFloat(), null)
-                            if (yShift != 0f) {
-                                canvas.save()
-                                canvas.translate(0f, -yShift)
-                                canvas.drawRenderNode(node)
-                                canvas.restore()
-                            } else {
-                                canvas.drawRenderNode(node)
-                            }
-                            canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), maskPaint)
-                            canvas.restoreToCount(save)
-                        }
-
-                        drawBlurBand(b1, mask1Paint!!)
-                        drawBlurBand(b2, mask2Paint!!)
-                        drawBlurBand(b3, mask3Paint!!)
-                        drawBlurBand(b4, mask4Paint!!)
-                        canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), tintPaint!!)
-                        return
-                    } catch (_: Throwable) {
-                        isCapturingBlurSource = false
-                    }
-                }
-            }
-            fallbackPaint?.let { canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), it) }
-        }
-    }
-
     private lateinit var prefs: PrefsManager
     private lateinit var pal: ExpressivePalette
     private lateinit var drawerLayout: DrawerLayout
@@ -303,7 +108,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var contentRoot: FrameLayout
     private lateinit var mainLayer: FrameLayout
     private lateinit var focusOverlay: FrameLayout
-    private lateinit var chatContainer: ObservableChatContainer
+    private lateinit var chatContainer: ObservableBlurContainer
     private lateinit var scrollView: ScrollView
     private lateinit var topOverlay: FrameLayout
     private lateinit var bottomOverlay: FrameLayout
@@ -328,7 +133,6 @@ class MainActivity : AppCompatActivity() {
     private var isChatMode: Boolean = false
     private var isChatStreaming: Boolean = false
     private var isAgentActive: Boolean = false
-    private var isCapturingBlurSource: Boolean = false
     private var isFocusMenuOpen: Boolean = false
     private var focusHiddenBubble: View? = null
 
@@ -503,7 +307,7 @@ class MainActivity : AppCompatActivity() {
             clipToPadding = false
             overScrollMode = View.OVER_SCROLL_ALWAYS
         }
-        chatContainer = ObservableChatContainer(this).apply {
+        chatContainer = ObservableBlurContainer(this).apply {
             orientation = LinearLayout.VERTICAL
             clipToPadding = false
             setPadding(0, dp(88), 0, dp(116))
@@ -950,12 +754,12 @@ class MainActivity : AppCompatActivity() {
 
         // Синхронизация прогрессивного блюра со скроллом и анимациями ленты
         chatContainer.onFrameDrawn = {
-            topBlurView.invalidate()
-            bottomBlurView.invalidate()
+            topBlurView.invalidateThrottled()
+            bottomBlurView.invalidateThrottled()
         }
         scrollView.setOnScrollChangeListener { _, _, _, _, _ ->
-            topBlurView.invalidate()
-            bottomBlurView.invalidate()
+            topBlurView.invalidateThrottled()
+            bottomBlurView.invalidateThrottled()
         }
         val syncFeedPadding = {
             val topBarH = topOverlay.height
@@ -981,14 +785,14 @@ class MainActivity : AppCompatActivity() {
             if (chatContainer.paddingTop != topPad || chatContainer.paddingBottom != botPad) {
                 chatContainer.setPadding(0, topPad, 0, botPad)
             }
-            topBlurView.invalidate()
-            bottomBlurView.invalidate()
+            topBlurView.invalidateThrottled()
+            bottomBlurView.invalidateThrottled()
         }
         topOverlay.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> syncFeedPadding() }
         bottomOverlay.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> syncFeedPadding() }
         mainLayer.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-            topBlurView.invalidate()
-            bottomBlurView.invalidate()
+            topBlurView.invalidateThrottled()
+            bottomBlurView.invalidateThrottled()
         }
 
         drawerController = DrawerController(
@@ -1119,6 +923,13 @@ class MainActivity : AppCompatActivity() {
                             val tw = startTypewriter(bTv, showCursor = false)
                             tw.updateTarget(taskReport.report)
                             tw.streamCompleted = true
+                            lifecycleScope.launch {
+                                tw.finishAndAwait()
+                                if (!tw.wasCanceled && !isFinishing && !isDestroyed && activeSessionId == targetSid) {
+                                    savedHooks?.renderMarkdown?.invoke(taskReport.report)
+                                    scrollToBottomIfNearEnd()
+                                }
+                            }
                             targetBodyTv = bTv
                             targetHooks = savedHooks
                         } else {
@@ -1138,6 +949,13 @@ class MainActivity : AppCompatActivity() {
                             val tw = startTypewriter(created.bodyTv, showCursor = false)
                             tw.updateTarget(taskReport.report)
                             tw.streamCompleted = true
+                            lifecycleScope.launch {
+                                tw.finishAndAwait()
+                                if (!tw.wasCanceled && !isFinishing && !isDestroyed && activeSessionId == targetSid) {
+                                    created.hooks.renderMarkdown(taskReport.report)
+                                    scrollToBottomIfNearEnd()
+                                }
+                            }
                             targetBodyTv = created.bodyTv
                             targetHooks = created.hooks
                         }
@@ -1279,6 +1097,7 @@ class MainActivity : AppCompatActivity() {
         if (reuseCard != null && reusedHeader != null && reusedBody != null) {
             activeTaskReplaceLastReport = true
             reuseCard.findViewWithTag<View>("gen_attachments_box")?.let { reuseCard.removeView(it) }
+            reuseHooks?.resetBody?.invoke()
             reusedHeader.text = "Niobi"
             reusedBody.text = ""
             activeLiveHeaderTv = reusedHeader
@@ -1331,6 +1150,7 @@ class MainActivity : AppCompatActivity() {
         val initialProvLabel = prefs.getActiveProviderDisplayLabel()
         if (isReusing) {
             reuseCard!!.findViewWithTag<View>("gen_attachments_box")?.let { reuseCard.removeView(it) }
+            reuseHooks?.resetBody?.invoke()
             reusedHeader!!.text = initialProvLabel
             reusedBody!!.text = ""
             headerTv = reusedHeader
@@ -1412,6 +1232,10 @@ class MainActivity : AppCompatActivity() {
                     }
                     tw.updateTarget(res.reply)
                     tw.finishAndAwait()
+                    if (!tw.wasCanceled && activeSessionId == targetSessionId) {
+                        cardHooks?.renderMarkdown?.invoke(res.reply)
+                        scrollToBottomIfNearEnd()
+                    }
                     if (res.generatedAttachments.isNotEmpty()) {
                         (bodyTv.parent as? LinearLayout)?.let { card ->
                             attachGeneratedAttachmentsToCard(card, res.generatedAttachments)
@@ -1518,8 +1342,8 @@ class MainActivity : AppCompatActivity() {
             waitingIndicator = showCursor,
             onContentGrew = {
                 scrollToBottomIfNearEnd()
-                topBlurView.invalidate()
-                bottomBlurView.invalidate()
+                topBlurView.invalidateThrottled()
+                bottomBlurView.invalidateThrottled()
             }
         ).start()
         activeTypewriter = controller
@@ -2031,14 +1855,27 @@ class MainActivity : AppCompatActivity() {
                     setTextColor(pal.primary)
                     setPadding(0, 0, 0, dp(5))
                 })
-                addView(TextView(this@MainActivity).apply {
-                    text = item.getBody()
-                    textSize = 14.5f
-                    setLineSpacing(dp(2).toFloat(), 1.05f)
-                    setTextColor(pal.onSurface)
-                    setTextIsSelectable(true)
-                    highlightColor = Color.argb(110, Color.red(pal.primary), Color.green(pal.primary), Color.blue(pal.primary))
-                })
+                val previewRaw = item.getBody()
+                if (MarkdownRenderer.hasRichBlocks(previewRaw)) {
+                    val mdBox = LinearLayout(this@MainActivity).apply {
+                        orientation = LinearLayout.VERTICAL
+                        layoutParams = LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT
+                        )
+                    }
+                    MarkdownRenderer.renderInto(this@MainActivity, mdBox, previewRaw, pal, isSelectable = true)
+                    addView(mdBox)
+                } else {
+                    addView(TextView(this@MainActivity).apply {
+                        text = MarkdownRenderer.formatTextOnly(previewRaw, pal)
+                        textSize = 14.5f
+                        setLineSpacing(dp(2).toFloat(), 1.05f)
+                        setTextColor(pal.onSurface)
+                        setTextIsSelectable(true)
+                        highlightColor = Color.argb(110, Color.red(pal.primary), Color.green(pal.primary), Color.blue(pal.primary))
+                    })
+                }
             }
         }
 
@@ -2876,8 +2713,8 @@ class MainActivity : AppCompatActivity() {
                     .setDuration(350L)
                     .setInterpolator(OvershootInterpolator(1.35f))
                     .setUpdateListener {
-                        topBlurView.invalidate()
-                        bottomBlurView.invalidate()
+                        topBlurView.invalidateThrottled()
+                        bottomBlurView.invalidateThrottled()
                     }
                     .start()
             }
@@ -3161,6 +2998,7 @@ class MainActivity : AppCompatActivity() {
         var frozenLogsSnapshot: String? = initialFrozenLogs
         var currentMeta: MessageMeta = initialMeta
         var currentMsgId: String = messageId
+        var rawBodyText: String = body
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -3209,6 +3047,38 @@ class MainActivity : AppCompatActivity() {
         }
         card.addView(headerTv)
         card.addView(bodyTv)
+
+        fun applyMarkdownBody(rawText: String) {
+            rawBodyText = rawText
+            val existingMd = card.findViewWithTag<View>("md_rich_box")
+            if (existingMd != null) card.removeView(existingMd)
+            if (rawText.isBlank()) {
+                bodyTv.visibility = View.VISIBLE
+                bodyTv.text = ""
+                return
+            }
+            if (MarkdownRenderer.hasRichBlocks(rawText)) {
+                bodyTv.visibility = View.GONE
+                val mdBox = LinearLayout(this).apply {
+                    tag = "md_rich_box"
+                    orientation = LinearLayout.VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    )
+                }
+                MarkdownRenderer.renderInto(this, mdBox, rawText, pal, isSelectable = false)
+                val insertIdx = (card.indexOfChild(bodyTv) + 1).coerceIn(0, card.childCount)
+                card.addView(mdBox, insertIdx)
+            } else {
+                bodyTv.visibility = View.VISIBLE
+                bodyTv.text = MarkdownRenderer.formatTextOnly(rawText, pal)
+            }
+        }
+
+        if (body.isNotEmpty()) {
+            applyMarkdownBody(body)
+        }
         applySpringTouch(card)
 
         slot.addView(card)
@@ -3218,7 +3088,14 @@ class MainActivity : AppCompatActivity() {
         val hooks = CardHooks(
             freezeLogs = { snapshot -> frozenLogsSnapshot = snapshot },
             updateMeta = { meta -> currentMeta = meta },
-            bindMessageId = { id -> currentMsgId = id }
+            bindMessageId = { id -> currentMsgId = id },
+            renderMarkdown = { rawText -> applyMarkdownBody(rawText) },
+            resetBody = {
+                rawBodyText = ""
+                card.findViewWithTag<View>("md_rich_box")?.let { card.removeView(it) }
+                bodyTv.visibility = View.VISIBLE
+                bodyTv.text = ""
+            }
         )
         val ref = MessageItemRef(
             id = nextMessageItemId++,
@@ -3230,7 +3107,7 @@ class MainActivity : AppCompatActivity() {
             bubbleView = card,
             checkBoxView = checkBox,
             getHeader = { headerTv.text?.toString().orEmpty() },
-            getBody = { bodyTv.text?.toString().orEmpty() },
+            getBody = { rawBodyText.ifEmpty { bodyTv.text?.toString().orEmpty() } },
             hasLogs = showCopyLogs,
             getLogs = {
                 frozenLogsSnapshot?.takeIf { it.isNotBlank() }
@@ -3238,7 +3115,7 @@ class MainActivity : AppCompatActivity() {
                         GeminiChatClient.getLiveLogSnapshot()
                             .ifBlank { "Логи чата ещё пусты (запрос выполняется)" }
                     } else {
-                        AgentState.getDetailedLogSnapshot().ifBlank { bodyTv.text.toString() }
+                        AgentState.getDetailedLogSnapshot().ifBlank { rawBodyText.ifEmpty { bodyTv.text.toString() } }
                     }
             },
             getMeta = { currentMeta }
@@ -3265,8 +3142,8 @@ class MainActivity : AppCompatActivity() {
                     .setDuration(380L)
                     .setInterpolator(OvershootInterpolator(1.35f))
                     .setUpdateListener {
-                        topBlurView.invalidate()
-                        bottomBlurView.invalidate()
+                        topBlurView.invalidateThrottled()
+                        bottomBlurView.invalidateThrottled()
                     }
                     .start()
             }
@@ -3278,8 +3155,8 @@ class MainActivity : AppCompatActivity() {
     private fun scrollToBottom() {
         scrollView.post {
             scrollView.fullScroll(ScrollView.FOCUS_DOWN)
-            topBlurView.invalidate()
-            bottomBlurView.invalidate()
+            topBlurView.invalidateThrottled()
+            bottomBlurView.invalidateThrottled()
         }
     }
 
