@@ -543,6 +543,7 @@ $chatStyleRule
                         }
 
                         modelBlockedUntilMs.remove("gemini|$model")
+                        AgentState.lastUsedModel = "Gemini/$effectiveModel"
                         return@withContext Result.success(parseAndApplyAgentResponse(textResponse))
                     }
                 } catch (e: Exception) {

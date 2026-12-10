@@ -22,7 +22,8 @@ data class ProviderStreamResult(
     val usedModel: String = "",
     val startedAtMs: Long = 0L,
     val error: String? = null,
-    val isDnsError: Boolean = false
+    val isDnsError: Boolean = false,
+    val isFallback: Boolean = false
 )
 
 object MultiProviderAdapter {
@@ -175,9 +176,11 @@ object MultiProviderAdapter {
             return@withContext ProviderStreamResult(error = "$provLabel: все модели временно недоступны")
         }
 
+        val primaryExpected = customEndpoint?.defaultModel?.trim()?.ifEmpty { provider.defaultModel }
+            ?: prefs.getProviderModel(provider)
         var lastErr = "Ошибка $provLabel"
 
-        for (model in models) {
+        for ((modelIdx, model) in models.withIndex()) {
             if (!isActive) throw CancellationException("Chat stream canceled")
             val modelSlot = modelCacheKey(provScope, model)
             val canVision = provider.supportsVisionModel(model)
@@ -324,10 +327,13 @@ object MultiProviderAdapter {
 
                         val finalRaw = acc.toString().trim()
                         if (finalRaw.isNotEmpty()) {
+                            val usedFallback = modelIdx > 0 ||
+                                (prefs.modelSelectionMode == "manual" && !model.equals(primaryExpected, ignoreCase = true))
                             return@withContext ProviderStreamResult(
                                 rawText = finalRaw,
                                 usedModel = "$provLabel/$model",
-                                startedAtMs = startMs
+                                startedAtMs = startMs,
+                                isFallback = usedFallback
                             )
                         } else {
                             lastErr = "Пустой ответ от $provLabel/$model"
@@ -575,6 +581,7 @@ object MultiProviderAdapter {
                                 "[API] <- HTTP 200 (${durMs}ms) ;$provLabel/$model ; raw=${rawAnswer.take(260).replace("\n", " ")}"
                             )
                             if (rawAnswer.isNotEmpty()) {
+                                AgentState.lastUsedModel = "$provLabel/$model"
                                 return@withContext Result.success(rawAnswer)
                             }
                             lastError = Exception("Пустой ответ от $provLabel/$model")
@@ -628,6 +635,38 @@ object MultiProviderAdapter {
     // -----------------------------------------------------------------
     // PAYLOAD BUILDERS
     // -----------------------------------------------------------------
+    private fun mergeOpenAiConsecutiveMessages(rawList: List<JSONObject>): JSONArray {
+        val merged = mutableListOf<JSONObject>()
+        for (msg in rawList) {
+            val role = msg.optString("role", "")
+            val content = msg.opt("content") ?: continue
+            if (merged.isEmpty() && role == "assistant") continue
+            val prev = merged.lastOrNull()
+            if (prev != null && prev.optString("role") == role && role != "system") {
+                val prevContent = prev.opt("content")
+                if (prevContent is String && content is String) {
+                    prev.put("content", "$prevContent\n\n$content")
+                } else {
+                    val arr = JSONArray()
+                    fun appendAny(c: Any?) {
+                        when (c) {
+                            is JSONArray -> for (i in 0 until c.length()) arr.put(c.get(i))
+                            is String -> if (c.isNotBlank()) arr.put(JSONObject().put("type", "text").put("text", c))
+                        }
+                    }
+                    appendAny(prevContent)
+                    appendAny(content)
+                    prev.put("content", arr)
+                }
+            } else {
+                merged.add(msg)
+            }
+        }
+        val out = JSONArray()
+        merged.forEach { out.put(it) }
+        return out
+    }
+
     private fun buildOpenAiChatPayload(
         model: String,
         systemPrompt: String,
@@ -636,14 +675,14 @@ object MultiProviderAdapter {
         attachments: List<ChatAttachment>,
         canVision: Boolean
     ): String {
-        val messages = JSONArray()
-        messages.put(JSONObject().put("role", "system").put("content", systemPrompt))
+        val rawMsgs = mutableListOf<JSONObject>()
+        rawMsgs.add(JSONObject().put("role", "system").put("content", systemPrompt))
 
         val inlineCutoff = (recentHistory.size - 4).coerceAtLeast(0)
         for ((idx, m) in recentHistory.withIndex()) {
             val role = if (m.role == "user") "user" else "assistant"
             val msgObj = buildOpenAiMessage(role, m.body, m.attachments, includeInline = idx >= inlineCutoff, canVision = canVision)
-            if (msgObj != null) messages.put(msgObj)
+            if (msgObj != null) rawMsgs.add(msgObj)
         }
 
         val lastIsSame = recentHistory.lastOrNull()?.let {
@@ -654,9 +693,10 @@ object MultiProviderAdapter {
                 if (attachments.isNotEmpty()) "Проанализируй прикреплённые материалы и помоги по их содержимому." else ""
             }
             val curObj = buildOpenAiMessage("user", effPrompt, attachments, includeInline = true, canVision = canVision)
-            if (curObj != null) messages.put(curObj)
+            if (curObj != null) rawMsgs.add(curObj)
         }
 
+        val messages = mergeOpenAiConsecutiveMessages(rawMsgs)
         val low = model.lowercase()
         val isReasoning = low.contains("reasoner") || low.startsWith("o1") || low.startsWith("o3") || low.startsWith("o4") || low.startsWith("gpt-5")
         return JSONObject().apply {

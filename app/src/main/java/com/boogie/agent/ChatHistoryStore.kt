@@ -12,7 +12,13 @@ data class ChatMessage(
     val body: String = "",
     val detailedLogs: String = "",
     val timestamp: Long = System.currentTimeMillis(),
-    val attachments: List<ChatAttachment> = emptyList()
+    val attachments: List<ChatAttachment> = emptyList(),
+    val id: String = UUID.randomUUID().toString(),
+    val modelUsed: String = "",
+    val latencyMs: Long = 0L,
+    val isFallback: Boolean = false,
+    val searchQueries: List<String> = emptyList(),
+    val stepsCount: Int = 0
 )
 
 data class ChatSession(
@@ -23,6 +29,14 @@ data class ChatSession(
     val messages: MutableList<ChatMessage>
 )
 
+data class ParsedLogMeta(
+    val modelUsed: String = "",
+    val latencyMs: Long = 0L,
+    val isFallback: Boolean = false,
+    val searchQueries: List<String> = emptyList(),
+    val stepsCount: Int = 0
+)
+
 object ChatHistoryStore {
     private const val FILE_NAME = "niobi_sessions.json"
     private const val MAX_SESSIONS = 60
@@ -31,6 +45,40 @@ object ChatHistoryStore {
     private val lock = Any()
     private val ioExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
     private var cache: MutableList<ChatSession>? = null
+
+    private val CHAT_200_REGEX = Regex("""\[CHAT-API\]\s*<-\s*HTTP\s+200\s*\((\d+)ms\)\s*;\s*([^;\n]+)""")
+    private val AGENT_200_REGEX = Regex("""\[API\]\s*<-\s*HTTP\s+200\s*\((\d+)ms\)\s*;\s*([^;\n]+)""")
+    private val SEARCH_Q_REGEX = Regex("""\[CHAT-SEARCH\]\s*запросы:\s*(.+)""")
+    private val DONE_STEPS_REGEX = Regex("""\[(?:DONE|STOP)\]\s*(?:reason=[^|]+\|\s*)?steps=(\d+)""")
+
+    fun parseMetaFromLogs(logs: String): ParsedLogMeta {
+        if (logs.isBlank()) return ParsedLogMeta()
+        val chatMatch = CHAT_200_REGEX.findAll(logs).lastOrNull()
+        val agentMatches = AGENT_200_REGEX.findAll(logs).toList()
+        val model = chatMatch?.groupValues?.getOrNull(2)?.trim()
+            ?: agentMatches.lastOrNull()?.groupValues?.getOrNull(2)?.trim()
+            ?: ""
+        val latency = chatMatch?.groupValues?.getOrNull(1)?.toLongOrNull()
+            ?: agentMatches.sumOf { it.groupValues.getOrNull(1)?.toLongOrNull() ?: 0L }
+        val isFallback = logs.contains("[CHAT-FALLBACK]") ||
+            logs.contains("[CHAT-PROVIDER]") ||
+            logs.contains("[API-PROVIDER]") ||
+            logs.contains("временный фоллбэк")
+        val queries = SEARCH_Q_REGEX.findAll(logs)
+            .flatMap { it.groupValues[1].split("|").asSequence() }
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .toList()
+        val steps = DONE_STEPS_REGEX.findAll(logs).lastOrNull()?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+        return ParsedLogMeta(
+            modelUsed = model,
+            latencyMs = latency,
+            isFallback = isFallback,
+            searchQueries = queries,
+            stepsCount = steps
+        )
+    }
 
     private fun getFile(context: Context): File = File(context.applicationContext.filesDir, FILE_NAME)
 
@@ -73,11 +121,21 @@ object ChatHistoryStore {
         val msgs = JSONArray()
         s.messages.forEach { m ->
             msgs.put(JSONObject().apply {
+                put("id", m.id)
                 put("role", m.role)
                 put("header", m.header)
                 put("body", m.body)
                 put("detailedLogs", m.detailedLogs.take(MAX_LOG_CHARS))
                 put("timestamp", m.timestamp)
+                if (m.modelUsed.isNotBlank()) put("modelUsed", m.modelUsed)
+                if (m.latencyMs > 0L) put("latencyMs", m.latencyMs)
+                if (m.isFallback) put("isFallback", true)
+                if (m.stepsCount > 0) put("stepsCount", m.stepsCount)
+                if (m.searchQueries.isNotEmpty()) {
+                    val qArr = JSONArray()
+                    m.searchQueries.forEach { qArr.put(it) }
+                    put("searchQueries", qArr)
+                }
                 if (m.attachments.isNotEmpty()) {
                     val attArr = JSONArray()
                     m.attachments.forEach { attArr.put(it.toJson()) }
@@ -111,6 +169,15 @@ object ChatHistoryStore {
                         attArr.optJSONObject(j)?.let { ChatAttachment.fromJson(it) }?.let { attList.add(it) }
                     }
                 }
+                val qList = mutableListOf<String>()
+                val qArr = m.optJSONArray("searchQueries")
+                if (qArr != null) {
+                    for (j in 0 until qArr.length()) {
+                        val q = qArr.optString(j, "").trim()
+                        if (q.isNotEmpty()) qList.add(q)
+                    }
+                }
+                val msgId = m.optString("id", "").ifBlank { UUID.randomUUID().toString() }
                 msgs.add(
                     ChatMessage(
                         role = m.optString("role", "agent"),
@@ -118,7 +185,13 @@ object ChatHistoryStore {
                         body = m.optString("body", ""),
                         detailedLogs = m.optString("detailedLogs", ""),
                         timestamp = m.optLong("timestamp", updatedAt),
-                        attachments = attList
+                        attachments = attList,
+                        id = msgId,
+                        modelUsed = m.optString("modelUsed", ""),
+                        latencyMs = m.optLong("latencyMs", 0L),
+                        isFallback = m.optBoolean("isFallback", false),
+                        searchQueries = qList,
+                        stepsCount = m.optInt("stepsCount", 0)
                     )
                 )
             }
@@ -175,8 +248,9 @@ object ChatHistoryStore {
         context: Context,
         sessionId: String,
         text: String,
-        attachments: List<ChatAttachment> = emptyList()
-    ) {
+        attachments: List<ChatAttachment> = emptyList(),
+        messageId: String = UUID.randomUUID().toString()
+    ): ChatMessage {
         synchronized(lock) {
             val list = ensureLoaded(context)
             val now = System.currentTimeMillis()
@@ -189,10 +263,18 @@ object ChatHistoryStore {
                 val cleanTitle = text.replace("\n", " ").replace(Regex("\\s+"), " ").trim().ifEmpty { fallbackAtt }
                 session.title = if (cleanTitle.length > 38) cleanTitle.take(38) + "…" else cleanTitle.ifEmpty { "Чат" }
             }
-            session.messages.add(ChatMessage(role = "user", body = text, timestamp = now, attachments = attachments))
+            val msg = ChatMessage(
+                role = "user",
+                body = text,
+                timestamp = now,
+                attachments = attachments,
+                id = messageId
+            )
+            session.messages.add(msg)
             session.updatedAt = now
             list.sortByDescending { it.updatedAt }
             persistLocked(context, list)
+            return msg
         }
     }
 
@@ -202,18 +284,37 @@ object ChatHistoryStore {
         header: String,
         body: String,
         detailedLogs: String,
-        attachments: List<ChatAttachment> = emptyList()
-    ) {
+        attachments: List<ChatAttachment> = emptyList(),
+        modelUsed: String = "",
+        latencyMs: Long = 0L,
+        isFallback: Boolean = false,
+        searchQueries: List<String> = emptyList(),
+        stepsCount: Int = 0,
+        messageId: String = UUID.randomUUID().toString()
+    ): ChatMessage? {
         synchronized(lock) {
             val list = ensureLoaded(context)
             val now = System.currentTimeMillis()
-            val session = list.firstOrNull { it.id == sessionId } ?: return
-            session.messages.add(
-                ChatMessage("agent", header, body, detailedLogs.take(MAX_LOG_CHARS), now, attachments)
+            val session = list.firstOrNull { it.id == sessionId } ?: return null
+            val msg = ChatMessage(
+                role = "agent",
+                header = header,
+                body = body,
+                detailedLogs = detailedLogs.take(MAX_LOG_CHARS),
+                timestamp = now,
+                attachments = attachments,
+                id = messageId,
+                modelUsed = modelUsed,
+                latencyMs = latencyMs,
+                isFallback = isFallback,
+                searchQueries = searchQueries,
+                stepsCount = stepsCount
             )
+            session.messages.add(msg)
             session.updatedAt = now
             list.sortByDescending { it.updatedAt }
             persistLocked(context, list)
+            return msg
         }
     }
 
@@ -223,14 +324,37 @@ object ChatHistoryStore {
         header: String,
         body: String,
         detailedLogs: String,
-        attachments: List<ChatAttachment> = emptyList()
-    ) {
+        attachments: List<ChatAttachment> = emptyList(),
+        modelUsed: String = "",
+        latencyMs: Long = 0L,
+        isFallback: Boolean = false,
+        searchQueries: List<String> = emptyList(),
+        stepsCount: Int = 0
+    ): ChatMessage? {
         synchronized(lock) {
             val list = ensureLoaded(context)
             val now = System.currentTimeMillis()
-            val session = list.firstOrNull { it.id == sessionId } ?: return
-            val updatedMsg = ChatMessage("agent", header, body, detailedLogs.take(MAX_LOG_CHARS), now, attachments)
+            val session = list.firstOrNull { it.id == sessionId } ?: return null
             val lastIdx = session.messages.indexOfLast { it.role != "user" }
+            val reuseId = if (lastIdx >= 0 && lastIdx == session.messages.lastIndex) {
+                session.messages[lastIdx].id
+            } else {
+                UUID.randomUUID().toString()
+            }
+            val updatedMsg = ChatMessage(
+                role = "agent",
+                header = header,
+                body = body,
+                detailedLogs = detailedLogs.take(MAX_LOG_CHARS),
+                timestamp = now,
+                attachments = attachments,
+                id = reuseId,
+                modelUsed = modelUsed,
+                latencyMs = latencyMs,
+                isFallback = isFallback,
+                searchQueries = searchQueries,
+                stepsCount = stepsCount
+            )
             if (lastIdx >= 0 && lastIdx == session.messages.lastIndex) {
                 session.messages[lastIdx] = updatedMsg
             } else {
@@ -239,6 +363,44 @@ object ChatHistoryStore {
             session.updatedAt = now
             list.sortByDescending { it.updatedAt }
             persistLocked(context, list)
+            return updatedMsg
+        }
+    }
+
+    fun deleteMessage(context: Context, sessionId: String, messageId: String): ChatSession? {
+        synchronized(lock) {
+            val list = ensureLoaded(context)
+            val session = list.firstOrNull { it.id == sessionId } ?: return null
+            val removed = session.messages.filter { it.id == messageId }
+            if (removed.isEmpty()) return session.copy(messages = session.messages.toMutableList())
+            session.messages.removeAll { it.id == messageId }
+            session.updatedAt = System.currentTimeMillis()
+            persistLocked(context, list)
+            cleanupOrphanAttachmentsFromMessagesAsync(context, list, removed)
+            return session.copy(messages = session.messages.toMutableList())
+        }
+    }
+
+    fun truncateFromMessage(
+        context: Context,
+        sessionId: String,
+        messageId: String,
+        includeTarget: Boolean = true
+    ): ChatSession? {
+        synchronized(lock) {
+            val list = ensureLoaded(context)
+            val session = list.firstOrNull { it.id == sessionId } ?: return null
+            val idx = session.messages.indexOfFirst { it.id == messageId }
+            if (idx < 0) return session.copy(messages = session.messages.toMutableList())
+            val cutStart = if (includeTarget) idx else idx + 1
+            if (cutStart < session.messages.size) {
+                val removed = session.messages.subList(cutStart, session.messages.size).toList()
+                session.messages.subList(cutStart, session.messages.size).clear()
+                session.updatedAt = System.currentTimeMillis()
+                persistLocked(context, list)
+                cleanupOrphanAttachmentsFromMessagesAsync(context, list, removed)
+            }
+            return session.copy(messages = session.messages.toMutableList())
         }
     }
 
@@ -289,14 +451,22 @@ object ChatHistoryStore {
         remaining: List<ChatSession>,
         removed: List<ChatSession>
     ) {
+        val removedMsgs = removed.flatMap { it.messages }
+        cleanupOrphanAttachmentsFromMessagesAsync(context, remaining, removedMsgs)
+    }
+
+    private fun cleanupOrphanAttachmentsFromMessagesAsync(
+        context: Context,
+        remaining: List<ChatSession>,
+        removedMessages: List<ChatMessage>
+    ) {
         val appCtx = context.applicationContext
         val keptPaths = remaining.asSequence()
             .flatMap { it.messages.asSequence() }
             .flatMap { it.attachments.asSequence() }
             .map { it.localPath }
             .toHashSet()
-        val toDelete = removed.asSequence()
-            .flatMap { it.messages.asSequence() }
+        val toDelete = removedMessages.asSequence()
             .flatMap { it.attachments.asSequence() }
             .map { it.localPath }
             .filter { it.isNotBlank() && it !in keptPaths }

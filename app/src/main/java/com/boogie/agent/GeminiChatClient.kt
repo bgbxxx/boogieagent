@@ -30,6 +30,13 @@ data class DirectChatResult(
     val suggestSwitchToAgent: Boolean = false,
     val suggestedAgentGoal: String = "",
     val generatedAttachments: List<ChatAttachment> = emptyList(),
+    val providerName: String = "Gemini",
+    val modelUsed: String = "",
+    val latencyMs: Long = 0L,
+    val isFallback: Boolean = false,
+    val searchQueries: List<String> = emptyList(),
+    val memoryApplied: String = ""
+),
     val providerName: String = "Gemini"
 )
 
@@ -50,6 +57,7 @@ object GeminiChatClient {
     private val SWITCH_AGENT_REGEX = Regex("""\[\[\s*SWITCH_TO_AGENT(?:\s*:\s*([^\]]*))?\s*\]\s*[^\w\s\]]{0,2}\s*\]""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
     private val FILE_BLOCK_REGEX = Regex("""\[\[\s*FILE\s*:\s*([^\]]+)\s*\]\]\r?\n?(.*?)\r?\n?\[\[\s*/FILE\s*\]\]""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
     private val GEN_IMAGE_REGEX = Regex("""\[\[\s*GEN_IMAGE\s*:\s*([^\]]+)\s*\]\s*[^\w\s\]]{0,2}\s*\]""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+    private val MEMORY_UPDATE_REGEX = Regex("""\[\[\s*MEMORY\s*:\s*([^\]]+)\s*\]\s*[^\w\s\]]{0,2}\s*\]""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(8, TimeUnit.SECONDS)
@@ -71,15 +79,16 @@ object GeminiChatClient {
         var s = raw
             .replace(FILE_BLOCK_REGEX) { m -> "📄 Файл: ${m.groupValues[1].trim()}" }
             .replace(GEN_IMAGE_REGEX, "🎨 Генерирую изображение...")
+            .replace(MEMORY_UPDATE_REGEX, "")
         val openFileIdx = s.indexOf("[[FILE:", ignoreCase = true)
         if (openFileIdx >= 0) {
             s = s.substring(0, openFileIdx).trimEnd() + "\n\n📄 Создаю файл..."
         }
-        for (marker in listOf("[[SWITCH_TO_AGENT", "[[GEN_IMAGE")) {
+        for (marker in listOf("[[SWITCH_TO_AGENT", "[[GEN_IMAGE", "[[MEMORY")) {
             val idx = s.indexOf(marker, ignoreCase = true)
             if (idx >= 0) s = s.substring(0, idx)
         }
-        for (tagPrefix in listOf("[[SWITCH_TO_AGENT", "[[GEN_IMAGE", "[[FILE:")) {
+        for (tagPrefix in listOf("[[SWITCH_TO_AGENT", "[[GEN_IMAGE", "[[MEMORY", "[[FILE:")) {
             val maxCheck = minOf(tagPrefix.length, s.length)
             for (len in maxCheck downTo 1) {
                 if (s.takeLast(len).equals(tagPrefix.substring(0, len), ignoreCase = true)) {
@@ -89,6 +98,49 @@ object GeminiChatClient {
             }
         }
         return s.trimEnd()
+    }
+
+    private fun isErrorOrNoiseMessage(m: ChatMessage): Boolean {
+        if (m.role == "user") return false
+        val hdr = m.header.trim()
+        val b = m.body.trim()
+        if (hdr.startsWith("Ошибка", ignoreCase = true)) return true
+        if (b.startsWith("Не удалось получить ответ (") || b.startsWith("Нет связи с API") || b.startsWith("Нет связи с Google API")) return true
+        if (b == "(Генерация остановлена)" || b == "•••") return true
+        return false
+    }
+
+    private fun cleanHistoricalBody(raw: String): String {
+        return raw
+            .replace(SWITCH_AGENT_REGEX, "")
+            .replace(MEMORY_UPDATE_REGEX, "")
+            .trim()
+    }
+
+    private fun filterCleanHistory(history: List<ChatMessage>, currentPrompt: String): List<ChatMessage> {
+        val raw = history.filter { it.body.isNotBlank() || it.attachments.isNotEmpty() }
+        val dropIndices = HashSet<Int>()
+        for (i in raw.indices) {
+            if (isErrorOrNoiseMessage(raw[i])) {
+                dropIndices.add(i)
+                // Если прямо перед ошибкой был user-вопрос, который позже повторили — тоже убираем дубль
+                if (i > 0 && raw[i - 1].role == "user") {
+                    val q = raw[i - 1].body.trim()
+                    val repeatedLater = q.equals(currentPrompt.trim(), ignoreCase = true) ||
+                        ((i + 1) until raw.size).any { j -> raw[j].role == "user" && raw[j].body.trim().equals(q, ignoreCase = true) }
+                    if (repeatedLater) dropIndices.add(i - 1)
+                }
+            }
+        }
+        val kept = mutableListOf<ChatMessage>()
+        for (i in raw.indices) {
+            if (i in dropIndices) continue
+            val m = raw[i]
+            val cleanedBody = if (m.role == "user") m.body else cleanHistoricalBody(m.body)
+            if (cleanedBody.isBlank() && m.attachments.isEmpty()) continue
+            kept.add(if (cleanedBody == m.body) m else m.copy(body = cleanedBody))
+        }
+        return kept.takeLast(16)
     }
 
     private fun parseFinalReply(raw: String, fallbackPrompt: String): Triple<String, Boolean, String> {
@@ -194,9 +246,10 @@ object GeminiChatClient {
             appendLine("Пример: если речь шла о будильнике на 7 утра, честно скажи, что в режиме чата поставить будильник нельзя, и добавь в конце: [[SWITCH_TO_AGENT: Поставь будильник на 07:00]]")
             appendLine("- Для обычных вопросов, бесед, советов и учёбы маркер НЕ добавляй.")
             if (mem.isNotEmpty()) {
-                appendLine("Контекст и память о пользователе:")
+                appendLine("Контекст и память о пользователе (используй фоново, только когда это уместно; ПРИОРИТЕТ ВСЕГДА у текущей нити диалога и предыдущих сообщений — никогда не выводи список тем из памяти в ответ на короткие реплики вроде «го», «давай», «сравни»):")
                 appendLine(mem)
             }
+            appendLine("САМООБНОВЛЕНИЕ ПАМЯТИ: если пользователь явно просит запомнить/забыть что-то о себе или сообщил важный новый постоянный факт (которого ещё нет в памяти выше), добавь в самом конце маркер [[MEMORY: + краткий факт]] или [[MEMORY: - устаревший факт]]. Без явной необходимости маркер не добавляй.")
             appendLine("Если пользователь прикрепил фото, скриншот, PDF, аудио или текстовый файл — внимательно анализируй именно его содержимое и не выдумывай детали, которых там нет.")
             appendLine("СОЗДАНИЕ И РЕДАКТИРОВАНИЕ ФАЙЛОВ:")
             appendLine("- Если пользователь просит создать, сгенерировать или отредактировать файл, документ, код, таблицу (.csv), конфиг или текст — можешь вернуть готовый файл в блоке строго такого формата:")
@@ -211,8 +264,9 @@ object GeminiChatClient {
         }
 
         val contents = JSONArray()
-        val recent = history.filter { it.body.isNotBlank() || it.attachments.isNotEmpty() }.takeLast(16)
+        val recent = filterCleanHistory(history, userPrompt)
         val inlineCutoff = (recent.size - 4).coerceAtLeast(0)
+        val rawTurns = mutableListOf<Pair<String, JSONArray>>()
         for ((idx, m) in recent.withIndex()) {
             val role = if (m.role == "user") "user" else "model"
             val partsArr = JSONArray()
@@ -226,10 +280,7 @@ object GeminiChatClient {
                 partsArr.put(JSONObject().put("text", m.body))
             }
             if (partsArr.length() > 0) {
-                contents.put(JSONObject().apply {
-                    put("role", role)
-                    put("parts", partsArr)
-                })
+                rawTurns.add(role to partsArr)
             }
         }
         val lastIsSameUser = recent.lastOrNull()?.let {
@@ -247,11 +298,24 @@ object GeminiChatClient {
                 curParts.put(JSONObject().put("text", effectivePrompt))
             }
             if (curParts.length() > 0) {
-                contents.put(JSONObject().apply {
-                    put("role", "user")
-                    put("parts", curParts)
-                })
+                rawTurns.add("user" to curParts)
             }
+        }
+        val mergedTurns = mutableListOf<Pair<String, JSONArray>>()
+        for ((role, parts) in rawTurns) {
+            if (mergedTurns.isEmpty() && role != "user") continue
+            if (mergedTurns.isNotEmpty() && mergedTurns.last().first == role) {
+                val target = mergedTurns.last().second
+                for (i in 0 until parts.length()) target.put(parts.get(i))
+            } else {
+                mergedTurns.add(role to parts)
+            }
+        }
+        mergedTurns.forEach { (r, p) ->
+            contents.put(JSONObject().apply {
+                put("role", r)
+                put("parts", p)
+            })
         }
 
         fun finalizeChatText(
@@ -261,7 +325,8 @@ object GeminiChatClient {
             startMs: Long,
             searchQueries: Set<String> = emptySet(),
             searchSources: Set<String> = emptySet(),
-            providerLabel: String = provider.shortName
+            providerLabel: String = provider.shortName,
+            isFallback: Boolean = false
         ): DirectChatResult {
             val genAtts = mutableListOf<ChatAttachment>()
             var processedRaw = rawFinal
@@ -274,6 +339,19 @@ object GeminiChatClient {
                 }
             }
             processedRaw = processedRaw.replace(FILE_BLOCK_REGEX, "").trim()
+
+            val memAppliedList = mutableListOf<String>()
+            for (mm in MEMORY_UPDATE_REGEX.findAll(processedRaw)) {
+                val op = mm.groupValues[1].trim()
+                if (op.isNotEmpty()) {
+                    val resMem = prefs.applyMemoryUpdate(op)
+                    if (resMem.isNotEmpty()) {
+                        memAppliedList.add(resMem)
+                        log("[CHAT-MEM] $resMem")
+                    }
+                }
+            }
+            processedRaw = processedRaw.replace(MEMORY_UPDATE_REGEX, "").trim()
 
             val imgMatch = GEN_IMAGE_REGEX.find(processedRaw)
             var imgFailNote = ""
@@ -297,6 +375,7 @@ object GeminiChatClient {
             val cleanReply = (parsedClean + imgFailNote).trim().ifEmpty {
                 if (genAtts.isNotEmpty()) "Готово! Файл прикреплён ниже." else parsedClean
             }
+            val elapsedMs = (System.currentTimeMillis() - startMs).coerceAtLeast(0L)
             if (searchQueries.isNotEmpty()) {
                 log("[CHAT-SEARCH] запросы: ${searchQueries.joinToString(" | ")}")
             }
@@ -306,7 +385,7 @@ object GeminiChatClient {
             if (suggestAgent) {
                 log("[CHAT-MODE] предложено переключение на Агента: $agentGoal")
             }
-            log("[CHAT-API] <- HTTP 200 (${System.currentTimeMillis() - startMs}ms) ; $modelLabel ; chars=${cleanReply.length} ; genAtts=${genAtts.size}")
+            log("[CHAT-API] <- HTTP 200 (${elapsedMs}ms) ; $modelLabel ; chars=${cleanReply.length} ; genAtts=${genAtts.size}")
             log("[CHAT-RESP] $providerLabel: $cleanReply")
             return DirectChatResult(
                 reply = cleanReply,
@@ -315,7 +394,12 @@ object GeminiChatClient {
                 suggestSwitchToAgent = suggestAgent,
                 suggestedAgentGoal = agentGoal,
                 generatedAttachments = genAtts,
-                providerName = providerLabel
+                providerName = providerLabel,
+                modelUsed = modelLabel,
+                latencyMs = elapsedMs,
+                isFallback = isFallback,
+                searchQueries = searchQueries.toList(),
+                memoryApplied = memAppliedList.joinToString("; ")
             )
         }
 
@@ -362,7 +446,8 @@ object GeminiChatClient {
                             provider = AiProvider.CUSTOM,
                             modelLabel = ext.usedModel,
                             startMs = ext.startedAtMs,
-                            providerLabel = ep.name
+                            providerLabel = ep.name,
+                            isFallback = provIdx > 0 || epIdx > 0 || ext.isFallback
                         )
                     }
                     if (ext.isDnsError) {
@@ -389,7 +474,13 @@ object GeminiChatClient {
                     hasOtherProviders = hasOtherProviders
                 )
                 if (!ext.rawText.isNullOrBlank()) {
-                    return@withContext finalizeChatText(ext.rawText, provider, ext.usedModel, ext.startedAtMs)
+                    return@withContext finalizeChatText(
+                        rawFinal = ext.rawText,
+                        provider = provider,
+                        modelLabel = ext.usedModel,
+                        startMs = ext.startedAtMs,
+                        isFallback = provIdx > 0 || ext.isFallback
+                    )
                 }
                 if (ext.isDnsError) {
                     dnsErrors++
@@ -628,7 +719,8 @@ object GeminiChatClient {
                                     modelLabel = effModel,
                                     startMs = startMs,
                                     searchQueries = searchQueries,
-                                    searchSources = searchSources
+                                    searchSources = searchSources,
+                                    isFallback = provIdx > 0 || (prefs.modelSelectionMode == "manual" && model != primaryModel)
                                 )
                                 return@use
                             } else {

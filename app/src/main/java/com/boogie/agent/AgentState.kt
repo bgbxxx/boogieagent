@@ -30,7 +30,10 @@ data class TaskReport(
     val report: String,
     val detailedLogs: String,
     val suggestSwitchToChat: Boolean = false,
-    val suggestedChatPrompt: String = ""
+    val suggestedChatPrompt: String = "",
+    val modelUsed: String = "",
+    val latencyMs: Long = 0L,
+    val stepsCount: Int = 0
 )
 
 data class AgentAction(
@@ -99,6 +102,8 @@ object AgentState {
     val detailedActionLog = mutableListOf<String>()
     @Volatile var lastExecutedAction: AgentAction? = null
     @Volatile var stepCount = 0
+    @Volatile var lastUsedModel: String = ""
+    @Volatile var taskStartedAtMs: Long = 0L
     @Volatile var windowMode: WindowMode = WindowMode.NATIVE_RECENTS
     @Volatile var hideWaitsInReport: Boolean = false
     val isMiniWindowMode: Boolean
@@ -188,7 +193,16 @@ object AgentState {
         suggestedChatPrompt: String = ""
     ) {
         val snapshot = getDetailedLogSnapshot()
-        _finalReport.value = TaskReport(report, snapshot, suggestSwitchToChat, suggestedChatPrompt)
+        val elapsed = if (taskStartedAtMs > 0L) (System.currentTimeMillis() - taskStartedAtMs).coerceAtLeast(0L) else 0L
+        _finalReport.value = TaskReport(
+            report = report,
+            detailedLogs = snapshot,
+            suggestSwitchToChat = suggestSwitchToChat,
+            suggestedChatPrompt = suggestedChatPrompt,
+            modelUsed = lastUsedModel,
+            latencyMs = elapsed,
+            stepsCount = stepCount
+        )
         _pendingAction.value = null
         _status.value = if (aborted) Status.ABORTED else Status.COMPLETED
     }
@@ -228,6 +242,8 @@ object AgentState {
         }
         lastExecutedAction = null
         stepCount = 0
+        lastUsedModel = ""
+        taskStartedAtMs = System.currentTimeMillis()
         _pendingAction.value = null
         _finalReport.value = null
         NotificationWatchdog.reset()
