@@ -52,16 +52,40 @@ class MainActivity : AppCompatActivity() {
 
     private enum class BlurEdge { TOP, BOTTOM }
 
+    private data class MessageMeta(
+        val modelUsed: String = "",
+        val latencyMs: Long = 0L,
+        val isFallback: Boolean = false,
+        val searchQueries: List<String> = emptyList(),
+        val stepsCount: Int = 0
+    )
+
+    private class CardHooks(
+        val freezeLogs: (String) -> Unit,
+        val updateMeta: (MessageMeta) -> Unit,
+        val bindMessageId: (String) -> Unit
+    )
+
+    private data class AgentCardCreated(
+        val headerTv: TextView,
+        val bodyTv: TextView,
+        val hooks: CardHooks
+    )
+
     private data class MessageItemRef(
         val id: Int,
+        val getMessageId: () -> String,
         val isUser: Boolean,
+        val timestamp: Long,
+        val attachments: List<ChatAttachment>,
         val rowView: LinearLayout,
         val bubbleView: View,
         val checkBoxView: ImageView,
         val getHeader: () -> String,
         val getBody: () -> String,
         val hasLogs: Boolean,
-        val getLogs: () -> String
+        val getLogs: () -> String,
+        val getMeta: () -> MessageMeta
     )
 
     private class MaxWidthLinearLayout(ctx: Context, private val maxW: Int) : LinearLayout(ctx) {
@@ -319,7 +343,7 @@ class MainActivity : AppCompatActivity() {
     private var hasPlaceholderCard: Boolean = false
     private var activeLiveHeaderTv: TextView? = null
     private var activeLiveBodyTv: TextView? = null
-    private var activeLiveFreezeLogs: ((String) -> Unit)? = null
+    private var activeLiveHooks: CardHooks? = null
     private var activeTypewriter: CloudRevealController? = null
     private var activeChatJob: kotlinx.coroutines.Job? = null
     private var runBtnIcon: ImageView? = null
@@ -1049,51 +1073,73 @@ class MainActivity : AppCompatActivity() {
                 if (taskReport != null && taskReport.report.isNotBlank()) {
                     val targetSid = activeTaskSessionId ?: activeSessionId
                     val cardHeader = if (taskReport.suggestSwitchToChat) "Niobi" else "Отчёт о выполнении"
-                    if (activeTaskReplaceLastReport) {
+                    val savedMsg = if (activeTaskReplaceLastReport) {
                         ChatHistoryStore.replaceLastAgentReport(
-                            this@MainActivity, targetSid, cardHeader,
-                            taskReport.report, taskReport.detailedLogs
+                            context = this@MainActivity,
+                            sessionId = targetSid,
+                            header = cardHeader,
+                            body = taskReport.report,
+                            detailedLogs = taskReport.detailedLogs,
+                            modelUsed = taskReport.modelUsed,
+                            latencyMs = taskReport.latencyMs,
+                            stepsCount = taskReport.stepsCount
                         )
                     } else {
                         ChatHistoryStore.appendAgentReport(
-                            this@MainActivity, targetSid, cardHeader,
-                            taskReport.report, taskReport.detailedLogs
+                            context = this@MainActivity,
+                            sessionId = targetSid,
+                            header = cardHeader,
+                            body = taskReport.report,
+                            detailedLogs = taskReport.detailedLogs,
+                            modelUsed = taskReport.modelUsed,
+                            latencyMs = taskReport.latencyMs,
+                            stepsCount = taskReport.stepsCount
                         )
                     }
+                    val reportMeta = MessageMeta(
+                        modelUsed = taskReport.modelUsed,
+                        latencyMs = taskReport.latencyMs,
+                        stepsCount = taskReport.stepsCount
+                    )
                     activeTaskReplaceLastReport = false
                     if (targetSid == activeSessionId) {
                         val bTv = activeLiveBodyTv
                         val hTv = activeLiveHeaderTv
-                        val savedFreezeFn = activeLiveFreezeLogs
+                        val savedHooks = activeLiveHooks
                         val targetBodyTv: TextView
-                        val targetFreezeFn: ((String) -> Unit)?
+                        val targetHooks: CardHooks?
                         if (bTv != null && hTv != null) {
                             hTv.text = cardHeader
-                            savedFreezeFn?.invoke(taskReport.detailedLogs)
+                            savedHooks?.freezeLogs?.invoke(taskReport.detailedLogs)
+                            savedHooks?.updateMeta?.invoke(reportMeta)
+                            savedMsg?.let { savedHooks?.bindMessageId?.invoke(it.id) }
                             activeLiveHeaderTv = null
                             activeLiveBodyTv = null
-                            activeLiveFreezeLogs = null
+                            activeLiveHooks = null
                             val tw = startTypewriter(bTv, showCursor = false)
                             tw.updateTarget(taskReport.report)
                             tw.streamCompleted = true
                             targetBodyTv = bTv
-                            targetFreezeFn = savedFreezeFn
+                            targetHooks = savedHooks
                         } else {
                             if (hasPlaceholderCard) {
                                 clearChatViews()
                                 hasPlaceholderCard = false
                             }
-                            val (_, createdBodyTv, createdFreezeFn) = createAgentCardViews(
-                                cardHeader,
-                                "",
+                            val created = createAgentCardViews(
+                                header = cardHeader,
+                                body = "",
                                 showCopyLogs = true,
-                                initialFrozenLogs = taskReport.detailedLogs
+                                initialFrozenLogs = taskReport.detailedLogs,
+                                messageId = savedMsg?.id.orEmpty(),
+                                timestamp = savedMsg?.timestamp ?: System.currentTimeMillis(),
+                                initialMeta = reportMeta
                             )
-                            val tw = startTypewriter(createdBodyTv, showCursor = false)
+                            val tw = startTypewriter(created.bodyTv, showCursor = false)
                             tw.updateTarget(taskReport.report)
                             tw.streamCompleted = true
-                            targetBodyTv = createdBodyTv
-                            targetFreezeFn = createdFreezeFn
+                            targetBodyTv = created.bodyTv
+                            targetHooks = created.hooks
                         }
                         if (taskReport.suggestSwitchToChat) {
                             (targetBodyTv.parent as? LinearLayout)?.let { card ->
@@ -1101,7 +1147,7 @@ class MainActivity : AppCompatActivity() {
                                     card = card,
                                     targetIsAgent = false,
                                     promptToRun = taskReport.suggestedChatPrompt,
-                                    freezeLogsFn = targetFreezeFn
+                                    cardHooks = targetHooks
                                 )
                             }
                         }
@@ -1210,7 +1256,8 @@ class MainActivity : AppCompatActivity() {
         goal: String,
         attachments: List<ChatAttachment> = emptyList(),
         reuseCard: LinearLayout? = null,
-        reuseFreezeLogs: ((String) -> Unit)? = null
+        reuseHooks: CardHooks? = null,
+        appendUser: Boolean = true
     ) {
         if (AgentAccessibilityService.instance == null) {
             Toast.makeText(this, "Сначала включи Спец. возможности!", Toast.LENGTH_LONG).show()
@@ -1236,12 +1283,14 @@ class MainActivity : AppCompatActivity() {
             reusedBody.text = ""
             activeLiveHeaderTv = reusedHeader
             activeLiveBodyTv = reusedBody
-            activeLiveFreezeLogs = reuseFreezeLogs
+            activeLiveHooks = reuseHooks
             startTypewriter(reusedBody, showCursor = true)
         } else {
             activeTaskReplaceLastReport = false
-            ChatHistoryStore.appendUserMessage(this, activeSessionId, goal.trim(), attachments)
-            appendUserBubble(goal.trim(), attachments)
+            if (appendUser) {
+                val savedUser = ChatHistoryStore.appendUserMessage(this, activeSessionId, goal.trim(), attachments)
+                appendUserBubble(goal.trim(), attachments, messageId = savedUser.id, timestamp = savedUser.timestamp)
+            }
             startLiveReportCard()
         }
         drawerController.refreshSessions(activeSessionId)
@@ -1252,7 +1301,8 @@ class MainActivity : AppCompatActivity() {
         prompt: String,
         attachments: List<ChatAttachment> = emptyList(),
         reuseCard: LinearLayout? = null,
-        reuseFreezeLogs: ((String) -> Unit)? = null
+        reuseHooks: CardHooks? = null,
+        appendUser: Boolean = true
     ) {
         if (isChatStreaming) {
             Toast.makeText(this, "Дождись завершения текущего ответа", Toast.LENGTH_SHORT).show()
@@ -1277,7 +1327,7 @@ class MainActivity : AppCompatActivity() {
 
         val headerTv: TextView
         val bodyTv: TextView
-        val freezeLogsFn: (String) -> Unit
+        val cardHooks: CardHooks?
         val initialProvLabel = prefs.getActiveProviderDisplayLabel()
         if (isReusing) {
             reuseCard!!.findViewWithTag<View>("gen_attachments_box")?.let { reuseCard.removeView(it) }
@@ -1285,15 +1335,17 @@ class MainActivity : AppCompatActivity() {
             reusedBody!!.text = ""
             headerTv = reusedHeader
             bodyTv = reusedBody
-            freezeLogsFn = reuseFreezeLogs ?: {}
+            cardHooks = reuseHooks
         } else {
-            ChatHistoryStore.appendUserMessage(this, targetSessionId, prompt, attachments)
-            appendUserBubble(prompt, attachments)
-            drawerController.refreshSessions(targetSessionId)
+            if (appendUser) {
+                val savedUser = ChatHistoryStore.appendUserMessage(this, targetSessionId, prompt, attachments)
+                appendUserBubble(prompt, attachments, messageId = savedUser.id, timestamp = savedUser.timestamp)
+                drawerController.refreshSessions(targetSessionId)
+            }
             val created = createAgentCardViews(initialProvLabel, "", showCopyLogs = true, isDirectChat = true)
-            headerTv = created.first
-            bodyTv = created.second
-            freezeLogsFn = created.third
+            headerTv = created.headerTv
+            bodyTv = created.bodyTv
+            cardHooks = created.hooks
         }
 
         val tw = startTypewriter(bodyTv, showCursor = true)
@@ -1317,14 +1369,18 @@ class MainActivity : AppCompatActivity() {
                     }
                 )
                 val cardTitle = if (res.isError) "Ошибка ${res.providerName}" else res.providerName
-                if (isReusing) {
+                val savedMsg = if (isReusing) {
                     ChatHistoryStore.replaceLastAgentReport(
                         context = this@MainActivity,
                         sessionId = targetSessionId,
                         header = cardTitle,
                         body = res.reply,
                         detailedLogs = res.detailedLogs,
-                        attachments = res.generatedAttachments
+                        attachments = res.generatedAttachments,
+                        modelUsed = res.modelUsed,
+                        latencyMs = res.latencyMs,
+                        isFallback = res.isFallback,
+                        searchQueries = res.searchQueries
                     )
                 } else {
                     ChatHistoryStore.appendAgentReport(
@@ -1333,12 +1389,27 @@ class MainActivity : AppCompatActivity() {
                         header = cardTitle,
                         body = res.reply,
                         detailedLogs = res.detailedLogs,
-                        attachments = res.generatedAttachments
+                        attachments = res.generatedAttachments,
+                        modelUsed = res.modelUsed,
+                        latencyMs = res.latencyMs,
+                        isFallback = res.isFallback,
+                        searchQueries = res.searchQueries
                     )
                 }
+                val replyMeta = MessageMeta(
+                    modelUsed = res.modelUsed,
+                    latencyMs = res.latencyMs,
+                    isFallback = res.isFallback,
+                    searchQueries = res.searchQueries
+                )
                 if (activeSessionId == targetSessionId) {
                     headerTv.text = cardTitle
-                    freezeLogsFn(res.detailedLogs)
+                    cardHooks?.freezeLogs?.invoke(res.detailedLogs)
+                    cardHooks?.updateMeta?.invoke(replyMeta)
+                    savedMsg?.let { cardHooks?.bindMessageId?.invoke(it.id) }
+                    if (res.memoryApplied.isNotBlank()) {
+                        Toast.makeText(this@MainActivity, "Память: ${res.memoryApplied}", Toast.LENGTH_SHORT).show()
+                    }
                     tw.updateTarget(res.reply)
                     tw.finishAndAwait()
                     if (res.generatedAttachments.isNotEmpty()) {
@@ -1354,7 +1425,7 @@ class MainActivity : AppCompatActivity() {
                                 targetIsAgent = true,
                                 promptToRun = res.suggestedAgentGoal.ifBlank { prompt },
                                 attachmentsToPass = attachments,
-                                freezeLogsFn = freezeLogsFn
+                                cardHooks = cardHooks
                             )
                         }
                     }
@@ -1368,7 +1439,7 @@ class MainActivity : AppCompatActivity() {
                 val stoppedBody = if (partial.isNotEmpty()) "$partial\n\n(остановлено)" else "(Генерация остановлена)"
                 if (activeSessionId == targetSessionId) {
                     bodyTv.text = stoppedBody
-                    freezeLogsFn(GeminiChatClient.getLiveLogSnapshot())
+                    cardHooks?.freezeLogs?.invoke(GeminiChatClient.getLiveLogSnapshot())
                 }
             } finally {
                 activeChatJob = null
@@ -1537,7 +1608,7 @@ class MainActivity : AppCompatActivity() {
         activeTypewriter?.cancel()
         activeLiveHeaderTv = null
         activeLiveBodyTv = null
-        activeLiveFreezeLogs = null
+        activeLiveHooks = null
         val fresh = ChatHistoryStore.createNewSession(this)
         activeSessionId = fresh.id
         prefs.lastSessionId = activeSessionId
@@ -1552,7 +1623,7 @@ class MainActivity : AppCompatActivity() {
         activeTypewriter?.cancel()
         activeLiveHeaderTv = null
         activeLiveBodyTv = null
-        activeLiveFreezeLogs = null
+        activeLiveHooks = null
         activeSessionId = target.id
         prefs.lastSessionId = activeSessionId
         renderSession(target)
@@ -1566,7 +1637,7 @@ class MainActivity : AppCompatActivity() {
             activeTypewriter?.cancel()
             activeLiveHeaderTv = null
             activeLiveBodyTv = null
-            activeLiveFreezeLogs = null
+            activeLiveHooks = null
             val next = ChatHistoryStore.getOrCreateActiveSession(this, "")
             activeSessionId = next.id
             prefs.lastSessionId = activeSessionId
@@ -1601,15 +1672,30 @@ class MainActivity : AppCompatActivity() {
         }
         session.messages.forEach { msg ->
             if (msg.role == "user") {
-                appendUserBubble(msg.body, msg.attachments, animate = false)
+                appendUserBubble(
+                    text = msg.body,
+                    attachments = msg.attachments,
+                    animate = false,
+                    messageId = msg.id,
+                    timestamp = msg.timestamp
+                )
             } else {
                 appendAgentCard(
-                    msg.header.ifBlank { "Отчёт о выполнении" },
-                    msg.body,
+                    header = msg.header.ifBlank { "Отчёт о выполнении" },
+                    body = msg.body,
                     showCopyLogs = msg.detailedLogs.isNotBlank(),
                     frozenLogs = msg.detailedLogs,
                     animate = false,
-                    attachments = msg.attachments
+                    attachments = msg.attachments,
+                    messageId = msg.id,
+                    timestamp = msg.timestamp,
+                    initialMeta = MessageMeta(
+                        modelUsed = msg.modelUsed,
+                        latencyMs = msg.latencyMs,
+                        isFallback = msg.isFallback,
+                        searchQueries = msg.searchQueries,
+                        stepsCount = msg.stepsCount
+                    )
                 )
             }
         }
@@ -1907,7 +1993,7 @@ class MainActivity : AppCompatActivity() {
         scrim.animate().alpha(1f).setDuration(200L).start()
 
         // Чёткая копия сообщения поверх блюра с включённым выделением текста
-        val maxPreviewH = (contentRoot.height * 0.52f).toInt().coerceAtLeast(dp(180))
+        val maxPreviewH = (contentRoot.height * 0.44f).toInt().coerceAtLeast(dp(140))
         val previewBubble: View = if (item.isUser) {
             TextView(this).apply {
                 text = item.getBody()
@@ -1980,7 +2066,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        // Компактное меню действий
+        // Компактное меню действий (Focus-меню 2.0)
         val menuCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             elevation = dp(14).toFloat()
@@ -1992,11 +2078,134 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        fun addMenuItem(iconRes: Int, label: String, onClick: () -> Unit) {
+        val maxMenuW = minOf(contentRoot.width - dp(32), dp(312))
+        val effectiveMeta = if (!item.isUser) resolveEffectiveMeta(item) else MessageMeta()
+        val bodyNow = item.getBody().trim()
+        val clockStr = formatClock(item.timestamp)
+        val textStatsStr = formatTextStats(bodyNow)
+        val rawLogsNow = if (item.hasLogs) item.getLogs() else ""
+        val isImportedGemini = !item.isUser && rawLogsNow.contains("[IMPORT]")
+
+        // Информационная шапка карточки с моделью, скоростью и статистикой
+        val metaLinesAdded = run {
+            val metaBox = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(12), dp(9), dp(12), dp(9))
+                background = GradientDrawable().apply {
+                    setColor(pal.surfaceContainer)
+                    cornerRadius = dp(14).toFloat()
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(4) }
+            }
+            var hasAny = false
+
+            if (!item.isUser) {
+                if (effectiveMeta.modelUsed.isNotBlank()) {
+                    hasAny = true
+                    val modelRow = LinearLayout(this).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                    }
+                    modelRow.addView(TextView(this).apply {
+                        text = "Модель: ${effectiveMeta.modelUsed}"
+                        textSize = 12f
+                        typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                        setTextColor(pal.primary)
+                        maxLines = 2
+                        ellipsize = TextUtils.TruncateAt.END
+                        maxWidth = maxMenuW - dp(if (effectiveMeta.isFallback) 108 else 40)
+                    })
+                    if (effectiveMeta.isFallback) {
+                        modelRow.addView(TextView(this).apply {
+                            text = "фоллбэк"
+                            textSize = 10f
+                            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                            setTextColor(Color.parseColor("#4D3400"))
+                            setPadding(dp(7), dp(2), dp(7), dp(2))
+                            background = GradientDrawable().apply {
+                                setColor(Color.parseColor("#FFE4A3"))
+                                cornerRadius = dp(8).toFloat()
+                            }
+                            layoutParams = LinearLayout.LayoutParams(
+                                LinearLayout.LayoutParams.WRAP_CONTENT,
+                                LinearLayout.LayoutParams.WRAP_CONTENT
+                            ).apply { marginStart = dp(6) }
+                        })
+                    }
+                    metaBox.addView(modelRow)
+                } else if (isImportedGemini) {
+                    hasAny = true
+                    metaBox.addView(TextView(this).apply {
+                        text = "Импортировано из Gemini"
+                        textSize = 12f
+                        typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                        setTextColor(pal.primary)
+                    })
+                }
+
+                val subParts = mutableListOf<String>()
+                if (clockStr.isNotEmpty()) subParts.add(clockStr)
+                val durStr = formatDurationShort(effectiveMeta.latencyMs)
+                if (durStr.isNotEmpty()) subParts.add(durStr)
+                if (effectiveMeta.stepsCount > 0) subParts.add("Шагов: ${effectiveMeta.stepsCount}")
+                if (textStatsStr.isNotEmpty()) subParts.add(textStatsStr)
+
+                if (subParts.isNotEmpty()) {
+                    hasAny = true
+                    metaBox.addView(TextView(this).apply {
+                        text = subParts.joinToString(" • ")
+                        textSize = 11.5f
+                        setTextColor(pal.onSurfaceVariant)
+                        maxLines = 2
+                        ellipsize = TextUtils.TruncateAt.END
+                        if (metaBox.childCount > 0) setPadding(0, dp(3), 0, 0)
+                    })
+                }
+
+                if (effectiveMeta.searchQueries.isNotEmpty()) {
+                    hasAny = true
+                    metaBox.addView(TextView(this).apply {
+                        text = "Поиск Google: ${effectiveMeta.searchQueries.joinToString(", ")}"
+                        textSize = 11.5f
+                        setTextColor(pal.onSecondaryContainer)
+                        maxLines = 2
+                        ellipsize = TextUtils.TruncateAt.END
+                        setPadding(0, dp(3), 0, 0)
+                    })
+                }
+            } else {
+                val uParts = mutableListOf<String>()
+                if (clockStr.isNotEmpty()) uParts.add(clockStr)
+                if (textStatsStr.isNotEmpty()) uParts.add(textStatsStr)
+                if (item.attachments.isNotEmpty()) uParts.add("влож.: ${item.attachments.size}")
+                if (uParts.isNotEmpty()) {
+                    hasAny = true
+                    metaBox.addView(TextView(this).apply {
+                        text = uParts.joinToString(" • ")
+                        textSize = 11.5f
+                        setTextColor(pal.onSurfaceVariant)
+                    })
+                }
+            }
+
+            if (hasAny) menuCard.addView(metaBox)
+            hasAny
+        }
+
+        fun addMenuItem(
+            iconRes: Int,
+            label: String,
+            tintColor: Int = pal.onSurface,
+            immediateDismiss: Boolean = false,
+            onClick: () -> Unit
+        ) {
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(14), dp(12), dp(18), dp(12))
+                setPadding(dp(14), dp(11), dp(18), dp(11))
                 background = GradientDrawable().apply {
                     setColor(Color.TRANSPARENT)
                     cornerRadius = dp(14).toFloat()
@@ -2004,22 +2213,25 @@ class MainActivity : AppCompatActivity() {
                 applySpringTouch(this)
                 addView(ImageView(this@MainActivity).apply {
                     setImageResource(iconRes)
-                    setColorFilter(pal.onSurface)
+                    setColorFilter(tintColor)
                     layoutParams = LinearLayout.LayoutParams(dp(19), dp(19)).apply { marginEnd = dp(12) }
                 })
                 addView(TextView(this@MainActivity).apply {
                     text = label
                     textSize = 14.5f
                     typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                    setTextColor(pal.onSurface)
+                    setTextColor(tintColor)
                 })
                 setOnClickListener {
+                    dismissFocusOverlay(immediate = immediateDismiss)
                     onClick()
-                    dismissFocusOverlay()
                 }
             }
             menuCard.addView(row)
         }
+
+        val msgId = item.getMessageId()
+        val canModify = msgId.isNotBlank() && !hasPlaceholderCard && !isChatStreaming && !isAgentActive
 
         if (item.isUser) {
             addMenuItem(R.drawable.ic_copy, "Скопировать текст") {
@@ -2028,6 +2240,14 @@ class MainActivity : AppCompatActivity() {
                     val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
                     cm.setPrimaryClip(ClipData.newPlainText("Niobi Prompt", txt))
                     Toast.makeText(this, "Запрос скопирован", Toast.LENGTH_SHORT).show()
+                }
+            }
+            if (canModify) {
+                addMenuItem(R.drawable.ic_edit, "Редактировать и отправить", immediateDismiss = true) {
+                    showEditUserMessageDialog(item)
+                }
+                addMenuItem(R.drawable.ic_delete, "Удалить сообщение", tintColor = pal.onErrorContainer, immediateDismiss = true) {
+                    deleteSingleMessage(item)
                 }
             }
         } else {
@@ -2041,15 +2261,30 @@ class MainActivity : AppCompatActivity() {
                     Toast.makeText(this, "Ответ скопирован", Toast.LENGTH_SHORT).show()
                 }
             }
+            val canRegenerate = canModify && run {
+                val sess = ChatHistoryStore.getSession(this, activeSessionId)
+                val idx = sess?.messages?.indexOfFirst { it.id == msgId } ?: -1
+                idx > 0 && sess!!.messages.subList(0, idx).any { it.role == "user" }
+            }
+            if (canRegenerate) {
+                addMenuItem(R.drawable.ic_undo, "Перегенерировать", immediateDismiss = true) {
+                    regenerateAssistantMessage(item)
+                }
+            }
             if (item.hasLogs) {
                 addMenuItem(R.drawable.ic_logs, "Скопировать логи") {
                     copyOrExportLogs(item.getLogs())
                 }
             }
+            if (canModify) {
+                addMenuItem(R.drawable.ic_delete, "Удалить сообщение", tintColor = pal.onErrorContainer, immediateDismiss = true) {
+                    deleteSingleMessage(item)
+                }
+            }
         }
 
         menuCard.measure(
-            View.MeasureSpec.makeMeasureSpec(contentRoot.width - dp(32), View.MeasureSpec.AT_MOST),
+            View.MeasureSpec.makeMeasureSpec(maxMenuW, View.MeasureSpec.AT_MOST),
             View.MeasureSpec.makeMeasureSpec(contentRoot.height, View.MeasureSpec.AT_MOST)
         )
         val menuW = menuCard.measuredWidth.coerceAtLeast(dp(210))
@@ -2138,6 +2373,176 @@ class MainActivity : AppCompatActivity() {
                 focusOverlay.visibility = View.GONE
             }
             .start()
+    }
+
+    private fun resolveEffectiveMeta(item: MessageItemRef): MessageMeta {
+        val m = item.getMeta()
+        val hasStored = m.modelUsed.isNotBlank() || m.latencyMs > 0L || m.stepsCount > 0 || m.searchQueries.isNotEmpty()
+        if (hasStored) return m
+        val parsed = ChatHistoryStore.parseMetaFromLogs(item.getLogs())
+        return MessageMeta(
+            modelUsed = parsed.modelUsed,
+            latencyMs = parsed.latencyMs,
+            isFallback = parsed.isFallback,
+            searchQueries = parsed.searchQueries,
+            stepsCount = parsed.stepsCount
+        )
+    }
+
+    private fun formatDurationShort(ms: Long): String {
+        if (ms <= 0L) return ""
+        return when {
+            ms < 1000L -> "${ms} мс"
+            ms < 60_000L -> String.format(java.util.Locale.US, "%.1f с", ms / 1000.0)
+            else -> {
+                val totalSec = ms / 1000L
+                "${totalSec / 60}м ${totalSec % 60}с"
+            }
+        }
+    }
+
+    private fun formatClock(ts: Long): String {
+        if (ts <= 0L) return ""
+        return java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date(ts))
+    }
+
+    private fun formatTextStats(text: String): String {
+        val clean = text.trim()
+        if (clean.isEmpty() || clean == "•••") return ""
+        val words = clean.split(Regex("\\s+")).count { it.isNotEmpty() }
+        val chars = clean.length
+        val charsStr = if (chars >= 1000) String.format(java.util.Locale.US, "%.1fk симв.", chars / 1000.0) else "$chars симв."
+        return "$words сл. • $charsStr"
+    }
+
+    private fun deleteSingleMessage(item: MessageItemRef) {
+        val msgId = item.getMessageId()
+        if (msgId.isBlank()) return
+        val updated = ChatHistoryStore.deleteMessage(this, activeSessionId, msgId) ?: return
+        renderSession(updated)
+        drawerController.refreshSessions(activeSessionId)
+        Toast.makeText(this, "Сообщение удалено", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun regenerateAssistantMessage(item: MessageItemRef) {
+        val msgId = item.getMessageId()
+        if (msgId.isBlank()) return
+        val session = ChatHistoryStore.getSession(this, activeSessionId) ?: return
+        val idx = session.messages.indexOfFirst { it.id == msgId }
+        if (idx <= 0) {
+            Toast.makeText(this, "Не найден исходный запрос для перегенерации", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val prevUser = session.messages.subList(0, idx).lastOrNull { it.role == "user" }
+        if (prevUser == null) {
+            Toast.makeText(this, "Не найден исходный запрос", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val meta = resolveEffectiveMeta(item)
+        val wasAgentReport = item.getHeader() == "Отчёт о выполнении" || meta.stepsCount > 0
+        val truncated = ChatHistoryStore.truncateFromMessage(this, activeSessionId, msgId, includeTarget = true) ?: return
+        renderSession(truncated)
+        drawerController.refreshSessions(activeSessionId)
+
+        if (wasAgentReport && AgentAccessibilityService.instance != null) {
+            isChatMode = false
+            updateModeUi()
+            launchAgentGoal(prevUser.body, prevUser.attachments, appendUser = false)
+        } else {
+            isChatMode = true
+            updateModeUi()
+            sendDirectChatMessage(prevUser.body, prevUser.attachments, appendUser = false)
+        }
+    }
+
+    private fun showEditUserMessageDialog(item: MessageItemRef) {
+        val msgId = item.getMessageId()
+        if (msgId.isBlank()) return
+        val session = ChatHistoryStore.getSession(this, activeSessionId)
+        val storedMsg = session?.messages?.firstOrNull { it.id == msgId }
+        val initialText = storedMsg?.body ?: item.getBody()
+        val origAtts = storedMsg?.attachments ?: item.attachments
+
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(18), dp(20), dp(16))
+            background = GradientDrawable().apply {
+                setColor(pal.bgSurface)
+                cornerRadius = dp(28).toFloat()
+                setStroke(dp(1), pal.outlineVariant)
+            }
+        }
+        card.addView(TextView(this).apply {
+            text = "Редактировать запрос"
+            textSize = 18f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setTextColor(pal.onSurface)
+        })
+        card.addView(TextView(this).apply {
+            text = "Сообщения ниже будут заменены новым ответом."
+            textSize = 12.5f
+            setTextColor(pal.onSurfaceVariant)
+            setPadding(0, dp(4), 0, dp(12))
+        })
+
+        val input = EditText(this).apply {
+            setText(initialText)
+            setSelection(initialText.length)
+            setTextColor(pal.onSurface)
+            setHintTextColor(pal.onSurfaceVariant)
+            hint = "Текст сообщения..."
+            textSize = 14.5f
+            minLines = 2
+            maxLines = 6
+            gravity = Gravity.TOP or Gravity.START
+            setPadding(dp(13), dp(10), dp(13), dp(10))
+            background = GradientDrawable().apply {
+                setColor(pal.surfaceContainerHigh)
+                cornerRadius = dp(16).toFloat()
+                setStroke(dp(1), pal.outlineVariant)
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(12) }
+        }
+        card.addView(input)
+
+        var dlg: AlertDialog? = null
+        val btnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+        }
+        btnRow.addView(createPillButton("Отмена", pal.surfaceContainerHigh, pal.onSurfaceVariant).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = dp(8) }
+            setOnClickListener { dlg?.dismiss() }
+        })
+        btnRow.addView(createPillButton("Отправить", pal.primary, pal.onPrimary).apply {
+            setOnClickListener {
+                val edited = input.text.toString().trim()
+                if (edited.isEmpty() && origAtts.isEmpty()) return@setOnClickListener
+                dlg?.dismiss()
+                val truncated = ChatHistoryStore.truncateFromMessage(this@MainActivity, activeSessionId, msgId, includeTarget = true) ?: return@setOnClickListener
+                renderSession(truncated)
+                drawerController.refreshSessions(activeSessionId)
+                if (isChatMode || AgentAccessibilityService.instance == null) {
+                    isChatMode = true
+                    updateModeUi()
+                    sendDirectChatMessage(edited, origAtts)
+                } else {
+                    launchAgentGoal(edited, origAtts)
+                }
+            }
+        })
+        card.addView(btnRow)
+
+        val created = AlertDialog.Builder(this).setView(card).create()
+        dlg = created
+        created.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+        created.show()
     }
 
     private fun importAttachmentUris(uris: List<Uri>) {
@@ -2279,7 +2684,9 @@ class MainActivity : AppCompatActivity() {
     private fun appendUserBubble(
         text: String,
         attachments: List<ChatAttachment> = emptyList(),
-        animate: Boolean = true
+        animate: Boolean = true,
+        messageId: String = "",
+        timestamp: Long = System.currentTimeMillis()
     ) {
         val promptText = text
         val row = LinearLayout(this).apply {
@@ -2434,14 +2841,18 @@ class MainActivity : AppCompatActivity() {
         }
         val ref = MessageItemRef(
             id = nextMessageItemId++,
+            getMessageId = { messageId },
             isUser = true,
+            timestamp = timestamp,
+            attachments = attachments,
             rowView = row,
             bubbleView = bubble,
             checkBoxView = checkBox,
             getHeader = { "Вы" },
             getBody = { promptText.ifBlank { fallbackLabel } },
             hasLogs = false,
-            getLogs = { "" }
+            getLogs = { "" },
+            getMeta = { MessageMeta() }
         )
         messageItems.add(ref)
         bindMessageInteractions(ref)
@@ -2475,11 +2886,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startLiveReportCard() {
-        val (hTv, bTv, freezeFn) = createAgentCardViews("Niobi", "", true)
-        activeLiveHeaderTv = hTv
-        activeLiveBodyTv = bTv
-        activeLiveFreezeLogs = freezeFn
-        startTypewriter(bTv, showCursor = true)
+        val created = createAgentCardViews("Niobi", "", true)
+        activeLiveHeaderTv = created.headerTv
+        activeLiveBodyTv = created.bodyTv
+        activeLiveHooks = created.hooks
+        startTypewriter(created.bodyTv, showCursor = true)
     }
 
     private fun attachModeSwitchBar(
@@ -2487,7 +2898,7 @@ class MainActivity : AppCompatActivity() {
         targetIsAgent: Boolean,
         promptToRun: String,
         attachmentsToPass: List<ChatAttachment> = emptyList(),
-        freezeLogsFn: ((String) -> Unit)? = null
+        cardHooks: CardHooks? = null
     ) {
         val existing = card.findViewWithTag<View>("mode_switch_bar")
         if (existing != null) card.removeView(existing)
@@ -2561,9 +2972,9 @@ class MainActivity : AppCompatActivity() {
             val cleanPrompt = promptToRun.trim()
             if (cleanPrompt.isNotEmpty() || attachmentsToPass.isNotEmpty()) {
                 if (targetIsAgent) {
-                    launchAgentGoal(cleanPrompt, attachmentsToPass, reuseCard = card, reuseFreezeLogs = freezeLogsFn)
+                    launchAgentGoal(cleanPrompt, attachmentsToPass, reuseCard = card, reuseHooks = cardHooks)
                 } else {
-                    sendDirectChatMessage(cleanPrompt, attachmentsToPass, reuseCard = card, reuseFreezeLogs = freezeLogsFn)
+                    sendDirectChatMessage(cleanPrompt, attachmentsToPass, reuseCard = card, reuseHooks = cardHooks)
                 }
             }
         }
@@ -2593,11 +3004,23 @@ class MainActivity : AppCompatActivity() {
         showCopyLogs: Boolean = false,
         frozenLogs: String? = null,
         animate: Boolean = true,
-        attachments: List<ChatAttachment> = emptyList()
+        attachments: List<ChatAttachment> = emptyList(),
+        messageId: String = "",
+        timestamp: Long = System.currentTimeMillis(),
+        initialMeta: MessageMeta = MessageMeta()
     ) {
-        val (_, bodyTv, _) = createAgentCardViews(header, body, showCopyLogs, frozenLogs, animate)
+        val created = createAgentCardViews(
+            header = header,
+            body = body,
+            showCopyLogs = showCopyLogs,
+            initialFrozenLogs = frozenLogs,
+            animate = animate,
+            messageId = messageId,
+            timestamp = timestamp,
+            initialMeta = initialMeta
+        )
         if (attachments.isNotEmpty()) {
-            (bodyTv.parent as? LinearLayout)?.let { card ->
+            (created.bodyTv.parent as? LinearLayout)?.let { card ->
                 attachGeneratedAttachmentsToCard(card, attachments)
             }
         }
@@ -2730,9 +3153,14 @@ class MainActivity : AppCompatActivity() {
         showCopyLogs: Boolean,
         initialFrozenLogs: String? = null,
         animate: Boolean = true,
-        isDirectChat: Boolean = false
-    ): Triple<TextView, TextView, (String) -> Unit> {
+        isDirectChat: Boolean = false,
+        messageId: String = "",
+        timestamp: Long = System.currentTimeMillis(),
+        initialMeta: MessageMeta = MessageMeta()
+    ): AgentCardCreated {
         var frozenLogsSnapshot: String? = initialFrozenLogs
+        var currentMeta: MessageMeta = initialMeta
+        var currentMsgId: String = messageId
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -2787,9 +3215,17 @@ class MainActivity : AppCompatActivity() {
         row.addView(checkBox)
         row.addView(slot)
 
+        val hooks = CardHooks(
+            freezeLogs = { snapshot -> frozenLogsSnapshot = snapshot },
+            updateMeta = { meta -> currentMeta = meta },
+            bindMessageId = { id -> currentMsgId = id }
+        )
         val ref = MessageItemRef(
             id = nextMessageItemId++,
+            getMessageId = { currentMsgId },
             isUser = false,
+            timestamp = timestamp,
+            attachments = emptyList(),
             rowView = row,
             bubbleView = card,
             checkBoxView = checkBox,
@@ -2804,7 +3240,8 @@ class MainActivity : AppCompatActivity() {
                     } else {
                         AgentState.getDetailedLogSnapshot().ifBlank { bodyTv.text.toString() }
                     }
-            }
+            },
+            getMeta = { currentMeta }
         )
         messageItems.add(ref)
         bindMessageInteractions(ref)
@@ -2835,7 +3272,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
         scrollToBottom()
-        return Triple(headerTv, bodyTv) { snapshot -> frozenLogsSnapshot = snapshot }
+        return AgentCardCreated(headerTv, bodyTv, hooks)
     }
 
     private fun scrollToBottom() {
