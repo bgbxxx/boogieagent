@@ -1874,6 +1874,7 @@ class MainActivity : AppCompatActivity() {
                         setTextColor(pal.onSurface)
                         setTextIsSelectable(true)
                         highlightColor = Color.argb(110, Color.red(pal.primary), Color.green(pal.primary), Color.blue(pal.primary))
+                        MarkdownRenderer.attachLinkHandler(this, isSelectable = true)
                     })
                 }
             }
@@ -3044,6 +3045,7 @@ class MainActivity : AppCompatActivity() {
             setLineSpacing(dp(2).toFloat(), 1.05f)
             setTextColor(pal.onSurface)
             setTextIsSelectable(false)
+            MarkdownRenderer.attachLinkHandler(this, isSelectable = false)
         }
         card.addView(headerTv)
         card.addView(bodyTv)

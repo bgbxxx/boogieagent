@@ -3,20 +3,27 @@ package com.boogie.agent
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.net.Uri
 import android.text.SpannableStringBuilder
 import android.text.Spanned
+import android.text.TextPaint
 import android.text.style.BackgroundColorSpan
+import android.text.style.ClickableSpan
 import android.text.style.ForegroundColorSpan
 import android.text.style.RelativeSizeSpan
 import android.text.style.StrikethroughSpan
 import android.text.style.StyleSpan
 import android.text.style.TypefaceSpan
-import android.text.style.UnderlineSpan
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
+import android.view.ViewOutlineProvider
+import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -26,14 +33,18 @@ object MarkdownRenderer {
 
     private val TABLE_SEP_REGEX = Regex("""^\s*\|?\s*:?-{2,}:?\s*(?:\|\s*:?-{2,}:?\s*)+\|?\s*$""")
     private val HR_REGEX = Regex("""^\s*(?:-{3,}|\*{3,}|_{3,})\s*$""")
-    private val HEADING_REGEX = Regex("""^(#{1,4})\s+(.+)$""")
+    private val HEADING_REGEX = Regex("""^(#{1,6})\s+(.+)$""")
     private val BULLET_REGEX = Regex("""^(\s*)[-*+]\s+(.+)$""")
     private val FENCE_START_REGEX = Regex("""^\s*```([A-Za-z0-9_+#.\-]*)\s*$""")
 
     private sealed class MdBlock {
         data class TextBlock(val text: String) : MdBlock()
         data class CodeBlock(val lang: String, val code: String) : MdBlock()
-        data class TableBlock(val headers: List<String>, val rows: List<List<String>>) : MdBlock()
+        data class TableBlock(
+            val headers: List<String>,
+            val rows: List<List<String>>,
+            val alignments: List<Int> = emptyList()
+        ) : MdBlock()
         data class QuoteBlock(val text: String) : MdBlock()
         object DividerBlock : MdBlock()
     }
@@ -44,7 +55,7 @@ object MarkdownRenderer {
         val lines = raw.lines()
         for (i in lines.indices) {
             val l = lines[i].trim()
-            if (l.startsWith("> ")) return true
+            if (l.startsWith(">")) return true
             if (HR_REGEX.matches(l)) return true
             if (i + 1 < lines.size && l.contains("|") && TABLE_SEP_REGEX.matches(lines[i + 1].trim())) {
                 return true
@@ -55,6 +66,142 @@ object MarkdownRenderer {
 
     fun formatTextOnly(raw: String, pal: ExpressivePalette): CharSequence {
         return formatTextBlock(raw.replace("\r\n", "\n"), pal)
+    }
+
+    fun attachLinkHandler(tv: TextView, isSelectable: Boolean = false) {
+        val touchSlop = ViewConfiguration.get(tv.context).scaledTouchSlop
+        val longPressTimeout = ViewConfiguration.getLongPressTimeout().toLong()
+        var downX = 0f
+        var downY = 0f
+        var downTime = 0L
+        var activeSpan: ClickableSpan? = null
+        var longTriggered = false
+        var longPressRunnable: Runnable? = null
+
+        fun cancelLongPress() {
+            longPressRunnable?.let { tv.removeCallbacks(it) }
+            longPressRunnable = null
+        }
+
+        fun findSpan(e: MotionEvent): ClickableSpan? {
+            val spanned = tv.text as? Spanned ?: return null
+            val layout = tv.layout ?: return null
+            val x = e.x - tv.totalPaddingLeft + tv.scrollX
+            val y = e.y - tv.totalPaddingTop + tv.scrollY
+            if (y < 0f || y >= layout.height) return null
+            val line = layout.getLineForVertical(y.toInt())
+            if (x < layout.getLineLeft(line) || x > layout.getLineRight(line)) return null
+            val off = layout.getOffsetForHorizontal(line, x)
+            val direct = spanned.getSpans(off, off, ClickableSpan::class.java).firstOrNull()
+            if (direct != null) return direct
+            if (off > 0) {
+                val prev = spanned.getSpans(off - 1, off, ClickableSpan::class.java).firstOrNull()
+                if (prev != null && spanned.getSpanEnd(prev) == off) {
+                    val charRight = layout.getPrimaryHorizontal(off)
+                    if (x <= charRight + 4f) return prev
+                }
+            }
+            return null
+        }
+
+        tv.setOnTouchListener { _, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    cancelLongPress()
+                    longTriggered = false
+                    downX = event.x
+                    downY = event.y
+                    downTime = System.currentTimeMillis()
+                    activeSpan = findSpan(event)
+                    if (isSelectable) {
+                        false
+                    } else if (activeSpan != null) {
+                        val r = Runnable {
+                            longTriggered = true
+                            activeSpan = null
+                            var p = tv.parent
+                            while (p is View) {
+                                if (p.isLongClickable) {
+                                    p.performLongClick()
+                                    break
+                                }
+                                p = p.parent
+                            }
+                        }
+                        longPressRunnable = r
+                        tv.postDelayed(r, longPressTimeout)
+                        true
+                    } else {
+                        false
+                    }
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = event.x - downX
+                    val dy = event.y - downY
+                    if (dx * dx + dy * dy > touchSlop * touchSlop) {
+                        cancelLongPress()
+                        activeSpan = null
+                    }
+                    false
+                }
+                MotionEvent.ACTION_UP -> {
+                    cancelLongPress()
+                    val span = activeSpan
+                    activeSpan = null
+                    if (span != null && !longTriggered) {
+                        val elapsed = System.currentTimeMillis() - downTime
+                        val dx = event.x - downX
+                        val dy = event.y - downY
+                        val isShortTap = elapsed < longPressTimeout && dx * dx + dy * dy <= touchSlop * touchSlop
+                        val canClick = isShortTap && (!isSelectable || !tv.hasSelection())
+                        if (canClick && findSpan(event) === span) {
+                            span.onClick(tv)
+                            return@setOnTouchListener !isSelectable
+                        }
+                    }
+                    !isSelectable && longTriggered
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    cancelLongPress()
+                    activeSpan = null
+                    longTriggered = false
+                    false
+                }
+                else -> false
+            }
+        }
+    }
+
+    private fun openUrl(ctx: Context, rawUrl: String) {
+        try {
+            val cleaned = rawUrl.trim()
+                .removePrefix("<")
+                .split(Regex("\\s+"))
+                .firstOrNull()
+                .orEmpty()
+                .removeSuffix(">")
+            if (cleaned.isEmpty()) return
+            val normalized = if (cleaned.contains("://")) cleaned else "https://$cleaned"
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(normalized)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            ctx.startActivity(intent)
+        } catch (_: Exception) {
+            Toast.makeText(ctx, "Не удалось открыть ссылку", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun makeUrlSpan(rawUrl: String, pal: ExpressivePalette): ClickableSpan {
+        return object : ClickableSpan() {
+            override fun onClick(widget: View) {
+                openUrl(widget.context, rawUrl)
+            }
+
+            override fun updateDrawState(ds: TextPaint) {
+                ds.color = pal.primary
+                ds.isUnderlineText = true
+            }
+        }
     }
 
     fun renderInto(
@@ -82,6 +229,7 @@ object MarkdownRenderer {
                         if (isSelectable) {
                             highlightColor = Color.argb(110, Color.red(pal.primary), Color.green(pal.primary), Color.blue(pal.primary))
                         }
+                        attachLinkHandler(this, isSelectable)
                         layoutParams = LinearLayout.LayoutParams(
                             LinearLayout.LayoutParams.MATCH_PARENT,
                             LinearLayout.LayoutParams.WRAP_CONTENT
@@ -95,7 +243,7 @@ object MarkdownRenderer {
                     container.addView(buildCodeCard(ctx, block.lang, block.code, pal, dp, isSelectable, !isLast))
                 }
                 is MdBlock.TableBlock -> {
-                    container.addView(buildTableCard(ctx, block.headers, block.rows, pal, dp, isSelectable, !isLast))
+                    container.addView(buildTableCard(ctx, block.headers, block.rows, block.alignments, pal, dp, isSelectable, !isLast))
                 }
                 is MdBlock.QuoteBlock -> {
                     container.addView(buildQuoteView(ctx, block.text, pal, dp, isSelectable, !isLast))
@@ -162,7 +310,6 @@ object MarkdownRenderer {
                             i++
                             break
                         }
-                        // Если встретился другой ```lang без явного закрытия — закрываем предыдущий блок и начинаем новый
                         break
                     }
                     codeLines.add(lines[i])
@@ -176,6 +323,7 @@ object MarkdownRenderer {
             if (i + 1 < lines.size && trimmed.contains("|") && TABLE_SEP_REGEX.matches(lines[i + 1].trim())) {
                 flushText()
                 val headers = splitTableRow(trimmed)
+                val alignments = parseTableAlignments(lines[i + 1])
                 i += 2
                 val rows = mutableListOf<List<String>>()
                 while (i < lines.size) {
@@ -185,7 +333,7 @@ object MarkdownRenderer {
                     i++
                 }
                 if (headers.isNotEmpty()) {
-                    blocks.add(MdBlock.TableBlock(headers, rows))
+                    blocks.add(MdBlock.TableBlock(headers, rows, alignments))
                 }
                 continue
             }
@@ -225,6 +373,19 @@ object MarkdownRenderer {
         return s.split("|").map { it.trim() }
     }
 
+    private fun parseTableAlignments(sepLine: String): List<Int> {
+        return splitTableRow(sepLine).map { cell ->
+            val t = cell.trim()
+            val left = t.startsWith(":")
+            val right = t.endsWith(":")
+            when {
+                left && right -> Gravity.CENTER_HORIZONTAL
+                right -> Gravity.END
+                else -> Gravity.START
+            }
+        }
+    }
+
     private fun buildCodeCard(
         ctx: Context,
         lang: String,
@@ -241,6 +402,9 @@ object MarkdownRenderer {
                 cornerRadius = dp(14).toFloat()
                 setStroke(dp(1), pal.outlineVariant)
             }
+            clipToOutline = true
+            outlineProvider = ViewOutlineProvider.BACKGROUND
+            setPadding(dp(1), dp(1), dp(1), dp(1))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
@@ -256,8 +420,8 @@ object MarkdownRenderer {
             background = GradientDrawable().apply {
                 setColor(pal.surfaceContainerHigh)
                 cornerRadii = floatArrayOf(
-                    dp(14).toFloat(), dp(14).toFloat(),
-                    dp(14).toFloat(), dp(14).toFloat(),
+                    dp(13).toFloat(), dp(13).toFloat(),
+                    dp(13).toFloat(), dp(13).toFloat(),
                     0f, 0f, 0f, 0f
                 )
             }
@@ -307,6 +471,7 @@ object MarkdownRenderer {
         ctx: Context,
         headers: List<String>,
         rows: List<List<String>>,
+        alignments: List<Int>,
         pal: ExpressivePalette,
         dp: (Int) -> Int,
         isSelectable: Boolean,
@@ -320,6 +485,9 @@ object MarkdownRenderer {
                 cornerRadius = dp(14).toFloat()
                 setStroke(dp(1), pal.outlineVariant)
             }
+            clipToOutline = true
+            outlineProvider = ViewOutlineProvider.BACKGROUND
+            setPadding(dp(1), dp(1), dp(1), dp(1))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
@@ -330,34 +498,71 @@ object MarkdownRenderer {
 
         val hScroll = HorizontalScrollView(ctx).apply {
             isHorizontalScrollBarEnabled = false
+            isFillViewport = true
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
         }
         val table = android.widget.TableLayout(ctx).apply {
-            isStretchAllColumns = false
+            isStretchAllColumns = true
+            isShrinkAllColumns = false
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT
+            )
         }
+
+        val colDividerColor = Color.argb(
+            120,
+            Color.red(pal.outlineVariant),
+            Color.green(pal.outlineVariant),
+            Color.blue(pal.outlineVariant)
+        )
 
         fun makeRow(cells: List<String>, isHeader: Boolean, rowIdx: Int): android.widget.TableRow {
             val tr = android.widget.TableRow(ctx).apply {
-                val bg = when {
-                    isHeader -> pal.surfaceContainerHigh
-                    rowIdx % 2 == 1 -> Color.argb(45, Color.red(pal.surfaceContainerHigh), Color.green(pal.surfaceContainerHigh), Color.blue(pal.surfaceContainerHigh))
-                    else -> Color.TRANSPARENT
+                if (isHeader) {
+                    background = GradientDrawable().apply {
+                        setColor(pal.surfaceContainerHigh)
+                        setStroke(dp(1), pal.outlineVariant)
+                        cornerRadii = floatArrayOf(
+                            dp(13).toFloat(), dp(13).toFloat(),
+                            dp(13).toFloat(), dp(13).toFloat(),
+                            0f, 0f, 0f, 0f
+                        )
+                    }
+                } else {
+                    val bg = if (rowIdx % 2 == 1) {
+                        Color.argb(45, Color.red(pal.surfaceContainerHigh), Color.green(pal.surfaceContainerHigh), Color.blue(pal.surfaceContainerHigh))
+                    } else {
+                        Color.TRANSPARENT
+                    }
+                    setBackgroundColor(bg)
                 }
-                setBackgroundColor(bg)
+                showDividers = LinearLayout.SHOW_DIVIDER_MIDDLE
+                dividerDrawable = GradientDrawable().apply {
+                    setSize(dp(1), 1)
+                    setColor(if (isHeader) pal.outlineVariant else colDividerColor)
+                }
             }
             for (c in 0 until colCount) {
                 val cellRaw = cells.getOrNull(c).orEmpty()
+                val cellAlign = alignments.getOrElse(c) { Gravity.START }
                 val tv = TextView(ctx).apply {
                     text = formatInlineSpan(cellRaw, pal)
-                    textSize = if (isHeader) 12.5f else 12.5f
+                    textSize = 12.5f
+                    gravity = cellAlign or Gravity.CENTER_VERTICAL
                     if (isHeader) {
                         typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
                         setTextColor(pal.primary)
                     } else {
                         setTextColor(pal.onSurface)
                     }
-                    setPadding(dp(10), dp(7), dp(10), dp(7))
-                    maxWidth = dp(200)
+                    setPadding(dp(10), dp(8), dp(10), dp(8))
+                    maxWidth = dp(220)
                     setTextIsSelectable(isSelectable)
+                    attachLinkHandler(this, isSelectable)
                 }
                 tr.addView(tv)
             }
@@ -366,14 +571,16 @@ object MarkdownRenderer {
 
         table.addView(makeRow(headers, isHeader = true, rowIdx = 0))
         rows.forEachIndexed { idx, r ->
-            table.addView(View(ctx).apply {
-                setBackgroundColor(pal.outlineVariant)
-                alpha = 0.45f
-                layoutParams = android.widget.TableLayout.LayoutParams(
-                    android.widget.TableLayout.LayoutParams.MATCH_PARENT,
-                    dp(1)
-                )
-            })
+            if (idx > 0) {
+                table.addView(View(ctx).apply {
+                    setBackgroundColor(pal.outlineVariant)
+                    alpha = 0.45f
+                    layoutParams = android.widget.TableLayout.LayoutParams(
+                        android.widget.TableLayout.LayoutParams.MATCH_PARENT,
+                        dp(1)
+                    )
+                })
+            }
             table.addView(makeRow(r, isHeader = false, rowIdx = idx))
         }
 
@@ -392,10 +599,11 @@ object MarkdownRenderer {
     ): LinearLayout {
         val row = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(dp(8), dp(6), dp(10), dp(6))
+            setPadding(dp(10), dp(8), dp(12), dp(8))
             background = GradientDrawable().apply {
                 setColor(Color.argb(65, Color.red(pal.surfaceContainerHigh), Color.green(pal.surfaceContainerHigh), Color.blue(pal.surfaceContainerHigh)))
-                cornerRadius = dp(10).toFloat()
+                cornerRadius = dp(12).toFloat()
+                setStroke(dp(1), pal.outlineVariant)
             }
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -419,6 +627,7 @@ object MarkdownRenderer {
             setLineSpacing(dp(2).toFloat(), 1.06f)
             setTextColor(pal.onSurfaceVariant)
             setTextIsSelectable(isSelectable)
+            attachLinkHandler(this, isSelectable)
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         })
         return row
@@ -488,6 +697,24 @@ object MarkdownRenderer {
                 }
             }
 
+            // Markdown image ![alt](url) -> кликабельная метка без торчащего '!'
+            if (line[i] == '!' && i + 1 < n && line[i + 1] == '[') {
+                val closeBr = line.indexOf(']', i + 2)
+                if (closeBr >= i + 2 && closeBr + 1 < n && line[closeBr + 1] == '(') {
+                    val closePar = line.indexOf(')', closeBr + 2)
+                    if (closePar > closeBr + 2) {
+                        val alt = line.substring(i + 2, closeBr).trim().ifEmpty { "Изображение" }
+                        val url = line.substring(closeBr + 2, closePar).trim()
+                        val s = ssb.length
+                        ssb.append("🖼 $alt")
+                        val e = ssb.length
+                        ssb.setSpan(makeUrlSpan(url, pal), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                        i = closePar + 1
+                        continue
+                    }
+                }
+            }
+
             // Markdown link [label](url)
             if (line[i] == '[') {
                 val closeBr = line.indexOf(']', i + 1)
@@ -495,14 +722,36 @@ object MarkdownRenderer {
                     val closePar = line.indexOf(')', closeBr + 2)
                     if (closePar > closeBr + 2) {
                         val label = line.substring(i + 1, closeBr)
+                        val url = line.substring(closeBr + 2, closePar).trim()
                         val s = ssb.length
                         ssb.append(label)
                         val e = ssb.length
-                        ssb.setSpan(ForegroundColorSpan(pal.primary), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                        ssb.setSpan(UnderlineSpan(), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                        ssb.setSpan(makeUrlSpan(url, pal), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                         i = closePar + 1
                         continue
                     }
+                }
+            }
+
+            // Bare URL https://... or http://...
+            if ((line.startsWith("https://", i) || line.startsWith("http://", i)) &&
+                (i == 0 || line[i - 1].isWhitespace() || line[i - 1] in "([<\"'«")
+            ) {
+                var end = i
+                while (end < n && !line[end].isWhitespace() && line[end] !in ")]>\"'»") {
+                    end++
+                }
+                while (end > i + 8 && line[end - 1] in ".,;:!?") {
+                    end--
+                }
+                if (end > i + 8) {
+                    val url = line.substring(i, end)
+                    val s = ssb.length
+                    ssb.append(url)
+                    val e = ssb.length
+                    ssb.setSpan(makeUrlSpan(url, pal), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    i = end
+                    continue
                 }
             }
 
@@ -556,7 +805,7 @@ object MarkdownRenderer {
                 }
             }
 
-            // Italic *...* (не путаем с пробелом после звёздочки)
+            // Italic *...*
             if (line[i] == '*' && i + 1 < n && !line[i + 1].isWhitespace()) {
                 val end = line.indexOf('*', i + 1)
                 if (end > i + 1 && !line[end - 1].isWhitespace()) {
