@@ -6,6 +6,9 @@ sealed class FastCommand {
     data class SetAlarm(val hour: Int, val minute: Int, val label: String) : FastCommand()
     data class SetTimer(val seconds: Int, val label: String) : FastCommand()
     data class OpenApp(val appQuery: String) : FastCommand()
+    data class WebSearch(val queryOrUrl: String) : FastCommand()
+    data class Dial(val phone: String) : FastCommand()
+    object OpenNotifications : FastCommand()
 }
 
 object LocalFastPath {
@@ -109,6 +112,32 @@ object LocalFastPath {
             if (!resolved.isNullOrBlank()) {
                 return FastCommand.OpenApp(resolved)
             }
+        }
+
+
+        // 4. Шторка уведомлений
+        if (Regex("""^(?:(?:ниоби|пожалуйста)\s+)?(?:открой|покажи)\s+шторку(?:\s+уведомлений)?[.!?]*$""", RegexOption.IGNORE_CASE).matches(text)) {
+            return FastCommand.OpenNotifications
+        }
+
+        // 5. Набор номера: "позвони +79991234567", "набери 8 999 123-45-67"
+        val dialMatch = Regex("""^(?:(?:ниоби|пожалуйста)\s+)?(?:позвони|набери|вызови)\s+(\+?\d[\d\s\-()]{5,18})$""", RegexOption.IGNORE_CASE).find(text)
+        if (dialMatch != null) {
+            val digits = dialMatch.groupValues[1].replace(Regex("""[^\d+]"""), "")
+            if (digits.length >= 6) return FastCommand.Dial(digits)
+        }
+
+        // 6. Быстрый поиск в Google или открытие сайта
+        val searchMatch = Regex("""^(?:(?:ниоби|пожалуйста)\s+)?(?:погугли|загугли|найди\s+в\s+(?:гугле|google|интернете|сети)|поиск\s+в\s+гугле)\s+(.+)$""", RegexOption.IGNORE_CASE).find(text)
+        if (searchMatch != null) {
+            val q = searchMatch.groupValues[1].trim().trimEnd('.', '!', '?')
+            if (q.isNotEmpty()) return FastCommand.WebSearch(q)
+        }
+        val siteMatch = Regex("""^(?:(?:ниоби|пожалуйста)\s+)?(?:открой|перейди\s+на)\s+(?:сайт\s+)?((?:https?://)?[a-zA-Z0-9\-]+\.[a-zA-Z]{2,}(?:/\S*)?)$""", RegexOption.IGNORE_CASE).find(text)
+        if (siteMatch != null) {
+            val rawUrl = siteMatch.groupValues[1].trim().trimEnd('.', '!', '?')
+            val url = if (rawUrl.startsWith("http://", true) || rawUrl.startsWith("https://", true)) rawUrl else "https://$rawUrl"
+            return FastCommand.WebSearch(url)
         }
 
         return null

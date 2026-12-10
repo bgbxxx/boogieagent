@@ -1451,6 +1451,27 @@ class AgentAccessibilityService : AccessibilityService() {
                         AgentState.finishTask("$msg (локально, 0 мс)", aborted = !ok)
                         return
                     }
+                    is FastCommand.WebSearch -> {
+                        val ok = executeWebSearch(fastCmd.queryOrUrl)
+                        val msg = if (ok) "Мгновенно открыл поиск/сайт: ${fastCmd.queryOrUrl}" else "Не удалось открыть браузер"
+                        AgentState.addLog(msg)
+                        AgentState.finishTask("$msg (локально, 0 мс)", aborted = !ok)
+                        return
+                    }
+                    is FastCommand.Dial -> {
+                        val ok = executeDial(fastCmd.phone)
+                        val msg = if (ok) "Мгновенно открыл набор: ${fastCmd.phone}" else "Не удалось открыть звонилку"
+                        AgentState.addLog(msg)
+                        AgentState.finishTask("$msg (локально, 0 мс)", aborted = !ok)
+                        return
+                    }
+                    is FastCommand.OpenNotifications -> {
+                        val ok = performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS)
+                        val msg = if (ok) "Мгновенно открыл шторку уведомлений" else "Не удалось открыть шторку"
+                        AgentState.addLog(msg)
+                        AgentState.finishTask("$msg (локально, 0 мс)", aborted = !ok)
+                        return
+                    }
                 }
             }
         } else {

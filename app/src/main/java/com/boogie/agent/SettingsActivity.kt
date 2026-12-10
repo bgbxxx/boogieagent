@@ -1015,7 +1015,16 @@ class SettingsActivity : AppCompatActivity() {
         }
         sysSec.addView(rescanBtn)
         sysSec.addView(oemBatteryBtn)
+        val faqBtn = createPillButton("FAQ и подсказки", surfaceContainerHigh, onSurface).apply {
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+            setOnClickListener { showFaqDialog() }
+        }
         sysSec.addView(onboardingBtn)
+        sysSec.addView(faqBtn)
         sysSec.addView(updateBtn)
         sysSec.addView(rescanStatusTv)
         content.addView(sysSec)
@@ -1368,5 +1377,83 @@ class SettingsActivity : AppCompatActivity() {
         } else {
             "Основной: $activeLabel • ключей/слотов: $total ($breakdown)"
         }
+    }
+
+    private fun showFaqDialog() {
+        val scroll = ScrollView(this).apply { isVerticalScrollBarEnabled = false }
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(18), dp(20), dp(16))
+            background = GradientDrawable().apply {
+                setColor(bgSurface)
+                cornerRadius = dp(28).toFloat()
+                setStroke(dp(1), outlineVariant)
+            }
+        }
+        card.addView(TextView(this).apply {
+            text = "FAQ и подсказки Niobi"
+            textSize = 19f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setTextColor(onSurface)
+            setPadding(0, 0, 0, dp(10))
+        })
+
+        val items = listOf(
+            "Чем отличаются режимы Агент и Чат?" to
+                "Иконка с галстуком — Агент (управляет смартфоном через Accessibility). Иконка диалога — прямой Чат с ИИ без кликов по экрану (поддерживает Markdown, код, таблицы, файлы и память).",
+            "HTTP 403 / геоблок / google.com/sorry" to
+                "Для Google Gemini, AI Studio и импорта публичных ссылок нужен VPN/прокси. Если при импорте вылезла страница sorry/index — пройди капчу прямо в окне импорта или зафиксируй один выходной узел VPN без ротации IP.",
+            "HTTP 402 или 429 на провайдере" to
+                "402 означает, что на аккаунте провайдера нет активного тарифа (например, Mistral). Niobi сам пропустит его и переключится на резервный провайдер, а лишний провайдер можно исключить чипом в Настройках.",
+            "Несколько «Своих API» одновременно" to
+                "В «API-ключи и провайдеры → Свой API» можно добавить сразу несколько OpenAI-совместимых шлюзов (UnoRouter, AnyAPI, Kilo Gateway и др.), отдельно сканировать их модели и включать/выключать участие в автопереключении.",
+            "Подробности ответа и действия" to
+                "Нажми на любой ответ в чате, чтобы увидеть использованную модель, время ответа, поисковые запросы, перегенерировать ответ, скопировать логи или удалить сообщение. Удержание включает мультивыбор."
+        )
+
+        items.forEach { (q, a) ->
+            val box = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(13), dp(10), dp(13), dp(10))
+                background = GradientDrawable().apply {
+                    setColor(surfaceContainer)
+                    cornerRadius = dp(16).toFloat()
+                    setStroke(dp(1), outlineVariant)
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(8) }
+            }
+            box.addView(TextView(this).apply {
+                text = q
+                textSize = 13.5f
+                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                setTextColor(primaryColor)
+                setPadding(0, 0, 0, dp(4))
+            })
+            box.addView(TextView(this).apply {
+                text = a
+                textSize = 12.5f
+                setLineSpacing(dp(2).toFloat(), 1.07f)
+                setTextColor(onSurfaceVariant)
+            })
+            card.addView(box)
+        }
+
+        var dlg: AlertDialog? = null
+        card.addView(createPillButton("Понятно", primaryColor, onPrimaryColor).apply {
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(4) }
+            setOnClickListener { dlg?.dismiss() }
+        })
+        scroll.addView(card)
+        val created = AlertDialog.Builder(this).setView(scroll).create()
+        dlg = created
+        created.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+        created.show()
     }
 }
