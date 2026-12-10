@@ -617,9 +617,10 @@ object AttachmentManager {
                     dlg?.dismiss()
                 })
                 card.addView(btnRow)
-                dlg = AlertDialog.Builder(activity).setView(card).create()
-                dlg.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-                dlg.show()
+                val created = AlertDialog.Builder(activity).setView(card).create()
+                dlg = created
+                created.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+                created.show()
             }
             return
         }
@@ -701,9 +702,10 @@ object AttachmentManager {
                     dlg?.dismiss()
                 })
                 card.addView(btnRow)
-                dlg = AlertDialog.Builder(activity).setView(card).create()
-                dlg.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-                dlg.show()
+                val created = AlertDialog.Builder(activity).setView(card).create()
+                dlg = created
+                created.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+                created.show()
             }
             return
         }
