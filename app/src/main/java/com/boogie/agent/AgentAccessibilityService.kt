@@ -2340,7 +2340,7 @@ while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMi
                 val msg = action.report.trim().ifEmpty {
                     "Сейчас включён режим Агента для управления смартфоном — для обычного общения и вопросов лучше переключиться в режим Чата."
                 }
-                val goalPrompt = AgentState.currentGoal.trim()
+                val goalPrompt = AgentState.currentGoal.trim().replace(Regex("^(?:Вы:\\s*)+", RegexOption.IGNORE_CASE), "")
                 AgentState.addDetailedOnly("[MODE] suggest_chat | goal=$goalPrompt | report=${msg.take(140).replace("\n", " ")}")
                 stopUiDiffWatch(clearLog = false)
                 AgentState.finishTask(
@@ -2907,6 +2907,20 @@ while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMi
         val mapped = if (rawMapped != null && try { rawMapped.refresh() } catch (_: Exception) { false }) rawMapped else null
         if (mapped != null) {
             val mRect = Rect().also { mapped.getBoundsInScreen(it) }
+            val dx = when {
+                x < mRect.left -> mRect.left - x
+                x > mRect.right -> x - mRect.right
+                else -> 0
+            }
+            val dy = when {
+                y < mRect.top -> mRect.top - y
+                y > mRect.bottom -> y - mRect.bottom
+                else -> 0
+            }
+            val nodeTooFar = x > 0 && y > 0 && mRect.width() > 0 && mRect.height() > 0 && (dx > 150 || dy > 150)
+            if (nodeTooFar) {
+                AgentState.addDetailedOnly("[CLICK] Узел $nodeId далеко от ($x,$y): rect=${mRect.left},${mRect.top}-${mRect.right},${mRect.bottom} (dx=$dx,dy=$dy) — кликаю по координатам")
+            } else {
             if (mapped.isEditable) {
                 mapped.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
                 if (mapped.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
@@ -2930,6 +2944,7 @@ while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMi
                 AgentState.addDetailedOnly("[CLICK] gesture-node $nodeId ($safeX,${mRect.centerY()}) rect=${mRect.left},${mRect.top}-${mRect.right},${mRect.bottom}")
                 dispatchGestureTapSuspend(safeX, mRect.centerY())
                 return
+            }
             }
         }
 

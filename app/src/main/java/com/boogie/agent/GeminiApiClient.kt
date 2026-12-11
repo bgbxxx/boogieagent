@@ -325,7 +325,7 @@ $chatStyleRule
                 continue
             }
 
-            val apiBase = "https:" + "//[generativelanguage.googleapis.com/v1beta/models](https://generativelanguage.googleapis.com/v1beta/models)"
+            val apiBase = "https://generativelanguage.googleapis.com/v1beta/models"
             var discovered = false
             var stormRetryUsed = false
             var geminiGeoBlocked = false
@@ -451,6 +451,14 @@ $chatStyleRule
                             retriedNoThinking = true
                             retryNoThinkingNow = true
                             AgentState.addDetailedOnly("[API] $effectiveModel не поддерживает thinkingConfig — повторяю без него")
+                            return@use
+                        }
+                    if ((response.code == 400 || response.code == 403) &&
+                        (bodyStr.contains("User location is not supported", ignoreCase = true) ||
+                         (bodyStr.contains("FAILED_PRECONDITION", ignoreCase = true) && bodyStr.contains("location", ignoreCase = true)))) {
+                            AgentState.addDetailedOnly("[API] Геоблок Google API (HTTP ${response.code}: User location is not supported) — прекращаю попытки Gemini")
+                            lastError = Exception("Регион не поддерживается Google API — включи VPN")
+                            geminiGeoBlocked = true
                             return@use
                         }
                     if (response.code == 403 && (bodyStr.contains("<html", ignoreCase = true) || bodyStr.contains("<!DOCTYPE html", ignoreCase = true))) {

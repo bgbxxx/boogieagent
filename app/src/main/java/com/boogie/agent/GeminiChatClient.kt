@@ -58,9 +58,9 @@ object GeminiChatClient {
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(24, TimeUnit.SECONDS)
+        .readTimeout(38, TimeUnit.SECONDS)
         .writeTimeout(24, TimeUnit.SECONDS)
-        .callTimeout(60, TimeUnit.SECONDS)
+        .callTimeout(90, TimeUnit.SECONDS)
         .build()
 
     fun cancelActiveChatRequests() {
@@ -257,6 +257,7 @@ object GeminiChatClient {
             appendLine("ГЕНЕРАЦИЯ И РЕДАКТИРОВАНИЕ КАРТИНОК:")
             appendLine("- Если пользователь просит нарисовать, сгенерировать или отредактировать изображение/фото — добавь в конце ответа маркер:")
             appendLine("[[GEN_IMAGE: подробное описание желаемого изображения или правок на английском языке]]")
+            appendLine("- НИКОГДА не пиши, что ты не умеешь или не можешь генерировать изображения — у тебя есть встроенный генератор через маркер [[GEN_IMAGE: ...]]. Напиши 1 короткую фразу и добавь маркер.")
             append("Отвечай по делу, ясно и на языке пользователя (обычно по-русски). Не выводи служебный JSON действий.")
         }
 
@@ -368,7 +369,15 @@ object GeminiChatClient {
                 }
             }
 
-            val (parsedClean, suggestAgent, agentGoal) = parseFinalReply(processedRaw, userPrompt)
+            val (parsedCleanRaw, suggestAgentRaw, agentGoalRaw) = parseFinalReply(processedRaw, userPrompt)
+            val hasGenImg = genAtts.any { it.isImage }
+            val looksImgRefusal = hasGenImg && Regex(
+                "(не могу|не умею|невозможно|нет возможности|cannot|can't).{0,60}(генер|нарис|созда|изображ|картин|инструмент|image)",
+                RegexOption.IGNORE_CASE
+            ).containsMatchIn(parsedCleanRaw)
+            val parsedClean = if (looksImgRefusal) "Готово! Изображение прикреплено ниже." else parsedCleanRaw
+            val suggestAgent = if (hasGenImg) false else suggestAgentRaw
+            val agentGoal = if (hasGenImg) "" else agentGoalRaw
             val cleanReply = (parsedClean + imgFailNote).trim().ifEmpty {
                 if (genAtts.isNotEmpty()) "Готово! Файл прикреплён ниже." else parsedClean
             }
@@ -585,6 +594,11 @@ object GeminiChatClient {
             }
             var geminiGeoBlocked = false
             var geminiDnsError = false
+            var searchFailedThisRequest = false
+            val skipSearchForMedia = attachments.isNotEmpty() && !Regex(
+                "(поищи|загугл|найди в (сети|интернете|гугл)|курс|погод|новост|актуальн)",
+                RegexOption.IGNORE_CASE
+            ).containsMatchIn(userPrompt)
 
             for (model in modelsToTry) {
             var rateLimitErrors = 0
@@ -612,7 +626,7 @@ object GeminiChatClient {
                 val tag = if (isVertex) " [vertex]" else ""
 
                 var shouldDelay = false
-                var attemptSearch = modelAllowsSearch && (searchDisabledUntilMs[searchBucket] ?: 0L) <= System.currentTimeMillis()
+                var attemptSearch = !skipSearchForMedia && !searchFailedThisRequest && modelAllowsSearch && (searchDisabledUntilMs[searchBucket] ?: 0L) <= System.currentTimeMillis()
                 var fellBackFromSearch = false
                 var retryWithoutSearch: Boolean
 
@@ -639,6 +653,14 @@ object GeminiChatClient {
                                 val errBody = body?.string().orEmpty()
                                 val errSnippet = summarizeApiError(errBody)
                                 log("[CHAT-API] <- HTTP $code (${System.currentTimeMillis() - startMs}ms) ; $effModel ; $errSnippet")
+                                if ((code == 400 || code == 403) &&
+                                    (errBody.contains("User location is not supported", ignoreCase = true) ||
+                                     (errBody.contains("FAILED_PRECONDITION", ignoreCase = true) && errBody.contains("location", ignoreCase = true)))) {
+                                    lastError = "Регион не поддерживается Google API — включи VPN"
+                                    log("[CHAT-WARN] $lastError — прекращаю попытки Gemini")
+                                    geminiGeoBlocked = true
+                                    return@use
+                                }
                                 if (code == 403 && (errBody.contains("<html", ignoreCase = true) || errBody.contains("<!DOCTYPE html", ignoreCase = true))) {
                                     lastError = "Доступ к Google API заблокирован (HTTP 403 — проверь VPN/прокси)"
                                     log("[CHAT-WARN] $lastError — прекращаю попытки Gemini")
@@ -654,8 +676,15 @@ object GeminiChatClient {
                                     return@use
                                 }
                                 if (attemptSearch && (code == 400 || code == 403 || code == 429)) {
-                                    log("[CHAT-SEARCH] $effModel вернула HTTP $code с google_search — пробую без поиска")
+                                    log("[CHAT-SEARCH] $effModel вернула HTTP $code с google_search — отключаю поиск на этот запрос")
                                     if (code == 400) modelAllowsSearch = false
+                                    if (code == 429) {
+                                        searchDisabledUntilMs[searchBucket] = maxOf(
+                                            searchDisabledUntilMs[searchBucket] ?: 0L,
+                                            System.currentTimeMillis() + 180_000L
+                                        )
+                                    }
+                                    searchFailedThisRequest = true
                                     attemptSearch = false
                                     fellBackFromSearch = true
                                     retryWithoutSearch = true

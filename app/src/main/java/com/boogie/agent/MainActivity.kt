@@ -1739,11 +1739,15 @@ class MainActivity : AppCompatActivity() {
 
     private fun copySelectedMessagesText() {
         val picked = messageItems.filter { it.id in selectedMessageIds }
-        val combined = picked.mapNotNull { item ->
-            val body = item.getBody().trim()
-            if (body.isEmpty() || body == "•••") null
-            else if (item.isUser) "Вы: $body" else "${item.getHeader()}: $body"
-        }.joinToString("\n\n")
+        val combined = if (picked.size == 1) {
+            picked.first().getBody().trim().takeIf { it.isNotEmpty() && it != "•••" }.orEmpty()
+        } else {
+            picked.mapNotNull { item ->
+                val body = item.getBody().trim()
+                if (body.isEmpty() || body == "•••") null
+                else if (item.isUser) "Вы: $body" else "${item.getHeader()}: $body"
+            }.joinToString("\n\n")
+        }
         if (combined.isBlank()) {
             Toast.makeText(this, "Нет текста для копирования", Toast.LENGTH_SHORT).show()
             return
