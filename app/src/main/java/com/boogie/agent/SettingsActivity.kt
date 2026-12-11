@@ -1014,9 +1014,13 @@ class SettingsActivity : AppCompatActivity() {
                 }
             }
         }
-        val visualEffectsSwitch = Md3eSwitchRow(this, "Свечение экрана и призрачный курсор агента").apply {
-            isChecked = prefs.agentVisualEffectsEnabled
-            setOnCheckedChangeListener { checked ->
+        val visualEffectsSwitch = Md3eSwitchRow(
+            this,
+            "Свечение экрана и призрачный курсор агента",
+            "Пульсация краёв и волна курсора во время работы агента",
+            prefs.agentVisualEffectsEnabled
+        ).apply {
+            setOnCheckedChangeListener { _, checked ->
                 prefs.agentVisualEffectsEnabled = checked
                 AgentAccessibilityService.instance?.refreshEffectsOverlayState()
             }
