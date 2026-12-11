@@ -30,6 +30,8 @@ import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.animation.AccelerateInterpolator
+import android.view.animation.DecelerateInterpolator
 import android.view.animation.OvershootInterpolator
 import android.view.inputmethod.InputMethodManager
 import android.widget.*
@@ -1014,18 +1016,19 @@ class MainActivity : AppCompatActivity() {
                     .scaleX(1f)
                     .scaleY(1f)
                     .alpha(if (isChatStreaming) 0.5f else 1f)
-                    .setDuration(220L)
-                    .setInterpolator(OvershootInterpolator(1.6f))
+                    .setDuration(210L)
+                    .setInterpolator(OvershootInterpolator(1.25f))
                     .start()
             }
         } else {
             if (runBtn.visibility == View.VISIBLE) {
                 runBtn.animate().cancel()
                 runBtn.animate()
-                    .scaleX(0.55f)
-                    .scaleY(0.55f)
+                    .scaleX(0.72f)
+                    .scaleY(0.72f)
                     .alpha(0f)
-                    .setDuration(140L)
+                    .setDuration(150L)
+                    .setInterpolator(AccelerateInterpolator(1.6f))
                     .withEndAction { runBtn.visibility = View.GONE }
                     .start()
             }
@@ -1656,7 +1659,12 @@ class MainActivity : AppCompatActivity() {
         selectionTopBar.visibility = View.VISIBLE
         selectionTopBar.alpha = 0f
         selectionTopBar.translationY = -dp(12).toFloat()
-        selectionTopBar.animate().alpha(1f).translationY(0f).setDuration(200L).start()
+        selectionTopBar.animate()
+            .alpha(1f)
+            .translationY(0f)
+            .setDuration(230L)
+            .setInterpolator(DecelerateInterpolator(2.0f))
+            .start()
 
         messageItems.forEach { item ->
             val sel = item.id in selectedMessageIds
@@ -1718,7 +1726,11 @@ class MainActivity : AppCompatActivity() {
         selectionTopBar.visibility = View.GONE
         normalTopBar.visibility = View.VISIBLE
         normalTopBar.alpha = 0f
-        normalTopBar.animate().alpha(1f).setDuration(180L).start()
+        normalTopBar.animate()
+            .alpha(1f)
+            .setDuration(200L)
+            .setInterpolator(DecelerateInterpolator(1.8f))
+            .start()
         messageItems.forEach { item ->
             item.checkBoxView.visibility = View.GONE
             item.rowView.setBackgroundColor(Color.TRANSPARENT)
@@ -1814,7 +1826,11 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener { dismissFocusOverlay() }
         }
         focusOverlay.addView(scrim)
-        scrim.animate().alpha(1f).setDuration(200L).start()
+        scrim.animate()
+            .alpha(1f)
+            .setDuration(220L)
+            .setInterpolator(DecelerateInterpolator(1.8f))
+            .start()
 
         // Чёткая копия сообщения поверх блюра с включённым выделением текста
         val maxPreviewH = (contentRoot.height * 0.44f).toInt().coerceAtLeast(dp(140))
@@ -2697,9 +2713,9 @@ class MainActivity : AppCompatActivity() {
 
         if (animate) {
             row.alpha = 0f
-            row.translationY = dp(34).toFloat()
-            row.scaleX = 0.95f
-            row.scaleY = 0.95f
+            row.translationY = dp(20).toFloat()
+            row.scaleX = 0.97f
+            row.scaleY = 0.97f
         }
         chatContainer.addView(row)
         if (animate) {
@@ -2711,8 +2727,8 @@ class MainActivity : AppCompatActivity() {
                     .translationY(0f)
                     .scaleX(1f)
                     .scaleY(1f)
-                    .setDuration(350L)
-                    .setInterpolator(OvershootInterpolator(1.35f))
+                    .setDuration(280L)
+                    .setInterpolator(DecelerateInterpolator(2.1f))
                     .setUpdateListener {
                         topBlurView.invalidateThrottled()
                         bottomBlurView.invalidateThrottled()
@@ -3133,9 +3149,9 @@ class MainActivity : AppCompatActivity() {
 
         if (animate) {
             row.alpha = 0f
-            row.translationY = dp(34).toFloat()
-            row.scaleX = 0.95f
-            row.scaleY = 0.95f
+            row.translationY = dp(20).toFloat()
+            row.scaleX = 0.97f
+            row.scaleY = 0.97f
         }
         chatContainer.addView(row)
         if (animate) {
@@ -3147,8 +3163,8 @@ class MainActivity : AppCompatActivity() {
                     .translationY(0f)
                     .scaleX(1f)
                     .scaleY(1f)
-                    .setDuration(380L)
-                    .setInterpolator(OvershootInterpolator(1.35f))
+                    .setDuration(290L)
+                    .setInterpolator(DecelerateInterpolator(2.1f))
                     .setUpdateListener {
                         topBlurView.invalidateThrottled()
                         bottomBlurView.invalidateThrottled()
@@ -3178,10 +3194,11 @@ class MainActivity : AppCompatActivity() {
     private fun applySpringTouch(view: View) {
         view.setOnTouchListener { v, event ->
             when (event.action) {
-                MotionEvent.ACTION_DOWN -> v.animate().scaleX(0.95f).scaleY(0.95f).setDuration(90).start()
+                MotionEvent.ACTION_DOWN -> v.animate().scaleX(0.96f).scaleY(0.96f)
+                    .setInterpolator(DecelerateInterpolator(1.8f)).setDuration(105).start()
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> v.animate().scaleX(1f).scaleY(1f)
-                    .setInterpolator(OvershootInterpolator(2.2f))
-                    .setDuration(220).start()
+                    .setInterpolator(OvershootInterpolator(1.35f))
+                    .setDuration(210).start()
             }
             false
         }

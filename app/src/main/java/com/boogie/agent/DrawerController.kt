@@ -9,6 +9,7 @@ import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
+import android.view.animation.DecelerateInterpolator
 import android.view.animation.OvershootInterpolator
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -323,7 +324,7 @@ class DrawerController(
                 }
                 setOnLongClickListener { v ->
                     performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                    v.animate().scaleX(1f).scaleY(1f).setDuration(120L).start()
+                    v.animate().scaleX(1f).scaleY(1f).setInterpolator(DecelerateInterpolator(2.0f)).setDuration(170L).start()
                     showSessionActionsPopup(v, session)
                     true
                 }
@@ -501,10 +502,11 @@ class DrawerController(
     private fun applySpringTouch(view: View) {
         view.setOnTouchListener { v, event ->
             when (event.action) {
-                MotionEvent.ACTION_DOWN -> v.animate().scaleX(0.94f).scaleY(0.94f).setDuration(90).start()
+                MotionEvent.ACTION_DOWN -> v.animate().scaleX(0.96f).scaleY(0.96f)
+                    .setInterpolator(DecelerateInterpolator(1.8f)).setDuration(105).start()
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> v.animate().scaleX(1f).scaleY(1f)
-                    .setInterpolator(OvershootInterpolator(2.2f))
-                    .setDuration(220).start()
+                    .setInterpolator(OvershootInterpolator(1.35f))
+                    .setDuration(210).start()
             }
             false
         }

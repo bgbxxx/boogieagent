@@ -25,6 +25,7 @@ import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
+import android.view.animation.DecelerateInterpolator
 import android.view.animation.OvershootInterpolator
 import android.widget.*
 import androidx.activity.result.contract.ActivityResultContracts
@@ -1123,10 +1124,10 @@ class SettingsActivity : AppCompatActivity() {
                 topSaveBtn.animate()
                     .translationX(offX)
                     .alpha(0f)
-                    .scaleX(0.85f)
-                    .scaleY(0.85f)
-                    .setInterpolator(android.view.animation.AnticipateInterpolator(1.8f))
-                    .setDuration(260L)
+                    .scaleX(0.92f)
+                    .scaleY(0.92f)
+                    .setInterpolator(DecelerateInterpolator(2.0f))
+                    .setDuration(240L)
                     .start()
             } else {
                 topSaveBtn.isClickable = true
@@ -1136,8 +1137,8 @@ class SettingsActivity : AppCompatActivity() {
                     .alpha(1f)
                     .scaleX(1f)
                     .scaleY(1f)
-                    .setInterpolator(OvershootInterpolator(1.6f))
-                    .setDuration(320L)
+                    .setInterpolator(OvershootInterpolator(1.25f))
+                    .setDuration(270L)
                     .start()
             }
         }
@@ -1381,12 +1382,13 @@ class SettingsActivity : AppCompatActivity() {
         view.setOnTouchListener { v, event ->
             when (event.action) {
                 MotionEvent.ACTION_DOWN -> {
-                    v.animate().scaleX(0.94f).scaleY(0.94f).setDuration(90).start()
+                    v.animate().scaleX(0.96f).scaleY(0.96f)
+                        .setInterpolator(DecelerateInterpolator(1.8f)).setDuration(105).start()
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     v.animate().scaleX(1f).scaleY(1f)
-                        .setInterpolator(OvershootInterpolator(2.2f))
-                        .setDuration(220).start()
+                        .setInterpolator(OvershootInterpolator(1.35f))
+                        .setDuration(210).start()
                 }
             }
             false

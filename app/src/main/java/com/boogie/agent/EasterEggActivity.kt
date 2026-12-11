@@ -235,7 +235,7 @@ class EasterEggActivity : AppCompatActivity() {
         private val baseSat = baseHsl[1].coerceIn(0.42f, 0.88f)
         private val baseLight = baseHsl[2].coerceIn(0.55f, 0.80f)
         private val deepBgColor = AgentEffectsOverlay.hslToColor(baseHue, (baseSat * 0.40f).coerceAtMost(0.45f), 0.04f)
-        private val flashTintColor = AgentEffectsOverlay.hslToColor(baseHue, (baseSat + 0.16f).coerceAtMost(1f), (baseLight + 0.14f).coerceAtMost(0.95f))
+        private val flashTintColor = AgentEffectsOverlay.hslToColor(baseHue, (baseSat + 0.18f).coerceAtMost(1f), (baseLight + 0.12f).coerceAtMost(0.88f))
 
         private val cols = 9
         private var rows = 0
@@ -324,11 +324,8 @@ class EasterEggActivity : AppCompatActivity() {
                     val dy = (y + cellSize * 0.5f) - cy
                     val dist = hypot(dx, dy)
                     val angle = if (dist < 1f) Random.nextFloat() * (2f * PI.toFloat()) else atan2(dy, dx)
-                    val push = if (dist < clearRadius) {
-                        (clearRadius - dist) + dp(28f)
-                    } else {
-                        dp(16f) * (1f - ((dist - clearRadius) / (max(w, h) * 0.6f)).coerceIn(0f, 0.7f))
-                    }
+                    val edgeFactor = (dist / (max(w, h) * 0.65f)).coerceIn(0f, 1f)
+                    val push = dp(34f) * (0.72f + 0.38f * edgeFactor)
                     tiles.add(Tile(c, r, x, y, cellSize, shiftX = cos(angle) * push, shiftY = sin(angle) * push))
                 }
             }
@@ -352,11 +349,11 @@ class EasterEggActivity : AppCompatActivity() {
                 val targetColor = when (idx) {
                     darkIdx -> {
                         t.isDark = true; t.isLight = false
-                        AgentEffectsOverlay.hslToColor(baseHue + Random.nextFloat() * 14f - 7f, (baseSat * 0.72f).coerceIn(0.28f, 0.62f), 0.13f)
+                        AgentEffectsOverlay.hslToColor(baseHue + Random.nextFloat() * 14f - 7f, (baseSat * 0.85f).coerceIn(0.45f, 0.85f), 0.25f)
                     }
                     lightIdx -> {
                         t.isDark = false; t.isLight = true
-                        AgentEffectsOverlay.hslToColor(baseHue + Random.nextFloat() * 10f - 5f, 0.14f, 0.975f)
+                        AgentEffectsOverlay.hslToColor(baseHue + Random.nextFloat() * 14f - 7f, (baseSat * 0.78f).coerceIn(0.38f, 0.78f), 0.84f)
                     }
                     else -> {
                         t.isDark = false; t.isLight = false
@@ -480,10 +477,12 @@ class EasterEggActivity : AppCompatActivity() {
                     } else {
                         (1f - ((elapsed - rampMs) / (flashDurationMs - rampMs)).coerceIn(0f, 1f)).pow(2.1f) * flashStrength
                     }
+                    val brightAlpha = (flashAlpha * 255f * 1.15f).toInt().coerceIn(0, 255)
+                    val midAlpha = (flashAlpha * 215f).toInt().coerceIn(0, 255)
                     bgFlashPaint.shader = RadialGradient(
-                        w * 0.5f, h * 0.5f, max(w, h) * 0.78f,
-                        Color.argb((flashAlpha * 235f).toInt().coerceIn(0, 255), Color.red(flashTintColor), Color.green(flashTintColor), Color.blue(flashTintColor)),
-                        Color.argb((flashAlpha * 145f).toInt().coerceIn(0, 255), Color.red(pal.primary), Color.green(pal.primary), Color.blue(pal.primary)),
+                        w * 0.5f, h * 0.46f, max(w, h) * 0.86f,
+                        Color.argb(brightAlpha, Color.red(flashTintColor), Color.green(flashTintColor), Color.blue(flashTintColor)),
+                        Color.argb(midAlpha, Color.red(pal.primary), Color.green(pal.primary), Color.blue(pal.primary)),
                         Shader.TileMode.CLAMP
                     )
                     canvas.drawRect(0f, 0f, w, h, bgFlashPaint)
@@ -527,9 +526,38 @@ class EasterEggActivity : AppCompatActivity() {
                 canvas.drawRoundRect(rectF, t.size * 0.24f, t.size * 0.24f, tilePaint)
             }
 
-            if (flashAlpha > 0.03f) {
+            if (flashAlpha > 0.02f) {
+                val rayCount = 14
+                val rayLen = hypot(w, h) * 0.72f
+                val spin = ((now % 9000L) / 9000f) * 2f * PI.toFloat()
+                val cx = w * 0.5f
+                val cy = h * 0.48f
+                bgFlashPaint.style = Paint.Style.FILL
+                for (rIdx in 0 until rayCount) {
+                    val baseAng = spin + (rIdx.toFloat() / rayCount) * 2f * PI.toFloat()
+                    val halfSpread = 0.045f + 0.025f * sin(now / 420.0 + rIdx).toFloat()
+                    val rayAlpha = (flashAlpha * (0.42f + 0.22f * cos(now / 360.0 + rIdx * 1.7).toFloat()) * 175f).toInt().coerceIn(0, 195)
+                    if (rayAlpha <= 2) continue
+                    val ex1 = cx + cos(baseAng - halfSpread) * rayLen
+                    val ey1 = cy + sin(baseAng - halfSpread) * rayLen
+                    val ex2 = cx + cos(baseAng + halfSpread) * rayLen
+                    val ey2 = cy + sin(baseAng + halfSpread) * rayLen
+                    bgFlashPaint.shader = LinearGradient(
+                        cx, cy, (ex1 + ex2) * 0.5f, (ey1 + ey2) * 0.5f,
+                        Color.argb(rayAlpha, Color.red(flashTintColor), Color.green(flashTintColor), Color.blue(flashTintColor)),
+                        Color.argb(0, Color.red(flashTintColor), Color.green(flashTintColor), Color.blue(flashTintColor)),
+                        Shader.TileMode.CLAMP
+                    )
+                    triPath.reset()
+                    triPath.moveTo(cx, cy)
+                    triPath.lineTo(ex1, ey1)
+                    triPath.lineTo(ex2, ey2)
+                    triPath.close()
+                    canvas.drawPath(triPath, bgFlashPaint)
+                }
+                bgFlashPaint.shader = null
                 bgFlashPaint.color = flashTintColor
-                bgFlashPaint.alpha = (flashAlpha * 52f).toInt().coerceIn(0, 72)
+                bgFlashPaint.alpha = (flashAlpha * 76f).toInt().coerceIn(0, 105)
                 canvas.drawRect(0f, 0f, w, h, bgFlashPaint)
             }
 
