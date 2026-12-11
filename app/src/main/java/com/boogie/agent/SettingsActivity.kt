@@ -1017,7 +1017,6 @@ class SettingsActivity : AppCompatActivity() {
         val visualEffectsSwitch = Md3eSwitchRow(
             this,
             "Свечение экрана и призрачный курсор агента",
-            "Пульсация краёв и волна курсора во время работы агента",
             prefs.agentVisualEffectsEnabled
         ).apply {
             setOnCheckedChangeListener { _, checked ->
