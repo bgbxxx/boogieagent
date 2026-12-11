@@ -250,6 +250,8 @@ class EasterEggActivity : AppCompatActivity() {
         private var flashStartMs = 0L
         private var flashDurationMs = 5000L
         private var flashStrength = 0.7f
+        private var rayOriginX = 0f
+        private var rayOriginY = 0f
 
         private var playCenterX = 0f
         private var playCenterY = 0f
@@ -297,6 +299,10 @@ class EasterEggActivity : AppCompatActivity() {
             if (w <= 0 || h <= 0) return
             playCenterX = w * 0.5f
             playCenterY = h * 0.5f
+            if (rayOriginX == 0f && rayOriginY == 0f) {
+                rayOriginX = playCenterX
+                rayOriginY = h * 0.48f
+            }
             buildGrid(w, h)
             val c1 = AgentEffectsOverlay.hslToColor((baseHue - 18f + 360f) % 360f, (baseSat + 0.14f).coerceAtMost(1f), 0.78f)
             val c2 = AgentEffectsOverlay.hslToColor(baseHue, (baseSat + 0.10f).coerceAtMost(1f), 0.68f)
@@ -397,6 +403,8 @@ class EasterEggActivity : AppCompatActivity() {
                 return true
             }
             if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                rayOriginX = x
+                rayOriginY = y
                 findTileAt(x, y)?.let { handleTileTap(it) }
                 return true
             }
@@ -530,8 +538,8 @@ class EasterEggActivity : AppCompatActivity() {
                 val rayCount = 14
                 val rayLen = hypot(w, h) * 0.72f
                 val spin = ((now % 9000L) / 9000f) * 2f * PI.toFloat()
-                val cx = w * 0.5f
-                val cy = h * 0.48f
+                val cx = rayOriginX
+                val cy = rayOriginY
                 bgFlashPaint.style = Paint.Style.FILL
                 for (rIdx in 0 until rayCount) {
                     val baseAng = spin + (rIdx.toFloat() / rayCount) * 2f * PI.toFloat()

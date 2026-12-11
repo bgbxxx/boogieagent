@@ -1014,20 +1014,9 @@ class SettingsActivity : AppCompatActivity() {
                 }
             }
         }
-        val visualEffectsSwitch = androidx.appcompat.widget.SwitchCompat(this).apply {
-            text = "Свечение экрана и призрачный курсор агента"
-            textSize = 13.5f
-            setTextColor(onSurface)
+        val visualEffectsSwitch = Md3eSwitchRow(this, "Свечение экрана и призрачный курсор агента").apply {
             isChecked = prefs.agentVisualEffectsEnabled
-            setPadding(dp(2), dp(2), dp(2), dp(10))
-            val st = arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf())
-            thumbTintList = android.content.res.ColorStateList(st, intArrayOf(onPrimaryColor, onSurfaceVariant))
-            trackTintList = android.content.res.ColorStateList(st, intArrayOf(primaryColor, outlineVariant))
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(4) }
-            setOnCheckedChangeListener { _, checked ->
+            setOnCheckedChangeListener { checked ->
                 prefs.agentVisualEffectsEnabled = checked
                 AgentAccessibilityService.instance?.refreshEffectsOverlayState()
             }
