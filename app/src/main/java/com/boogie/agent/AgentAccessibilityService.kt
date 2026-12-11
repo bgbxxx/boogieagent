@@ -1846,6 +1846,16 @@ class AgentAccessibilityService : AccessibilityService() {
             AgentState.addDetailedOnly(
                 "[STEP #${AgentState.stepCount}] pkg=$activePkg | rect=${activeRect.left},${activeRect.top}-${activeRect.right},${activeRect.bottom} | nodes=$nodeCount | blind=$hasBlindListRows | json=${uiJson.length}ch | vision=${screenshotB64 != null}(${screenshotB64?.length ?: 0}ch, ${shotMs}ms) | visDiff=$diffPts | noEff=$consecutiveNoEffectSteps"
             )
+            val uiPreview = Regex("\"[td]\":\"([^\"]{1,36})\"")
+                .findAll(uiJson)
+                .map { it.groupValues[1].trim() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+                .take(10)
+                .joinToString(" | ")
+            if (uiPreview.isNotEmpty()) {
+                AgentState.addDetailedOnly("[UI] ${uiPreview.take(240)}")
+            }
             if (nodeCount == 0) {
                 AgentState.addDetailedOnly("[WINS] ${describeOpenWindows()}")
             }
@@ -1942,6 +1952,21 @@ class AgentAccessibilityService : AccessibilityService() {
                     AgentState.addLog(action.thought)
                 }
 
+                if (idx == 0 && actionsBatch.isNotEmpty()) {
+                    val planStr = actionsBatch.joinToString(" -> ") { a ->
+                        when (a.action) {
+                            "open_app" -> "open_app(${a.packageName})"
+                            "web_search" -> "web_search(${a.text.take(24)})"
+                            "click" -> "click(${a.nodeId.ifEmpty { "raw" }}@${a.x},${a.y})"
+                            "swipe" -> "swipe(${a.x},${a.y}->${a.x2},${a.y2})"
+                            "type" -> "type(${a.text.take(16)})"
+                            "wait" -> "wait(${a.seconds}s)"
+                            else -> a.action
+                        }
+                    }
+                    AgentState.addDetailedOnly("[PLAN] (${actionsBatch.size}) $planStr")
+                }
+
                 val isSendClick = !prefs.autoSendMessages && action.action == "click" && lastTypedText.isNotEmpty() && isLikelySendButton(action)
                 if (isSendClick) {
                     AgentState.setPendingAction(action.copy(text = lastTypedText))
@@ -1949,10 +1974,10 @@ class AgentAccessibilityService : AccessibilityService() {
                     return
                 }
 
-                val sig = if (action.action == "click") {
-                    "click:${action.x / 24}:${action.y / 24}"
-                } else {
-                    "${action.action}:${action.nodeId}:${action.x}:${action.y}:${action.text}:${action.seconds}"
+                val sig = when (action.action) {
+                    "click" -> "click:${action.x / 24}:${action.y / 24}"
+                    "swipe" -> "swipe:${action.x / 40}:${action.y / 40}:${action.x2 / 40}:${action.y2 / 40}"
+                    else -> "${action.action}:${action.nodeId}:${action.x}:${action.y}:${action.text}:${action.seconds}"
                 }
                 if (sig == lastActionSig) {
                     repeatCount++
@@ -1963,6 +1988,7 @@ class AgentAccessibilityService : AccessibilityService() {
 
                 val maxRepeats = when (action.action) {
                     "wait", "done" -> 9999
+                    "swipe" -> 4
                     "click" -> 2
                     else -> 2
                 }
@@ -2008,7 +2034,12 @@ while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMi
             if (action.action != "done" && action.action != "wait_reply") {
                 AgentState.lastExecutedAction = action
             }
-            AgentState.addDetailedOnly("Выполнено: ${action.action} (id=${action.nodeId}, x=${action.x}, y=${action.y}, text=${action.text.take(20)}) за ${actDurMs} мс")
+            val actCoords = if (action.action == "swipe") {
+                "x=${action.x}, y=${action.y} -> x2=${action.x2}, y2=${action.y2}"
+            } else {
+                "x=${action.x}, y=${action.y}"
+            }
+            AgentState.addDetailedOnly("Выполнено: ${action.action} (id=${action.nodeId}, $actCoords, text=${action.text.take(20)}) за ${actDurMs} мс")
             executedDescs.add(
                 when (action.action) {
                     "click" -> "click(${action.x},${action.y})"
@@ -2023,8 +2054,15 @@ while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMi
                     AgentState.stepCount = (AgentState.stepCount - 1).coerceAtLeast(0)
                 }
 
-                if (action.action == "type" && idx < actionsBatch.lastIndex) {
-                    AgentState.addDetailedOnly("[BATCH] Обрываю хвост пакета после type, перечитываю свежий UI")
+                val nextAct = actionsBatch.getOrNull(idx + 1)?.action.orEmpty()
+                val mustBreakBatch = idx < actionsBatch.lastIndex && when (action.action) {
+                    "type", "open_app", "swipe", "back", "home", "recents", "notifications", "open_notifications" -> true
+                    "web_search" -> nextAct != "web_search"
+                    "click" -> nextAct == "done" || (action.nodeId.isEmpty() && nextAct != "click")
+                    else -> false
+                }
+                if (mustBreakBatch) {
+                    AgentState.addDetailedOnly("[BATCH] Обрываю хвост пакета после ${action.action} (пропущено ${actionsBatch.lastIndex - idx}, след.=$nextAct), перечитываю свежий UI")
                     waitForUiUpdate(550L, 200L)
                     break
                 }
@@ -3103,6 +3141,16 @@ while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMi
     }
 
     private fun performSwipe(x1: Int, y1: Int, x2: Int, y2: Int) {
+        val dx = x2 - x1
+        val dy = y2 - y1
+        val dir = buildString {
+            if (kotlin.math.abs(dy) > 60) append(if (dy < 0) "палец↑/скролл↓" else "палец↓/скролл↑")
+            if (kotlin.math.abs(dx) > 60) {
+                if (isNotEmpty()) append("+")
+                append(if (dx < 0) "влево" else "вправо")
+            }
+        }.ifEmpty { "короткий" }
+        AgentState.addDetailedOnly("[SWIPE] ($x1,$y1)->($x2,$y2) dx=$dx dy=$dy [$dir]")
         if (shouldShowCursorEffect()) effectsOverlay?.showSwipe(x1.toFloat(), y1.toFloat(), x2.toFloat(), y2.toFloat(), 320L)
         val needPass = OverlayService.instance?.intersectsSegment(x1, y1, x2, y2) == true
         if (needPass) OverlayService.instance?.setPassThrough(true)
