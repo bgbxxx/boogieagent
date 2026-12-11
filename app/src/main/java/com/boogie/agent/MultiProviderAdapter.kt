@@ -23,16 +23,18 @@ data class ProviderStreamResult(
     val startedAtMs: Long = 0L,
     val error: String? = null,
     val isDnsError: Boolean = false,
-    val isFallback: Boolean = false
+    val isFallback: Boolean = false,
+    val finishReason: String = "",
+    val streamBroken: Boolean = false
 )
 
 object MultiProviderAdapter {
 
     private val chatClient = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(18, TimeUnit.SECONDS)
+        .readTimeout(35, TimeUnit.SECONDS)
         .writeTimeout(25, TimeUnit.SECONDS)
-        .callTimeout(75, TimeUnit.SECONDS)
+        .callTimeout(120, TimeUnit.SECONDS)
         .build()
 
     private val agentClient = OkHttpClient.Builder()
@@ -288,34 +290,69 @@ object MultiProviderAdapter {
                         val acc = StringBuilder()
                         val rawFallback = StringBuilder()
                         var gotSse = false
+                        var sawDone = false
+                        var lastFinishReason = ""
+                        var streamReadInterrupted = false
                         val reader = BufferedReader(InputStreamReader(body.byteStream(), Charsets.UTF_8))
 
-                        while (isActive) {
-                            val line = reader.readLine() ?: break
-                            if (line.startsWith("data:")) {
-                                val dataStr = line.removePrefix("data:").trim()
-                                if (dataStr.isEmpty() || dataStr == "[DONE]") continue
-                                gotSse = true
-                                val delta = when (provider.protocol) {
-                                    ApiProtocol.OPENAI -> extractOpenAiDelta(dataStr)
-                                    ApiProtocol.ANTHROPIC -> extractAnthropicDelta(dataStr)
-                                    ApiProtocol.GEMINI -> ""
+                        try {
+                            while (isActive) {
+                                val line = reader.readLine() ?: break
+                                if (line.startsWith("data:")) {
+                                    val dataStr = line.removePrefix("data:").trim()
+                                    if (dataStr.isEmpty()) continue
+                                    if (dataStr == "[DONE]") {
+                                        sawDone = true
+                                        continue
+                                    }
+                                    gotSse = true
+                                    val fr = when (provider.protocol) {
+                                        ApiProtocol.OPENAI -> extractOpenAiFinishReason(dataStr)
+                                        ApiProtocol.ANTHROPIC -> extractAnthropicStopReason(dataStr)
+                                        ApiProtocol.GEMINI -> ""
+                                    }
+                                    if (fr.isNotEmpty()) {
+                                        lastFinishReason = fr
+                                        if (fr.equals("stop", ignoreCase = true) || fr.equals("end_turn", ignoreCase = true)) {
+                                            sawDone = true
+                                        }
+                                    }
+                                    val delta = when (provider.protocol) {
+                                        ApiProtocol.OPENAI -> extractOpenAiDelta(dataStr)
+                                        ApiProtocol.ANTHROPIC -> extractAnthropicDelta(dataStr)
+                                        ApiProtocol.GEMINI -> ""
+                                    }
+                                    if (delta.isNotEmpty()) {
+                                        acc.append(delta)
+                                        val snap = sanitize(acc.toString())
+                                        withContext(Dispatchers.Main) { onDelta(snap) }
+                                    }
+                                } else if (!gotSse) {
+                                    rawFallback.append(line)
                                 }
-                                if (delta.isNotEmpty()) {
-                                    acc.append(delta)
-                                    val snap = sanitize(acc.toString())
-                                    withContext(Dispatchers.Main) { onDelta(snap) }
-                                }
-                            } else if (!gotSse) {
-                                rawFallback.append(line)
+                            }
+                        } catch (readEx: Exception) {
+                            if (readEx is CancellationException || !isActive) throw CancellationException("Chat stream canceled")
+                            if (acc.isNotEmpty()) {
+                                streamReadInterrupted = true
+                                log("[CHAT-WARN] Обрыв SSE $provLabel/$model после ${acc.length} симв. (${readEx.javaClass.simpleName}) — дописываю")
+                            } else {
+                                throw readEx
                             }
                         }
                         if (!isActive) throw CancellationException("Chat stream canceled")
 
                         if (!gotSse && rawFallback.isNotEmpty()) {
+                            val rawStr = rawFallback.toString()
+                            val fr = when (provider.protocol) {
+                                ApiProtocol.OPENAI -> extractOpenAiFinishReason(rawStr)
+                                ApiProtocol.ANTHROPIC -> extractAnthropicStopReason(rawStr)
+                                ApiProtocol.GEMINI -> ""
+                            }
+                            if (fr.isNotEmpty()) lastFinishReason = fr
                             val single = when (provider.protocol) {
-                                ApiProtocol.OPENAI -> extractOpenAiNonStreamText(rawFallback.toString())
-                                ApiProtocol.ANTHROPIC -> extractAnthropicNonStreamText(rawFallback.toString())
+                                ApiProtocol.OPENAI -> extractOpenAiNonStreamText(rawStr)
+                                ApiProtocol.ANTHROPIC -> extractAnthropicNonStreamText(rawStr)
                                 ApiProtocol.GEMINI -> ""
                             }
                             if (single.isNotEmpty()) {
@@ -327,13 +364,16 @@ object MultiProviderAdapter {
 
                         val finalRaw = acc.toString().trim()
                         if (finalRaw.isNotEmpty()) {
+                            val sseCutShort = streamReadInterrupted || (gotSse && !sawDone && lastFinishReason.isEmpty() && finalRaw.length >= 600)
                             val usedFallback = modelIdx > 0 ||
                                 (prefs.modelSelectionMode == "manual" && !model.equals(primaryExpected, ignoreCase = true))
                             return@withContext ProviderStreamResult(
                                 rawText = finalRaw,
                                 usedModel = "$provLabel/$model",
                                 startedAtMs = startMs,
-                                isFallback = usedFallback
+                                isFallback = usedFallback,
+                                finishReason = lastFinishReason,
+                                streamBroken = sseCutShort
                             )
                         } else {
                             lastErr = "Пустой ответ от $provLabel/$model"
@@ -704,6 +744,7 @@ object MultiProviderAdapter {
             put("messages", messages)
             put("stream", true)
             if (!isReasoning) {
+                put("max_tokens", 8192)
                 put("temperature", 0.7)
             }
         }.toString()
@@ -964,6 +1005,30 @@ object MultiProviderAdapter {
     // -----------------------------------------------------------------
     // RESPONSE / SSE PARSERS
     // -----------------------------------------------------------------
+    private fun extractOpenAiFinishReason(jsonStr: String): String {
+        return try {
+            val root = JSONObject(jsonStr)
+            val ch = root.optJSONArray("choices")?.optJSONObject(0) ?: return ""
+            if (ch.isNull("finish_reason")) "" else ch.optString("finish_reason", "").trim()
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
+    private fun extractAnthropicStopReason(jsonStr: String): String {
+        return try {
+            val root = JSONObject(jsonStr)
+            if (root.optString("type", "") == "message_stop") return "end_turn"
+            val delta = root.optJSONObject("delta")
+            if (delta != null && !delta.isNull("stop_reason")) {
+                return delta.optString("stop_reason", "").trim()
+            }
+            if (!root.isNull("stop_reason")) root.optString("stop_reason", "").trim() else ""
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
     private fun extractOpenAiDelta(jsonStr: String): String {
         return try {
             val root = JSONObject(jsonStr)

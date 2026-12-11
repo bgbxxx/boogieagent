@@ -455,6 +455,8 @@ object GeminiChatClient {
                             userPrompt = userPrompt,
                             attachments = attachments,
                             initialRaw = ext.rawText,
+                            initialFinishReason = ext.finishReason,
+                            initialStreamBroken = ext.streamBroken,
                             onDelta = onDelta,
                             log = ::log,
                             customEndpoint = ep
@@ -500,6 +502,8 @@ object GeminiChatClient {
                         userPrompt = userPrompt,
                         attachments = attachments,
                         initialRaw = ext.rawText,
+                        initialFinishReason = ext.finishReason,
+                        initialStreamBroken = ext.streamBroken,
                         onDelta = onDelta,
                         log = ::log
                     )
@@ -1104,20 +1108,33 @@ object GeminiChatClient {
         }
     }
 
-    private fun looksTruncatedReply(text: String, finishReason: String): Boolean {
+    private fun looksTruncatedReply(
+        text: String,
+        finishReason: String,
+        streamBroken: Boolean = false
+    ): Boolean {
         val fr = finishReason.uppercase()
         if (fr == "MAX_TOKENS" || fr == "LENGTH") return true
         val t = text.trimEnd()
-        if (t.length < 900) return false
-        // Незакрытый блок кода ```
+        if (streamBroken && t.length >= 250) return true
+        if (t.length < 450) return false
         val fenceCount = Regex("""(?m)^\s*```""").findAll(t).count()
         if (fenceCount % 2 == 1) return true
-        // Заканчивается на открытую кавычку/скобку/тире или букву/цифру без финальной пунктуации
         val last = t.last()
-        if (last in charArrayOf('.', '!', '?', '…', '»', '"', '\'', ')', ']', '}', ':', ';', '*', '`', '—', '–')) {
-            return false
+        val lastLine = t.substringAfterLast('\n').trimEnd()
+        if (last in charArrayOf('[', '(', '{', '«', ',', '\\', '/')) {
+            return true
         }
-        return last.isLetterOrDigit() || last == ','
+        if ((last == '-' || last == '—' || last == '–') && !lastLine.matches(Regex("^[-—–]{3,}\$"))) {
+            return true
+        }
+        val lineNoBullet = lastLine.replaceFirst(Regex("""^\s*\*\s+"""), "")
+        val unescapedStars = Regex("""(?<!\\)\*""").findAll(lineNoBullet).count()
+        if (unescapedStars % 2 == 1) return true
+        if (t.length >= 900 && last.isLetterOrDigit()) {
+            return true
+        }
+        return false
     }
 
     private fun mergeContinuationChunk(existing: String, addition: String): String {
@@ -1135,8 +1152,7 @@ object GeminiChatClient {
         }
         val cleanAdd = if (overlapLen > 0) add.substring(overlapLen) else add
         if (cleanAdd.isEmpty()) return existing
-        val needSpace = existing.last().isLetterOrDigit() && cleanAdd.first().isLetterOrDigit() &&
-            overlapLen == 0 && existing.last() in ".,:;!?"
+        val needSpace = existing.last() in ".,:;!?" && cleanAdd.first().isLetterOrDigit() && overlapLen == 0
         return if (needSpace) "$existing $cleanAdd" else "$existing$cleanAdd"
     }
 
@@ -1148,15 +1164,20 @@ object GeminiChatClient {
         userPrompt: String,
         attachments: List<ChatAttachment>,
         initialRaw: String,
+        initialFinishReason: String = "",
+        initialStreamBroken: Boolean = false,
         onDelta: (String) -> Unit,
         log: (String) -> Unit,
         customEndpoint: CustomEndpoint? = null
     ): String {
         var combined = initialRaw
+        var lastFinish = initialFinishReason
+        var lastBroken = initialStreamBroken
         var contStep = 0
-        while (contStep < 2 && looksTruncatedReply(combined, "")) {
+        while (contStep < 3 && looksTruncatedReply(combined, lastFinish, lastBroken)) {
             contStep++
-            log("[CHAT-CONT] ответ выглядит оборванным (${combined.length} симв.) — дописываю часть ${contStep + 1}/3...")
+            val why = lastFinish.ifEmpty { if (lastBroken) "SSE_EOF" else "HEURISTIC" }
+            log("[CHAT-CONT] ответ оборван ($why, ${combined.length} симв.) — дописываю часть ${contStep + 1}/4...")
             val extHistory = recentHistory.toMutableList()
             val lastIsUser = extHistory.lastOrNull()?.let { it.role == "user" && it.body.trim() == userPrompt.trim() } == true
             if (!lastIsUser && userPrompt.isNotBlank()) {
@@ -1186,6 +1207,8 @@ object GeminiChatClient {
             val updated = mergeContinuationChunk(combined, rawPart)
             if (updated.length <= combined.length + 10) break
             combined = updated
+            lastFinish = nextPart.finishReason
+            lastBroken = nextPart.streamBroken
             onDelta(sanitizeStreamingReply(combined))
         }
         return combined
