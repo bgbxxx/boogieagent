@@ -11,6 +11,9 @@ import android.view.View
 import android.view.WindowManager
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
@@ -23,11 +26,22 @@ class AgentEffectsOverlay(private val context: Context) {
     @Volatile private var attached = false
     @Volatile private var active = false
     @Volatile private var screenshotHidden = false
+    @Volatile private var lastCursorX = -1f
+    @Volatile private var lastCursorY = -1f
 
     fun isShowing(): Boolean = attached && active && !screenshotHidden
 
     fun setActive(enabled: Boolean) {
+        val wasActive = active
         active = enabled
+        if (enabled && !wasActive) {
+            val dm = context.resources.displayMetrics
+            lastCursorX = dm.widthPixels * 0.5f
+            lastCursorY = dm.heightPixels * 0.5f
+        } else if (!enabled) {
+            lastCursorX = -1f
+            lastCursorY = -1f
+        }
         mainHandler.post {
             if (enabled) {
                 ensureAttached()
@@ -45,14 +59,47 @@ class AgentEffectsOverlay(private val context: Context) {
         }
     }
 
-    fun showTap(x: Float, y: Float) {
+    fun moveCursorTo(x: Float, y: Float): Long {
+        val dm = context.resources.displayMetrics
+        val fromX = if (lastCursorX >= 0f) lastCursorX else dm.widthPixels * 0.5f
+        val fromY = if (lastCursorY >= 0f) lastCursorY else dm.heightPixels * 0.5f
+        val dist = hypot(x - fromX, y - fromY)
+        lastCursorX = x
+        lastCursorY = y
+        if (dist < 22f) {
+            mainHandler.post {
+                ensureAttached()
+                effectView?.snapCursor(x, y)
+            }
+            return 0L
+        }
+        val durMs = (135L + (dist / 11f).toLong()).coerceIn(155L, 235L)
         mainHandler.post {
             ensureAttached()
+            effectView?.startFlight(fromX, fromY, x, y, durMs)
+        }
+        return durMs
+    }
+
+    fun showTap(x: Float, y: Float) {
+        val prevX = lastCursorX
+        val prevY = lastCursorY
+        lastCursorX = x
+        lastCursorY = y
+        val autoFlyDist = if (prevX >= 0f && prevY >= 0f) hypot(x - prevX, y - prevY) else 0f
+        mainHandler.post {
+            ensureAttached()
+            if (autoFlyDist >= 26f) {
+                val quickDur = (110L + (autoFlyDist / 16f).toLong()).coerceIn(120L, 190L)
+                effectView?.startFlight(prevX, prevY, x, y, quickDur)
+            }
             effectView?.triggerTap(x, y)
         }
     }
 
     fun showSwipe(x1: Float, y1: Float, x2: Float, y2: Float, durationMs: Long = 320L) {
+        lastCursorX = x2
+        lastCursorY = y2
         mainHandler.post {
             ensureAttached()
             effectView?.triggerSwipe(x1, y1, x2, y2, durationMs)
@@ -61,6 +108,8 @@ class AgentEffectsOverlay(private val context: Context) {
 
     fun destroy() {
         active = false
+        lastCursorX = -1f
+        lastCursorY = -1f
         mainHandler.post { detachNow() }
     }
 
@@ -111,10 +160,16 @@ class AgentEffectsOverlay(private val context: Context) {
         }
     }
 
-    private data class TapRipple(val x: Float, val y: Float, val startMs: Long, val durationMs: Long = 520L)
+    private data class TapRipple(val x: Float, val y: Float, val startMs: Long, val durationMs: Long = 540L)
     private data class SwipeTrail(
         val x1: Float, val y1: Float, val x2: Float, val y2: Float,
-        val startMs: Long, val moveMs: Long, val fadeMs: Long = 440L
+        val startMs: Long, val moveMs: Long, val fadeMs: Long = 640L
+    )
+    private data class CursorFlight(
+        val x1: Float, val y1: Float,
+        val cx: Float, val cy: Float,
+        val x2: Float, val y2: Float,
+        val startMs: Long, val moveMs: Long, val fadeMs: Long = 290L
     )
 
     private class EffectCanvasView(
@@ -139,9 +194,19 @@ class AgentEffectsOverlay(private val context: Context) {
         private var glowAlpha = 0f
         private var lastFrameMs = 0L
         private var actionBoost = 0f
+        private var tapKick = 0f
+
+        private var cursorX = -1f
+        private var cursorY = -1f
+        private var hasCursorPos = false
+        private var spawnStartMs = 0L
+        private var spawnCenterX = -1f
+        private var spawnCenterY = -1f
+        private val spawnDurationMs = 540L
 
         private val taps = ArrayList<TapRipple>()
         private val swipes = ArrayList<SwipeTrail>()
+        private val flights = ArrayList<CursorFlight>()
 
         private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
         private val corePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
@@ -149,8 +214,10 @@ class AgentEffectsOverlay(private val context: Context) {
         private val trailPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
         }
         private val rectF = RectF()
+        private val flightPath = Path()
 
         init {
             refreshPalette()
@@ -174,19 +241,80 @@ class AgentEffectsOverlay(private val context: Context) {
         }
 
         fun setGlowTarget(on: Boolean) {
-            if (on && !glowTarget) refreshPalette()
+            if (on && !glowTarget) {
+                refreshPalette()
+                val dm = context.resources.displayMetrics
+                val cx = if (width > 0) width * 0.5f else dm.widthPixels * 0.5f
+                val cy = if (height > 0) height * 0.5f else dm.heightPixels * 0.5f
+                cursorX = cx
+                cursorY = cy
+                spawnCenterX = cx
+                spawnCenterY = cy
+                hasCursorPos = true
+                spawnStartMs = SystemClock.uptimeMillis()
+                flights.clear()
+            }
             glowTarget = on
             postInvalidateOnAnimation()
         }
 
+        fun snapCursor(x: Float, y: Float) {
+            cursorX = x
+            cursorY = y
+            hasCursorPos = true
+            postInvalidateOnAnimation()
+        }
+
+        fun startFlight(fromX: Float, fromY: Float, toX: Float, toY: Float, moveMs: Long) {
+            val sx = if (hasCursorPos) cursorX else fromX
+            val sy = if (hasCursorPos) cursorY else fromY
+            val dx = toX - sx
+            val dy = toY - sy
+            val dist = hypot(dx, dy)
+            if (dist < 16f) {
+                cursorX = toX
+                cursorY = toY
+                hasCursorPos = true
+                postInvalidateOnAnimation()
+                return
+            }
+            val dm = context.resources.displayMetrics
+            val screenCx = (if (width > 0) width else dm.widthPixels) * 0.5f
+            val screenCy = (if (height > 0) height else dm.heightPixels) * 0.5f
+            val mx = (sx + toX) * 0.5f
+            val my = (sy + toY) * 0.5f
+            var nx = -dy / dist
+            var ny = dx / dist
+            if (nx * (screenCx - mx) + ny * (screenCy - my) < 0f) {
+                nx = -nx
+                ny = -ny
+            }
+            val bend = (dist * 0.14f).coerceIn(dp(12f), dp(58f))
+            val ctrlX = mx + nx * bend
+            val ctrlY = my + ny * bend
+
+            flights.add(CursorFlight(sx, sy, ctrlX, ctrlY, toX, toY, SystemClock.uptimeMillis(), moveMs))
+            if (flights.size > 6) flights.removeAt(0)
+            hasCursorPos = true
+            actionBoost = max(actionBoost, 0.7f)
+            postInvalidateOnAnimation()
+        }
+
         fun triggerTap(x: Float, y: Float) {
+            cursorX = x
+            cursorY = y
+            hasCursorPos = true
             taps.add(TapRipple(x, y, SystemClock.uptimeMillis()))
             if (taps.size > 10) taps.removeAt(0)
             actionBoost = 1f
+            tapKick = 1f
             postInvalidateOnAnimation()
         }
 
         fun triggerSwipe(x1: Float, y1: Float, x2: Float, y2: Float, durationMs: Long) {
+            cursorX = x1
+            cursorY = y1
+            hasCursorPos = true
             swipes.add(SwipeTrail(x1, y1, x2, y2, SystemClock.uptimeMillis(), durationMs.coerceIn(140L, 1200L)))
             if (swipes.size > 6) swipes.removeAt(0)
             actionBoost = 1f
@@ -225,6 +353,7 @@ class AgentEffectsOverlay(private val context: Context) {
             val target = if (glowTarget) 1f else 0f
             glowAlpha = if (glowAlpha < target) min(target, glowAlpha + dtSec * 3.2f) else max(target, glowAlpha - dtSec * 2.6f)
             if (actionBoost > 0f) actionBoost = max(0f, actionBoost - dtSec * 2.4f)
+            if (tapKick > 0f) tapKick = max(0f, tapKick - dtSec * 4.5f)
 
             if (glowAlpha > 0.005f) {
                 val angle = ((now % 6400L) / 6400f) * 360f
@@ -256,37 +385,220 @@ class AgentEffectsOverlay(private val context: Context) {
 
             val primaryBright = hslToColor(baseHue, (baseSat + 0.12f).coerceAtMost(1f), (baseLight + 0.14f).coerceAtMost(0.95f))
             val primaryCore = hslToColor(baseHue, 0.18f, 0.98f)
+            val primaryGlow = hslToColor((baseHue + 10f) % 360f, (baseSat + 0.18f).coerceAtMost(1f), (baseLight + 0.08f).coerceAtMost(0.92f))
 
+            // 1. Облачко появления курсора в центре экрана
+            var spawnDotScale = 1f
+            val spawnElapsed = if (spawnStartMs > 0L) now - spawnStartMs else spawnDurationMs + 1L
+            if (spawnElapsed in 0..spawnDurationMs) {
+                val st = (spawnElapsed.toFloat() / spawnDurationMs.toFloat()).coerceIn(0f, 1f)
+                val cloudEase = 1f - (1f - st) * (1f - st) * (1f - st)
+                val cloudAlpha = (sin(st * PI).toFloat().coerceAtLeast(0f)) * (1f - st * 0.35f)
+                if (cloudAlpha > 0.01f && spawnCenterX >= 0f && spawnCenterY >= 0f) {
+                    val spread = dp(6f) + dp(26f) * cloudEase
+                    val puffR = dp(12f) + dp(18f) * cloudEase
+                    corePaint.color = primaryGlow
+                    corePaint.alpha = (cloudAlpha * 58f).toInt().coerceIn(0, 255)
+                    canvas.drawCircle(spawnCenterX, spawnCenterY, puffR * 1.35f, corePaint)
+                    corePaint.color = primaryBright
+                    corePaint.alpha = (cloudAlpha * 72f).toInt().coerceIn(0, 255)
+                    for (k in 0 until 5) {
+                        val ang = (k * 72.0 + st * 35.0) * PI / 180.0
+                        val px = spawnCenterX + cos(ang).toFloat() * spread * 0.58f
+                        val py = spawnCenterY + sin(ang).toFloat() * spread * 0.58f
+                        canvas.drawCircle(px, py, puffR * (0.68f + 0.14f * (k % 2)), corePaint)
+                    }
+                    ringPaint.color = primaryCore
+                    ringPaint.strokeWidth = dp(2.0f) * (1f - st * 0.6f)
+                    ringPaint.alpha = (cloudAlpha * 120f).toInt().coerceIn(0, 255)
+                    canvas.drawCircle(spawnCenterX, spawnCenterY, dp(5f) + dp(28f) * cloudEase, ringPaint)
+                }
+                // Расширение из крошечной точки с лёгким пружинным перелётом
+                val dtDot = ((st - 0.12f) / 0.62f).coerceIn(0f, 1f)
+                val back = 1.7f
+                val inv = dtDot - 1f
+                spawnDotScale = (0.06f + 0.94f * (1f + inv * inv * ((back + 1f) * inv + back))).coerceAtLeast(0.05f)
+            }
+
+            // 2. Перелёт курсора от старой точки к новой по дуге Безье
+            val flightIt = flights.iterator()
+            while (flightIt.hasNext()) {
+                val fl = flightIt.next()
+                val elapsed = now - fl.startMs
+                if (elapsed >= fl.moveMs + fl.fadeMs) {
+                    flightIt.remove()
+                    continue
+                }
+                val moveT = (elapsed.toFloat() / fl.moveMs.toFloat()).coerceIn(0f, 1f)
+                val headT = 1f - (1f - moveT) * (1f - moveT) * (1f - moveT)
+                val tailRaw = ((elapsed - fl.moveMs * 0.28f).coerceAtLeast(0f) / (fl.moveMs * 0.72f + fl.fadeMs)).coerceIn(0f, 1f)
+                val tailT = tailRaw * tailRaw
+                val fadeOut = if (elapsed <= fl.moveMs) 1f else (1f - (elapsed - fl.moveMs).toFloat() / fl.fadeMs.toFloat()).coerceIn(0f, 1f)
+
+                val uh = 1f - headT
+                val hx = uh * uh * fl.x1 + 2f * uh * headT * fl.cx + headT * headT * fl.x2
+                val hy = uh * uh * fl.y1 + 2f * uh * headT * fl.cy + headT * headT * fl.y2
+                if (elapsed <= fl.moveMs) {
+                    cursorX = hx
+                    cursorY = hy
+                    hasCursorPos = true
+                }
+
+                if (headT - tailT > 0.01f && fadeOut > 0.01f) {
+                    val ut = 1f - tailT
+                    val tx = ut * ut * fl.x1 + 2f * ut * tailT * fl.cx + tailT * tailT * fl.x2
+                    val ty = ut * ut * fl.y1 + 2f * ut * tailT * fl.cy + tailT * tailT * fl.y2
+
+                    flightPath.reset()
+                    val steps = 14
+                    for (si in 0..steps) {
+                        val s = tailT + (headT - tailT) * (si.toFloat() / steps.toFloat())
+                        val u = 1f - s
+                        val px = u * u * fl.x1 + 2f * u * s * fl.cx + s * s * fl.x2
+                        val py = u * u * fl.y1 + 2f * u * s * fl.cy + s * s * fl.y2
+                        if (si == 0) flightPath.moveTo(px, py) else flightPath.lineTo(px, py)
+                    }
+
+                    val tailCol = Color.argb(0, Color.red(primaryBright), Color.green(primaryBright), Color.blue(primaryBright))
+                    val headGlowCol = Color.argb((fadeOut * 140).toInt().coerceIn(0, 255), Color.red(primaryBright), Color.green(primaryBright), Color.blue(primaryBright))
+                    val headCoreCol = Color.argb((fadeOut * 215).toInt().coerceIn(0, 255), Color.red(primaryCore), Color.green(primaryCore), Color.blue(primaryCore))
+
+                    trailPaint.shader = LinearGradient(tx, ty, hx, hy, tailCol, headGlowCol, Shader.TileMode.CLAMP)
+                    trailPaint.strokeWidth = dp(8.5f) * (0.45f + 0.55f * fadeOut)
+                    canvas.drawPath(flightPath, trailPaint)
+
+                    trailPaint.shader = LinearGradient(tx, ty, hx, hy, tailCol, headCoreCol, Shader.TileMode.CLAMP)
+                    trailPaint.strokeWidth = dp(2.8f) * (0.45f + 0.55f * fadeOut)
+                    canvas.drawPath(flightPath, trailPaint)
+                    trailPaint.shader = null
+                }
+            }
+
+            // 3. Свайпы: мазок круглой кистью -> растворение в волны по форме фигуры
             val swipeIt = swipes.iterator()
             while (swipeIt.hasNext()) {
                 val sw = swipeIt.next()
                 val elapsed = now - sw.startMs
-                if (elapsed >= sw.moveMs + sw.fadeMs) { swipeIt.remove(); continue }
-                val moveT = (elapsed.toFloat() / sw.moveMs.toFloat()).coerceIn(0f, 1f)
-                val eased = 1f - (1f - moveT) * (1f - moveT)
-                val cx = sw.x1 + (sw.x2 - sw.x1) * eased
-                val cy = sw.y1 + (sw.y2 - sw.y1) * eased
+                if (elapsed >= sw.moveMs + sw.fadeMs) {
+                    swipeIt.remove()
+                    continue
+                }
+                val dx = sw.x2 - sw.x1
+                val dy = sw.y2 - sw.y1
+                val totalLen = hypot(dx, dy)
+                val angleDeg = (atan2(dy.toDouble(), dx.toDouble()) * 180.0 / PI).toFloat()
+                val brushR = dp(12.5f)
 
-                val tailT = ((elapsed - sw.moveMs * 0.35f).coerceAtLeast(0f) / (sw.moveMs * 0.65f + sw.fadeMs)).coerceIn(0f, 1f)
-                val tailEased = tailT * tailT
-                val tx = sw.x1 + (sw.x2 - sw.x1) * tailEased
-                val ty = sw.y1 + (sw.y2 - sw.y1) * tailEased
-                val fadeOut = if (elapsed <= sw.moveMs) 1f else (1f - (elapsed - sw.moveMs).toFloat() / sw.fadeMs.toFloat()).coerceIn(0f, 1f)
+                if (elapsed <= sw.moveMs) {
+                    val moveT = (elapsed.toFloat() / sw.moveMs.toFloat()).coerceIn(0f, 1f)
+                    val eased = 1f - (1f - moveT) * (1f - moveT)
+                    val curLen = totalLen * eased
+                    cursorX = sw.x1 + dx * eased
+                    cursorY = sw.y1 + dy * eased
+                    hasCursorPos = true
 
-                val tailCol = Color.argb(0, Color.red(primaryBright), Color.green(primaryBright), Color.blue(primaryBright))
-                val headCol = Color.argb((fadeOut * 210).toInt().coerceIn(0, 255), Color.red(primaryBright), Color.green(primaryBright), Color.blue(primaryBright))
-                trailPaint.shader = LinearGradient(tx, ty, cx, cy, tailCol, headCol, Shader.TileMode.CLAMP)
-                trailPaint.strokeWidth = dp(10f) * fadeOut
-                canvas.drawLine(tx, ty, cx, cy, trailPaint)
-                trailPaint.shader = null
-                drawPhantomDot(canvas, cx, cy, fadeOut, primaryBright, primaryCore)
+                    canvas.save()
+                    canvas.translate(sw.x1, sw.y1)
+                    canvas.rotate(angleDeg)
+
+                    val auraR = brushR + dp(6.5f)
+                    corePaint.color = primaryGlow
+                    corePaint.alpha = 58
+                    rectF.set(-auraR, -auraR, curLen + auraR, auraR)
+                    canvas.drawRoundRect(rectF, auraR, auraR, corePaint)
+
+                    corePaint.color = primaryBright
+                    corePaint.alpha = 148
+                    rectF.set(-brushR, -brushR, curLen + brushR, brushR)
+                    canvas.drawRoundRect(rectF, brushR, brushR, corePaint)
+
+                    val innerR = brushR * 0.46f
+                    corePaint.color = primaryCore
+                    corePaint.alpha = 205
+                    rectF.set(-innerR, -innerR, curLen + innerR, innerR)
+                    canvas.drawRoundRect(rectF, innerR, innerR, corePaint)
+
+                    ringPaint.color = primaryCore
+                    ringPaint.strokeWidth = dp(1.5f)
+                    ringPaint.alpha = 165
+                    rectF.set(-brushR, -brushR, curLen + brushR, brushR)
+                    canvas.drawRoundRect(rectF, brushR, brushR, ringPaint)
+
+                    canvas.restore()
+                } else {
+                    val f = ((elapsed - sw.moveMs).toFloat() / sw.fadeMs.toFloat()).coerceIn(0f, 1f)
+                    val bodyRaw = (1f - f / 0.56f).coerceIn(0f, 1f)
+                    val bodyAlpha = bodyRaw * bodyRaw
+
+                    canvas.save()
+                    canvas.translate(sw.x1, sw.y1)
+                    canvas.rotate(angleDeg)
+
+                    if (bodyAlpha > 0.01f) {
+                        val auraR = brushR + dp(5.5f)
+                        corePaint.color = primaryGlow
+                        corePaint.alpha = (bodyAlpha * 52f).toInt().coerceIn(0, 255)
+                        rectF.set(-auraR, -auraR, totalLen + auraR, auraR)
+                        canvas.drawRoundRect(rectF, auraR, auraR, corePaint)
+
+                        corePaint.color = primaryBright
+                        corePaint.alpha = (bodyAlpha * 135f).toInt().coerceIn(0, 255)
+                        rectF.set(-brushR, -brushR, totalLen + brushR, brushR)
+                        canvas.drawRoundRect(rectF, brushR, brushR, corePaint)
+
+                        val innerR = brushR * 0.44f
+                        corePaint.color = primaryCore
+                        corePaint.alpha = (bodyAlpha * 175f).toInt().coerceIn(0, 255)
+                        rectF.set(-innerR, -innerR, totalLen + innerR, innerR)
+                        canvas.drawRoundRect(rectF, innerR, innerR, corePaint)
+                    }
+
+                    // Волна 1: чёткий контур, повторяющий форму мазка
+                    val e1 = 1f - (1f - f) * (1f - f) * (1f - f)
+                    val wr1 = brushR + dp(2f) + dp(34f) * e1
+                    ringPaint.color = primaryBright
+                    ringPaint.strokeWidth = dp(3.0f) * (1f - f * 0.65f)
+                    ringPaint.alpha = ((1f - f) * 235f).toInt().coerceIn(0, 255)
+                    rectF.set(-wr1, -wr1, totalLen + wr1, wr1)
+                    canvas.drawRoundRect(rectF, wr1, wr1, ringPaint)
+
+                    // Волна 2: мягкое второе эхо
+                    if (f > 0.12f) {
+                        val w2 = ((f - 0.12f) / 0.88f).coerceIn(0f, 1f)
+                        val e2 = 1f - (1f - w2) * (1f - w2) * (1f - w2)
+                        val wr2 = brushR + dp(1.5f) + dp(24f) * e2
+                        ringPaint.color = primaryBright
+                        ringPaint.strokeWidth = dp(5.2f) * (1f - w2 * 0.55f)
+                        ringPaint.alpha = ((1f - w2) * 110f).toInt().coerceIn(0, 255)
+                        rectF.set(-wr2, -wr2, totalLen + wr2, wr2)
+                        canvas.drawRoundRect(rectF, wr2, wr2, ringPaint)
+                    }
+
+                    // Волна 3: тонкий светлый внутренний блик
+                    if (f > 0.24f) {
+                        val w3 = ((f - 0.24f) / 0.76f).coerceIn(0f, 1f)
+                        val e3 = 1f - (1f - w3) * (1f - w3) * (1f - w3)
+                        val wr3 = brushR + dp(1f) + dp(16f) * e3
+                        ringPaint.color = primaryCore
+                        ringPaint.strokeWidth = dp(2.0f) * (1f - w3 * 0.6f)
+                        ringPaint.alpha = ((1f - w3) * 135f).toInt().coerceIn(0, 255)
+                        rectF.set(-wr3, -wr3, totalLen + wr3, wr3)
+                        canvas.drawRoundRect(rectF, wr3, wr3, ringPaint)
+                    }
+
+                    canvas.restore()
+                }
             }
 
+            // 4. Волны от нажатий
             val tapIt = taps.iterator()
             while (tapIt.hasNext()) {
                 val tp = tapIt.next()
                 val elapsed = now - tp.startMs
-                if (elapsed >= tp.durationMs) { tapIt.remove(); continue }
+                if (elapsed >= tp.durationMs) {
+                    tapIt.remove()
+                    continue
+                }
                 val t = (elapsed.toFloat() / tp.durationMs.toFloat()).coerceIn(0f, 1f)
                 val easeOut = 1f - (1f - t) * (1f - t) * (1f - t)
                 val alpha = (1f - t).coerceIn(0f, 1f)
@@ -294,33 +606,59 @@ class AgentEffectsOverlay(private val context: Context) {
                 ringPaint.color = primaryBright
                 ringPaint.strokeWidth = dp(3.0f) * (1f - t * 0.65f)
                 ringPaint.alpha = (alpha * 225f).toInt().coerceIn(0, 255)
-                canvas.drawCircle(tp.x, tp.y, dp(10f) + dp(30f) * easeOut, ringPaint)
+                canvas.drawCircle(tp.x, tp.y, dp(10f) + dp(32f) * easeOut, ringPaint)
 
                 ringPaint.strokeWidth = dp(5.5f) * (1f - t * 0.5f)
-                ringPaint.alpha = (alpha * 90f).toInt().coerceIn(0, 255)
-                canvas.drawCircle(tp.x, tp.y, dp(6f) + dp(19f) * easeOut, ringPaint)
+                ringPaint.alpha = (alpha * 95f).toInt().coerceIn(0, 255)
+                canvas.drawCircle(tp.x, tp.y, dp(6f) + dp(20f) * easeOut, ringPaint)
 
-                val dotAlpha = 1f - (t * 1.25f).coerceAtMost(1f)
-                if (dotAlpha > 0.02f) drawPhantomDot(canvas, tp.x, tp.y, dotAlpha, primaryBright, primaryCore)
+                if (!glowTarget) {
+                    val dotAlpha = 1f - (t * 1.25f).coerceAtMost(1f)
+                    if (dotAlpha > 0.02f) drawPhantomDot(canvas, tp.x, tp.y, dotAlpha, 1f, primaryBright, primaryCore)
+                }
             }
 
-            if (glowTarget || glowAlpha > 0.005f || taps.isNotEmpty() || swipes.isNotEmpty()) {
+            // 5. Постоянный пульсирующий курсор агента
+            if (hasCursorPos && glowAlpha > 0.01f) {
+                val idlePulse = 0.5f + 0.5f * sin((now / 1000.0) * (2.0 * PI / 1.75)).toFloat()
+                val scale = spawnDotScale * (0.94f + 0.14f * idlePulse + 0.24f * tapKick)
+
+                ringPaint.color = primaryBright
+                ringPaint.strokeWidth = dp(1.8f)
+                ringPaint.alpha = (glowAlpha * (85f + 75f * idlePulse)).toInt().coerceIn(0, 255)
+                canvas.drawCircle(cursorX, cursorY, (dp(10.5f) + dp(4.5f) * idlePulse) * spawnDotScale, ringPaint)
+
+                drawPhantomDot(canvas, cursorX, cursorY, glowAlpha, scale, primaryBright, primaryCore)
+            }
+
+            val spawnActive = spawnElapsed in 0..spawnDurationMs
+            if (glowTarget || glowAlpha > 0.005f || taps.isNotEmpty() || swipes.isNotEmpty() || flights.isNotEmpty() || spawnActive) {
                 postInvalidateOnAnimation()
             } else {
+                hasCursorPos = false
                 lastFrameMs = 0L
                 onFullyIdle()
             }
         }
 
-        private fun drawPhantomDot(canvas: Canvas, x: Float, y: Float, alpha: Float, glowColor: Int, coreColor: Int) {
+        private fun drawPhantomDot(
+            canvas: Canvas,
+            x: Float,
+            y: Float,
+            alpha: Float,
+            scale: Float,
+            glowColor: Int,
+            coreColor: Int
+        ) {
+            val s = scale.coerceAtLeast(0.05f)
             corePaint.color = glowColor
-            corePaint.alpha = (alpha * 70f).toInt().coerceIn(0, 255)
-            canvas.drawCircle(x, y, dp(15f), corePaint)
-            corePaint.alpha = (alpha * 145f).toInt().coerceIn(0, 255)
-            canvas.drawCircle(x, y, dp(9.5f), corePaint)
+            corePaint.alpha = (alpha * 72f).toInt().coerceIn(0, 255)
+            canvas.drawCircle(x, y, dp(15.5f) * s, corePaint)
+            corePaint.alpha = (alpha * 148f).toInt().coerceIn(0, 255)
+            canvas.drawCircle(x, y, dp(9.5f) * s, corePaint)
             corePaint.color = coreColor
             corePaint.alpha = (alpha * 245f).toInt().coerceIn(0, 255)
-            canvas.drawCircle(x, y, dp(5.2f), corePaint)
+            canvas.drawCircle(x, y, dp(5.2f) * s, corePaint)
         }
     }
 

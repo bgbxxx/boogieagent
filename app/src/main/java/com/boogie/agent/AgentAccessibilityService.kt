@@ -1276,6 +1276,12 @@ class AgentAccessibilityService : AccessibilityService() {
     private fun shouldShowCursorEffect(): Boolean =
         isGhostEasterEggRunning || (::prefs.isInitialized && prefs.agentVisualEffectsEnabled)
 
+    private suspend fun flyCursorBeforeAction(x: Int, y: Int) {
+        if (!shouldShowCursorEffect() || (x <= 0 && y <= 0)) return
+        val flyMs = effectsOverlay?.moveCursorTo(x.toFloat(), y.toFloat()) ?: 0L
+        if (flyMs > 0L) delay(flyMs)
+    }
+
     override fun onKeyEvent(event: android.view.KeyEvent?): Boolean {
         if (isGhostEasterEggRunning && event != null && event.action == android.view.KeyEvent.ACTION_DOWN) {
             val c = event.keyCode
@@ -2252,6 +2258,7 @@ while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMi
                 return true
             }
             "swipe" -> {
+                flyCursorBeforeAction(action.x, action.y)
                 performSwipe(action.x, action.y, action.x2, action.y2)
                 delay(380L)
                 return true
@@ -2944,12 +2951,17 @@ while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMi
             while (clickable != null && !clickable.isClickable) {
                 clickable = clickable.parent
             }
-            if (clickable != null && clickable.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
-                if (shouldShowCursorEffect() && mRect.width() > 0 && mRect.height() > 0) {
-                    effectsOverlay?.showTap(mRect.centerX().toFloat(), mRect.centerY().toFloat())
+            if (clickable != null) {
+                if (mRect.width() > 0 && mRect.height() > 0) {
+                    flyCursorBeforeAction(mRect.centerX(), mRect.centerY())
                 }
-                AgentState.addDetailedOnly("[CLICK] native-node $nodeId cls=${clickable.className} id=${clickable.viewIdResourceName} desc=${clickable.contentDescription}")
-                return
+                if (clickable.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                    if (shouldShowCursorEffect() && mRect.width() > 0 && mRect.height() > 0) {
+                        effectsOverlay?.showTap(mRect.centerX().toFloat(), mRect.centerY().toFloat())
+                    }
+                    AgentState.addDetailedOnly("[CLICK] native-node $nodeId cls=${clickable.className} id=${clickable.viewIdResourceName} desc=${clickable.contentDescription}")
+                    return
+                }
             }
             if (mRect.width() > 0 && mRect.height() > 0) {
                 val safeX = if (mRect.width() > 600 && mRect.centerX() < 320) 450 else mRect.centerX()
@@ -2972,6 +2984,7 @@ while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMi
     }
 
     private suspend fun dispatchGestureTapSuspend(x: Int, y: Int): Boolean {
+        flyCursorBeforeAction(x, y)
         if (shouldShowCursorEffect()) effectsOverlay?.showTap(x.toFloat(), y.toFloat())
         val needPass = OverlayService.instance?.intersectsPoint(x, y) == true
         if (needPass) OverlayService.instance?.setPassThroughSync(true)
