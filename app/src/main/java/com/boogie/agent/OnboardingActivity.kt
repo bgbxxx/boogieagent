@@ -28,7 +28,7 @@ class OnboardingActivity : AppCompatActivity() {
     private lateinit var backBtn: TextView
     private lateinit var nextBtn: TextView
 
-    private val totalPages = 4
+    private val totalPages = 5
     private var currentPage = 0
     private val dotViews = mutableListOf<View>()
 
@@ -53,7 +53,6 @@ class OnboardingActivity : AppCompatActivity() {
             setPadding(dp(18), dp(14), dp(18), dp(18))
         }
 
-        // Верхняя панель: шаг + кнопка «Пропустить»
         val topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -89,18 +88,12 @@ class OnboardingActivity : AppCompatActivity() {
         topBar.addView(skipBtn)
         root.addView(topBar)
 
-        // Область контента слайдов
         slideHost = FrameLayout(this).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                0,
-                1f
-            )
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
             clipChildren = false
         }
         root.addView(slideHost)
 
-        // Индикатор страниц (MD3E точки-капсулы)
         dotsRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
@@ -125,7 +118,6 @@ class OnboardingActivity : AppCompatActivity() {
         }
         root.addView(dotsRow)
 
-        // Нижняя панель навигации
         val navRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -148,27 +140,20 @@ class OnboardingActivity : AppCompatActivity() {
             setPadding(dp(20), dp(13), dp(20), dp(13))
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             setOnClickListener {
-                if (currentPage < totalPages - 1) {
-                    showPage(currentPage + 1, forward = true, animate = true)
-                } else {
-                    completeOnboarding()
-                }
+                if (currentPage < totalPages - 1) showPage(currentPage + 1, forward = true, animate = true)
+                else completeOnboarding()
             }
         }
 
         navRow.addView(backBtn)
         navRow.addView(nextBtn)
         root.addView(navRow)
-
         setContentView(root)
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (currentPage > 0) {
-                    showPage(currentPage - 1, forward = false, animate = true)
-                } else {
-                    completeOnboarding()
-                }
+                if (currentPage > 0) showPage(currentPage - 1, forward = false, animate = true)
+                else completeOnboarding()
             }
         })
 
@@ -177,8 +162,7 @@ class OnboardingActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        // Обновляем живые бейджи прав и API-ключей после возврата из системных настроек
-        if (currentPage == 1 || currentPage == 2) {
+        if (currentPage == 2 || currentPage == 3) {
             showPage(currentPage, forward = true, animate = false)
         }
     }
@@ -186,9 +170,7 @@ class OnboardingActivity : AppCompatActivity() {
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
         when (ev.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                swipeStartX = ev.rawX
-                swipeStartY = ev.rawY
-                swipeTracking = true
+                swipeStartX = ev.rawX; swipeStartY = ev.rawY; swipeTracking = true
             }
             MotionEvent.ACTION_POINTER_DOWN -> swipeTracking = false
             MotionEvent.ACTION_MOVE -> {
@@ -203,11 +185,9 @@ class OnboardingActivity : AppCompatActivity() {
                         super.dispatchTouchEvent(cancel)
                         cancel.recycle()
                         if (dx < 0 && currentPage < totalPages - 1) {
-                            showPage(currentPage + 1, forward = true, animate = true)
-                            return true
+                            showPage(currentPage + 1, forward = true, animate = true); return true
                         } else if (dx > 0 && currentPage > 0) {
-                            showPage(currentPage - 1, forward = false, animate = true)
-                            return true
+                            showPage(currentPage - 1, forward = false, animate = true); return true
                         }
                     }
                 }
@@ -267,8 +247,9 @@ class OnboardingActivity : AppCompatActivity() {
         }
         when (page) {
             0 -> populateSlideWelcome(body)
-            1 -> populateSlideKeysAndMemory(body)
-            2 -> populateSlidePermissions(body)
+            1 -> populateSlideChatAndMedia(body)
+            2 -> populateSlideKeysAndMemory(body)
+            3 -> populateSlidePermissions(body)
             else -> populateSlideOverlayAndTips(body)
         }
         scroll.addView(body)
@@ -282,9 +263,7 @@ class OnboardingActivity : AppCompatActivity() {
                 shape = GradientDrawable.OVAL
                 setColor(pal.secondaryContainer)
             }
-            layoutParams = LinearLayout.LayoutParams(dp(64), dp(64)).apply {
-                bottomMargin = dp(16)
-            }
+            layoutParams = LinearLayout.LayoutParams(dp(64), dp(64)).apply { bottomMargin = dp(16) }
         }
         iconCircle.addView(ImageView(this).apply {
             setImageResource(iconRes)
@@ -368,7 +347,7 @@ class OnboardingActivity : AppCompatActivity() {
             parent,
             R.drawable.ic_launcher_monochrome,
             "Добро пожаловать в Niobi",
-            "Автономный ИИ-агент и прямой чат с мульти-провайдером (Gemini, Groq, NVIDIA, OpenRouter, Свой API) в одном приложении."
+            "Автономный ИИ-агент и прямой чат с поддержкой нескольких провайдеров (Gemini, Groq, NVIDIA, OpenRouter, Свои API)."
         )
         addFeatureCard(
             parent,
@@ -379,14 +358,41 @@ class OnboardingActivity : AppCompatActivity() {
         addFeatureCard(
             parent,
             "Чат",
-            "Прямое общение с ИИ",
-            "Нажми на пилюлю «Агент / Чат» возле поля ввода, чтобы просто поболтать или задать вопрос без кликов по экрану."
+            "Переключение в одно нажатие",
+            "Иконка слева от поля ввода меняет режим: галстук — Агент, диалог — прямой Чат с ИИ без кликов по экрану."
         )
         addFeatureCard(
             parent,
             "Жест",
             "История и чаты под рукой",
-            "Свайп вправо из любой точки главного экрана открывает боковое меню со всеми прошлыми сессиями и настройками."
+            "Свайп вправо из любой точки главного экрана открывает боковое меню со всеми сессиями, импортом и настройками."
+        )
+    }
+
+    private fun populateSlideChatAndMedia(parent: LinearLayout) {
+        addHeroHeader(
+            parent,
+            R.drawable.ic_chat,
+            "Чат, медиа и импорт",
+            "Прямой чат работает как полноценный ИИ-клиент с файлами, форматированием и переносом переписок."
+        )
+        addFeatureCard(
+            parent,
+            "Медиа",
+            "Фото и файлы через «+»",
+            "Кнопка «+» возле поля ввода открывает встроенный медиа-пикер: прикрепляй фото, скриншоты и документы к запросам."
+        )
+        addFeatureCard(
+            parent,
+            "Markdown",
+            "Код, таблицы и ссылки",
+            "Ответы отображаются с блоками кода (кнопка «Копировать»), таблицами, цитатами и кликабельными ссылками."
+        )
+        addFeatureCard(
+            parent,
+            "Действия",
+            "Тап, удержание и импорт",
+            "Нажми на ответ для просмотра модели, логов и перегенерации; удерживай для мультивыбора. Чаты из Gemini можно импортировать по публичной ссылке."
         )
     }
 
@@ -396,7 +402,7 @@ class OnboardingActivity : AppCompatActivity() {
             parent,
             R.drawable.ic_settings,
             "API-ключи и память",
-            "Для безопасности при чистой установке ключи и память не зашиты в приложение — настрой их один раз."
+            "При чистой установке ключи и память не зашиты в приложение — настрой провайдеров один раз или восстанови JSON-бэкап."
         )
 
         val statusCard = LinearLayout(this).apply {
@@ -435,15 +441,15 @@ class OnboardingActivity : AppCompatActivity() {
 
         addFeatureCard(
             parent,
-            "API",
-            "Ротация ключей без лимитов",
-            "Вставь один или несколько ключей Gemini (по одному на строку) — при ошибке 429 или 503 Niobi сам переключится на следующий."
+            "Провайдеры",
+            "Ротация и автопереключение",
+            "Добавляй несколько ключей, сканируй модели и подключай «Свои API» — при 402/429 Niobi сам переключится на резерв. Внутри есть инструкции и автополучение."
         )
         addFeatureCard(
             parent,
             "Память",
-            "Контакты и привычки",
-            "Укажи в памяти важные контакты вроде «Кирюха: @username» — агент будет прыгать в нужный диалог за один шаг. Если есть JSON-бэкап, восстанови всё кнопкой «Импорт JSON»."
+            "Контакты, привычки и бэкап",
+            "Укажи в памяти приоритетные приложения и контакты (@username) — агент найдёт нужный чат за шаг. Настройки и историю можно перенести через JSON-бэкап."
         )
 
         parent.addView(makePill("API-ключи и провайдеры", pal.primary, pal.onPrimary).apply {
@@ -469,12 +475,13 @@ class OnboardingActivity : AppCompatActivity() {
     private fun populateSlidePermissions(parent: LinearLayout) {
         addHeroHeader(
             parent,
-            R.drawable.ic_chat,
+            R.drawable.ic_settings,
             "Системные права",
             "Для режима «Чат» права не нужны. Для режима «Агент» выдай разрешения ниже — статусы обновятся автоматически."
         )
 
-        fun addPermItem(title: String, desc: String, granted: Boolean, onClick: () -> Unit) {
+        fun addPermItem(title: String, desc: String, granted: Boolean?, onClick: () -> Unit) {
+            val strokeColor = if (granted == true) Color.parseColor("#B5F1CC") else pal.outlineVariant
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -482,7 +489,7 @@ class OnboardingActivity : AppCompatActivity() {
                 background = GradientDrawable().apply {
                     setColor(pal.surfaceContainer)
                     cornerRadius = dp(20).toFloat()
-                    setStroke(dp(1), if (granted) Color.parseColor("#B5F1CC") else pal.outlineVariant)
+                    setStroke(dp(1), strokeColor)
                 }
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
@@ -509,14 +516,20 @@ class OnboardingActivity : AppCompatActivity() {
                 setTextColor(pal.onSurfaceVariant)
             })
             row.addView(col)
+
+            val (badgeText, badgeBg, badgeFg) = when (granted) {
+                true -> Triple("Вкл", Color.parseColor("#B5F1CC"), Color.parseColor("#0F3822"))
+                false -> Triple("Включить", Color.parseColor("#F2B8B5"), Color.parseColor("#601410"))
+                null -> Triple("Открыть", pal.secondaryContainer, pal.onSecondaryContainer)
+            }
             row.addView(TextView(this).apply {
-                text = if (granted) "Вкл" else "Включить"
+                text = badgeText
                 textSize = 11.5f
                 typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-                setTextColor(if (granted) Color.parseColor("#0F3822") else Color.parseColor("#601410"))
+                setTextColor(badgeFg)
                 setPadding(dp(11), dp(6), dp(11), dp(6))
                 background = GradientDrawable().apply {
-                    setColor(if (granted) Color.parseColor("#B5F1CC") else Color.parseColor("#F2B8B5"))
+                    setColor(badgeBg)
                     cornerRadius = dp(14).toFloat()
                 }
             })
@@ -527,51 +540,51 @@ class OnboardingActivity : AppCompatActivity() {
             "Спец. возможности",
             "Чтение интерфейса экрана и выполнение нажатий",
             AgentAccessibilityService.instance != null
-        ) {
-            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-        }
+        ) { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
 
         addPermItem(
             "Поверх других окон",
             "Плавающий пульт «Пауза / Назад / Стоп»",
             Settings.canDrawOverlays(this)
-        ) {
-            startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
-        }
+        ) { startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))) }
 
         addPermItem(
             "Доступ к уведомлениям",
             "Реакция на входящие сообщения в фоновом режиме",
             isNotificationListenerEnabled()
-        ) {
-            startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
-        }
+        ) { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
+
+        addPermItem(
+            "Автозапуск и батарея (${RomAdapter.current.displayName})",
+            "Чтобы система не выгружала службу агента в фоне",
+            null
+        ) { RomAdapter.openBackgroundSettings(this) }
     }
 
     private fun populateSlideOverlayAndTips(parent: LinearLayout) {
         addHeroHeader(
             parent,
             R.drawable.ic_mic,
-            "Пульт, окна и голос",
-            "Ты полностью контролируешь агента в любой момент выполнения задачи."
+            "Пульт, эффекты и голос",
+            "Полный контроль над агентом в любой момент и полезные инструменты в Настройках."
         )
         addFeatureCard(
             parent,
             "Пульт",
-            "Перетаскивай куда удобно",
-            "Плавающий пульт можно тянуть за любую область. Во время работы доступны «Пауза / Дальше», «Назад» (откат действия) и мгновенный «Стоп»."
+            "Окна и управление на лету",
+            "Плавающий пульт тянется куда удобно: доступны «Пауза / Дальше», «Назад» (откат), «Стоп» и смена режима окна прямо посреди задачи."
         )
         addFeatureCard(
             parent,
-            "Окно",
-            "Сворачивание на лету",
-            "Кнопка «Окно» на пульте переключает режим (Натив, Жест, Сплит, Freeform, Полный экран) — смена применится даже посреди активной задачи."
+            "Эффекты",
+            "Свечение краёв и курсор",
+            "Во время работы агента края экрана мягко пульсируют в цвете темы, а призрачный курсор показывает все тапы и свайпы (можно выключить в Настройках)."
         )
         addFeatureCard(
             parent,
-            "Голос",
-            "Диктовка и плитка в шторке",
-            "Нажимай микрофон для додиктовки в поле ввода или добавь плитку «Niobi Голос» в шторку быстрых настроек. Обучение всегда можно открыть снова в Настройках."
+            "Голос и FAQ",
+            "Диктовка, шторка и обновления",
+            "Используй микрофон или плитку «Niobi Голос» в шторке. В Настройках всегда доступны FAQ, проверка обновлений из GitHub и повторный запуск обучения."
         )
     }
 

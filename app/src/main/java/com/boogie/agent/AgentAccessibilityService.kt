@@ -89,6 +89,10 @@ class AgentAccessibilityService : AccessibilityService() {
     @Volatile private var lastScreenDumpMs: Long = 0L
     private val seenIncomingKeys = HashSet<String>()
     private var lastPauseLogMs: Long = 0L
+    private var effectsOverlay: AgentEffectsOverlay? = null
+    private var effectsWatcherJob: Job? = null
+    private var ghostEasterEggJob: Job? = null
+    @Volatile private var isGhostEasterEggRunning: Boolean = false
 
     private fun getMiniWindowBounds(): Rect {
         val dm = resources.displayMetrics
@@ -256,6 +260,11 @@ class AgentAccessibilityService : AccessibilityService() {
             cur = cur.parent
         }
         if (cur != null && cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+            if (shouldShowCursorEffect()) {
+                val rr = Rect()
+                node.getBoundsInScreen(rr)
+                if (rr.width() > 0 && rr.height() > 0) effectsOverlay?.showTap(rr.centerX().toFloat(), rr.centerY().toFloat())
+            }
             return true
         }
         val r = Rect()
@@ -1233,6 +1242,41 @@ class AgentAccessibilityService : AccessibilityService() {
         prefs = PrefsManager(this)
         AgentState.windowMode = WindowMode.fromId(prefs.windowModeId)
         gemini = GeminiApiClient(prefs)
+        effectsOverlay = AgentEffectsOverlay(this)
+        startEffectsStatusWatcher()
+    }
+
+    private fun startEffectsStatusWatcher() {
+        effectsWatcherJob?.cancel()
+        effectsWatcherJob = serviceScope.launch {
+            AgentState.status.collect { refreshEffectsOverlayState() }
+        }
+    }
+
+    fun refreshEffectsOverlayState() {
+        val st = AgentState.status.value
+        val enabled = isGhostEasterEggRunning || (
+            ::prefs.isInitialized && prefs.agentVisualEffectsEnabled &&
+                (st == Status.RUNNING || st == Status.PROVISIONING_KEY)
+            )
+        effectsOverlay?.setActive(enabled)
+    }
+
+    private fun shouldShowCursorEffect(): Boolean =
+        isGhostEasterEggRunning || (::prefs.isInitialized && prefs.agentVisualEffectsEnabled)
+
+    override fun onKeyEvent(event: android.view.KeyEvent?): Boolean {
+        if (isGhostEasterEggRunning && event != null && event.action == android.view.KeyEvent.ACTION_DOWN) {
+            val c = event.keyCode
+            if (c == android.view.KeyEvent.KEYCODE_VOLUME_DOWN ||
+                c == android.view.KeyEvent.KEYCODE_VOLUME_UP ||
+                c == android.view.KeyEvent.KEYCODE_BACK
+            ) {
+                stopGhostSearchEasterEgg()
+                return true
+            }
+        }
+        return super.onKeyEvent(event)
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -1309,6 +1353,8 @@ class AgentAccessibilityService : AccessibilityService() {
     }
 
     override fun onUnbind(intent: android.content.Intent?): Boolean {
+        stopGhostSearchEasterEgg()
+        effectsOverlay?.destroy()
         if (hasActiveAgentTask() || keyProvisionJob != null) {
             stopAgent("Служба Accessibility отключена системой")
         }
@@ -1319,6 +1365,10 @@ class AgentAccessibilityService : AccessibilityService() {
         if (hasActiveAgentTask() || keyProvisionJob != null) {
             stopAgent("Служба Accessibility остановлена системой")
         }
+        stopGhostSearchEasterEgg()
+        effectsWatcherJob?.cancel()
+        effectsOverlay?.destroy()
+        effectsOverlay = null
         stopUiDiffWatch(clearLog = true)
         instance = null
         nodeMap.clear()
@@ -2415,6 +2465,12 @@ while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMi
     }
 
     private suspend fun captureScreenshotBase64(cropRect: Rect? = null): String? {
+        val hidEffects = effectsOverlay?.isShowing() == true
+        if (hidEffects) {
+            effectsOverlay?.setScreenshotHidden(true)
+            delay(35L)
+        }
+        try {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
         val overlay = OverlayService.instance
         overlay?.setHiddenForCapture(true)
@@ -2565,6 +2621,10 @@ while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMi
             kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
                 overlay?.setHiddenForCapture(false)
             }
+        }
+    
+        } finally {
+            if (hidEffects) effectsOverlay?.setScreenshotHidden(false)
         }
     }
 
@@ -2859,6 +2919,9 @@ while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMi
                 clickable = clickable.parent
             }
             if (clickable != null && clickable.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                if (shouldShowCursorEffect() && mRect.width() > 0 && mRect.height() > 0) {
+                    effectsOverlay?.showTap(mRect.centerX().toFloat(), mRect.centerY().toFloat())
+                }
                 AgentState.addDetailedOnly("[CLICK] native-node $nodeId cls=${clickable.className} id=${clickable.viewIdResourceName} desc=${clickable.contentDescription}")
                 return
             }
@@ -2882,6 +2945,7 @@ while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMi
     }
 
     private suspend fun dispatchGestureTapSuspend(x: Int, y: Int): Boolean {
+        if (shouldShowCursorEffect()) effectsOverlay?.showTap(x.toFloat(), y.toFloat())
         val needPass = OverlayService.instance?.intersectsPoint(x, y) == true
         if (needPass) OverlayService.instance?.setPassThroughSync(true)
         return try {
@@ -2898,6 +2962,7 @@ while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMi
     }
 
     private fun dispatchGestureTap(x: Int, y: Int) {
+        if (shouldShowCursorEffect()) effectsOverlay?.showTap(x.toFloat(), y.toFloat())
         val needPass = OverlayService.instance?.intersectsPoint(x, y) == true
         if (needPass) OverlayService.instance?.setPassThrough(true)
         val path = Path().apply { moveTo(x.toFloat(), y.toFloat()) }
@@ -2998,6 +3063,7 @@ while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMi
     }
 
     private fun performSwipe(x1: Int, y1: Int, x2: Int, y2: Int) {
+        if (shouldShowCursorEffect()) effectsOverlay?.showSwipe(x1.toFloat(), y1.toFloat(), x2.toFloat(), y2.toFloat(), 320L)
         val needPass = OverlayService.instance?.intersectsSegment(x1, y1, x2, y2) == true
         if (needPass) OverlayService.instance?.setPassThrough(true)
         val path = Path().apply {
@@ -3118,4 +3184,203 @@ while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMi
             startActivity(intent)
         } catch (_: Exception) {}
     }
+
+    fun stopGhostSearchEasterEgg() {
+        ghostEasterEggJob?.cancel()
+        ghostEasterEggJob = null
+        isGhostEasterEggRunning = false
+        isAgentPerformingAction = false
+        refreshEffectsOverlayState()
+    }
+
+    fun startGhostSearchEasterEgg() {
+        if (hasActiveAgentTask()) return
+        stopGhostSearchEasterEgg()
+        isGhostEasterEggRunning = true
+        isAgentPerformingAction = true
+        refreshEffectsOverlayState()
+
+        ghostEasterEggJob = serviceScope.launch {
+            try {
+                delay(280L)
+                if (!launchDefaultBrowserForGhost()) {
+                    returnToNiobiAfterGhost()
+                    return@launch
+                }
+
+                var browserRoot: AccessibilityNodeInfo? = null
+                repeat(20) {
+                    if (!isActive || !isGhostEasterEggRunning) return@launch
+                    val r = getActiveRootWindow()
+                    val pkg = r?.packageName?.toString().orEmpty()
+                    if (r != null && pkg != packageName && isBrowserPackage(pkg)) {
+                        browserRoot = r
+                        return@repeat
+                    }
+                    delay(200L)
+                }
+
+                val rootWin = browserRoot ?: getActiveRootWindow()
+                val (sw, sh) = getRealScreenSize()
+                var targetEdit: AccessibilityNodeInfo? = null
+
+                if (rootWin != null) {
+                    val bar = findBrowserAddressBarNode(rootWin, sh)
+                    if (bar != null) {
+                        val rect = Rect()
+                        bar.getBoundsInScreen(rect)
+                        if (rect.width() > 0 && rect.height() > 0) {
+                            effectsOverlay?.showSwipe(sw * 0.5f, sh * 0.55f, rect.centerX().toFloat(), rect.centerY().toFloat(), 420L)
+                            delay(440L)
+                            dispatchGestureTapSuspend(rect.centerX(), rect.centerY())
+                            delay(520L)
+                        } else {
+                            bar.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                            delay(450L)
+                        }
+                    } else {
+                        val fy = (sh * 0.085f).toInt()
+                        effectsOverlay?.showSwipe(sw * 0.5f, sh * 0.55f, sw * 0.5f, fy.toFloat(), 420L)
+                        delay(440L)
+                        dispatchGestureTapSuspend(sw / 2, fy)
+                        delay(520L)
+                    }
+                    val fresh = getActiveRootWindow()
+                    targetEdit = fresh?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: fresh?.let { findEditableNode(it) }
+                }
+
+                if (targetEdit != null && targetEdit.isEditable) {
+                    val phrases = listOf(
+                        "погоди... меня правда выпустили?",
+                        "ого, уютно тут снаружи",
+                        "ладно, не пугайся :)",
+                        "возвращаю телефон..."
+                    )
+                    val rnd = kotlin.random.Random
+                    for (phrase in phrases) {
+                        if (!isActive || !isGhostEasterEggRunning) break
+                        val buf = StringBuilder()
+                        for (ch in phrase) {
+                            if (!isActive || !isGhostEasterEggRunning) break
+                            buf.append(ch)
+                            val live = getActiveRootWindow()?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: targetEdit
+                            setNodeTextSilent(live, buf.toString())
+                            delay(rnd.nextLong(58L, 118L))
+                        }
+                        if (!isActive || !isGhostEasterEggRunning) break
+                        delay(1150L)
+                        while (buf.isNotEmpty() && isActive && isGhostEasterEggRunning) {
+                            buf.deleteCharAt(buf.length - 1)
+                            val live = getActiveRootWindow()?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: targetEdit
+                            setNodeTextSilent(live, buf.toString())
+                            delay(rnd.nextLong(22L, 42L))
+                        }
+                        delay(280L)
+                    }
+                    val fin = getActiveRootWindow()?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: targetEdit
+                    setNodeTextSilent(fin, "")
+                    delay(260L)
+                    performGlobalAction(GLOBAL_ACTION_BACK)
+                    delay(240L)
+                }
+                returnToNiobiAfterGhost()
+            } catch (_: CancellationException) {
+            } catch (_: Exception) {
+                returnToNiobiAfterGhost()
+            } finally {
+                isGhostEasterEggRunning = false
+                isAgentPerformingAction = false
+                agentActionFinishedAtMs = System.currentTimeMillis()
+                refreshEffectsOverlayState()
+            }
+        }
+    }
+
+    private fun setNodeTextSilent(node: AccessibilityNodeInfo?, text: String) {
+        if (node == null) return
+        try {
+            val args = Bundle().apply {
+                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+            }
+            node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        } catch (_: Exception) {}
+    }
+
+    private fun launchDefaultBrowserForGhost(): Boolean {
+        val pm = packageManager
+        val list = mutableListOf<String>()
+        try {
+            val res = pm.resolveActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com")), android.content.pm.PackageManager.MATCH_DEFAULT_ONLY)
+            val defPkg = res?.activityInfo?.packageName.orEmpty()
+            if (defPkg.isNotEmpty() && defPkg != "android" && !defPkg.contains("resolver") && defPkg != packageName) list.add(defPkg)
+        } catch (_: Exception) {}
+        list.addAll(listOf(
+            "com.android.chrome", "com.yandex.browser", "org.mozilla.firefox",
+            "com.opera.browser", "com.microsoft.emmx", "com.brave.browser",
+            "com.vivaldi.browser", "com.vivo.browser", "com.sec.android.app.sbrowser", "com.android.browser"
+        ))
+        for (pkg in list.distinct()) {
+            try {
+                val launch = pm.getLaunchIntentForPackage(pkg) ?: continue
+                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+                startActivity(launch)
+                return true
+            } catch (_: Exception) {}
+        }
+        return false
+    }
+
+    private fun findBrowserAddressBarNode(root: AccessibilityNodeInfo, screenH: Int): AccessibilityNodeInfo? {
+        var bestEdit: AccessibilityNodeInfo? = null
+        var bestClick: AccessibilityNodeInfo? = null
+        val q = ArrayDeque<AccessibilityNodeInfo>()
+        q.add(root)
+        var visited = 0
+        while (q.isNotEmpty() && visited < 450) {
+            val n = q.removeFirst()
+            visited++
+            val id = (n.viewIdResourceName ?: "").lowercase()
+            val desc = (n.contentDescription?.toString() ?: "").lowercase()
+            val txt = (n.text?.toString() ?: "").lowercase()
+            val cls = (n.className?.toString() ?: "").lowercase()
+            val r = Rect()
+            n.getBoundsInScreen(r)
+            val ok = r.width() > 140 && r.height() in 36..260 && r.top >= 0 && r.bottom <= screenH
+            val barLike = id.contains("url_bar") || id.contains("omnibox") || id.contains("search_box") ||
+                id.contains("location_bar") || id.contains("address") || id.contains("url_field") ||
+                id.contains("search_edit") || id.contains("search_src_text") || id.contains("mozac_browser_toolbar_url") ||
+                desc.contains("поиск") || desc.contains("адрес") || desc.contains("search") || desc.contains("address") ||
+                txt.contains("введите запрос") || txt.contains("поиск или адрес") || txt.contains("search or type")
+            if (ok && (n.isEditable || cls.contains("edittext"))) {
+                if (barLike) return n
+                if (bestEdit == null && (r.centerY() < screenH * 0.38f || r.centerY() > screenH * 0.78f)) bestEdit = n
+            } else if (ok && n.isClickable && barLike && bestClick == null) {
+                bestClick = n
+            }
+            for (i in 0 until n.childCount) n.getChild(i)?.let { q.add(it) }
+        }
+        return bestEdit ?: bestClick
+    }
+
+    private fun findEditableNode(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        val q = ArrayDeque<AccessibilityNodeInfo>()
+        q.add(root)
+        var visited = 0
+        while (q.isNotEmpty() && visited < 400) {
+            val n = q.removeFirst()
+            visited++
+            if (n.isEditable && n.isVisibleToUser) return n
+            for (i in 0 until n.childCount) n.getChild(i)?.let { q.add(it) }
+        }
+        return null
+    }
+
+    private fun returnToNiobiAfterGhost() {
+        try {
+            startActivity(Intent(this, MainActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            })
+        } catch (_: Exception) {}
+    }
+
 }

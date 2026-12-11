@@ -388,6 +388,10 @@ class PrefsManager(context: Context) {
         get() = prefs.getString("last_session_id", "") ?: ""
         set(value) = prefs.edit().putString("last_session_id", value).apply()
 
+    var agentVisualEffectsEnabled: Boolean
+        get() = prefs.getBoolean("agent_visual_effects_enabled", true)
+        set(value) = prefs.edit().putBoolean("agent_visual_effects_enabled", value).apply()
+
     var hasSeenOnboarding: Boolean
         get() = prefs.getBoolean("has_seen_onboarding", false)
         set(value) = prefs.edit().putBoolean("has_seen_onboarding", value).apply()

@@ -1013,6 +1013,25 @@ class SettingsActivity : AppCompatActivity() {
                 }
             }
         }
+        val visualEffectsSwitch = androidx.appcompat.widget.SwitchCompat(this).apply {
+            text = "Свечение экрана и призрачный курсор агента"
+            textSize = 13.5f
+            setTextColor(onSurface)
+            isChecked = prefs.agentVisualEffectsEnabled
+            setPadding(dp(2), dp(2), dp(2), dp(10))
+            val st = arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf())
+            thumbTintList = android.content.res.ColorStateList(st, intArrayOf(onPrimaryColor, onSurfaceVariant))
+            trackTintList = android.content.res.ColorStateList(st, intArrayOf(primaryColor, outlineVariant))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(4) }
+            setOnCheckedChangeListener { _, checked ->
+                prefs.agentVisualEffectsEnabled = checked
+                AgentAccessibilityService.instance?.refreshEffectsOverlayState()
+            }
+        }
+        sysSec.addView(visualEffectsSwitch)
         sysSec.addView(rescanBtn)
         sysSec.addView(oemBatteryBtn)
         val faqBtn = createPillButton("FAQ и подсказки", surfaceContainerHigh, onSurface).apply {
@@ -1052,6 +1071,7 @@ class SettingsActivity : AppCompatActivity() {
             prefs.autoSendMessages = autoSendSwitch.isChecked
             prefs.hideWaitsInReport = hideWaitsSwitch.isChecked
             prefs.backupIncludeApiKeys = includeKeysSwitch.isChecked
+            prefs.agentVisualEffectsEnabled = visualEffectsSwitch.isChecked
             prefs.windowModeId = selectedWinMode.id
             AgentState.windowMode = selectedWinMode
             AgentAccessibilityService.instance?.onWindowModeChanged(selectedWinMode)
@@ -1068,7 +1088,8 @@ class SettingsActivity : AppCompatActivity() {
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply {
-                topMargin = dp(4)
+                topMargin = dp(10)
+                bottomMargin = dp(14)
             }
             setOnClickListener { saveAction() }
         }
@@ -1176,6 +1197,22 @@ class SettingsActivity : AppCompatActivity() {
             typeface = android.graphics.Typeface.MONOSPACE
             setTextColor(aboutPal.onSurface)
         })
+        var verTapCount = 0
+        var lastVerTapMs = 0L
+        versionField.isClickable = true
+        versionField.setOnClickListener { v ->
+            val nowTap = android.os.SystemClock.uptimeMillis()
+            if (nowTap - lastVerTapMs > 1800L) verTapCount = 0
+            lastVerTapMs = nowTap
+            verTapCount++
+            if (verTapCount in 4..6) v.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
+            if (verTapCount >= 7) {
+                verTapCount = 0
+                v.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+                startActivity(android.content.Intent(this@SettingsActivity, EasterEggActivity::class.java))
+            }
+        }
+        applySpringTouch(versionField)
         aboutCard.addView(versionField)
         val authorBtn = android.widget.TextView(this).apply {
             text = "Автор — boogiebeexxx ↗"
@@ -1226,7 +1263,7 @@ class SettingsActivity : AppCompatActivity() {
                 }
             }
             val topPad = (topBarH + dp(12)).coerceAtLeast(dp(74))
-            val botPad = dp(68)
+            val botPad = dp(92)
             if (content.paddingTop != topPad || content.paddingBottom != botPad) {
                 content.setPadding(dp(16), topPad, dp(16), botPad)
             }

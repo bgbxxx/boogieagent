@@ -125,6 +125,10 @@
             android:name=".OnboardingActivity"
             android:exported="false" />
         <activity
+            android:name=".EasterEggActivity"
+            android:exported="false"
+            android:screenOrientation="portrait" />
+        <activity
             android:name=".ApiKeysActivity"
             android:exported="false"
             android:launchMode="singleTop"
