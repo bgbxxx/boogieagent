@@ -1138,8 +1138,19 @@ class AgentAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun formatUiDiffTimeline(): String = synchronized(diffLock) {
-        if (uiDiffTimeline.isEmpty()) "" else uiDiffTimeline.takeLast(14).joinToString("\n")
+    private fun formatUiDiffTimeline(): String {
+        val curPkg = getActiveRootWindow()?.packageName?.toString().orEmpty()
+        return synchronized(diffLock) {
+            if (uiDiffTimeline.isEmpty() ||
+                (lastDiffPkg.isNotEmpty() && curPkg.isNotEmpty() && curPkg != lastDiffPkg && curPkg != packageName)
+            ) {
+                ""
+            } else {
+                uiDiffTimeline.takeLast(8)
+                    .map { if (it.length > 110) it.take(107) + "…" else it }
+                    .joinToString("\n")
+            }
+        }
     }
 
     private suspend fun performSmartWait(maxSec: Int, wakeOnIncoming: Boolean) {
@@ -2002,7 +2013,7 @@ while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMi
             lastExecutedSummary = executedDescs.joinToString(" -> ")
             if (action.action == "wait") lastStepWasPassiveWait = true
                 if (!shouldContinue) return
-                if (action.action == "wait" || action.action == "wait_reply") {
+                if (idx == 0 && actionsBatch.all { it.action == "wait" || it.action == "wait_reply" }) {
                     AgentState.stepCount = (AgentState.stepCount - 1).coerceAtLeast(0)
                 }
 
@@ -2140,6 +2151,7 @@ while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMi
                 val ok = launchAppSmart(action.packageName)
                 AgentState.addLog(if (ok) "Открыл приложение: ${action.packageName}" else "Не удалось найти приложение: ${action.packageName}")
                 if (ok) {
+                    stopUiDiffWatch(clearLog = true)
                     val waitStart = System.currentTimeMillis()
                     while (System.currentTimeMillis() - waitStart < 1600L) {
                         val curPkg = getActiveRootWindow()?.packageName?.toString().orEmpty()

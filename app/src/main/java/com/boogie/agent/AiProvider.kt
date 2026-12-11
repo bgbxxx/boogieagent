@@ -54,12 +54,12 @@ enum class AiProvider(
         baseUrl = "https://api.groq.com/openai/v1",
         keysPageUrl = "https://console.groq.com/keys",
         keyHint = "gsk_...",
-        defaultModel = "meta-llama/llama-4-scout-17b-16e-instruct",
+        defaultModel = "openai/gpt-oss-120b",
         defaultModels = listOf(
-            "meta-llama/llama-4-scout-17b-16e-instruct",
             "openai/gpt-oss-120b",
             "openai/gpt-oss-20b",
-            "qwen/qwen3-32b"
+            "qwen/qwen3-32b",
+            "llama-3.3-70b-versatile"
         ),
         supportsAutoProvision = false,
         guideSteps = listOf(
