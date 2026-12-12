@@ -622,6 +622,15 @@ class MainActivity : AppCompatActivity() {
             applySpringTouch(this)
             addView(modeToggleIcon)
             setOnClickListener {
+                if (isChatStreaming) {
+                    cancelActiveChatStream()
+                    Toast.makeText(this@MainActivity, "Генерация остановлена", Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
+                if (!isChatMode && isAgentActive) {
+                    AgentAccessibilityService.instance?.pauseAgent()
+                    return@setOnClickListener
+                }
                 isChatMode = !isChatMode
                 animateModeToggle()
                 updateModeUi()
@@ -690,9 +699,8 @@ class MainActivity : AppCompatActivity() {
             scaleY = 0.5f
             alpha = 0f
             setOnClickListener {
-                if (isChatMode && isChatStreaming) {
-                    cancelActiveChatStream()
-                    Toast.makeText(this@MainActivity, "Генерация остановлена", Toast.LENGTH_SHORT).show()
+                if (isChatStreaming) {
+                    Toast.makeText(this@MainActivity, "Дождись завершения текущего ответа", Toast.LENGTH_SHORT).show()
                     return@setOnClickListener
                 }
                 val prompt = goalInput.text.toString().trim()
@@ -1054,19 +1062,30 @@ class MainActivity : AppCompatActivity() {
 
     private fun updateModeUi() {
         if (isChatMode) {
-            modeToggleIcon.setImageResource(R.drawable.ic_chat)
-            modeToggleIcon.setColorFilter(pal.onPrimary)
-            (modeToggleBtn.background as? GradientDrawable)?.setColor(pal.primary)
             goalInput.hint = "Спроси Niobi о чём угодно..."
             chipsScrollRef.visibility = View.GONE
             controlBarRef.visibility = View.GONE
         } else {
-            modeToggleIcon.setImageResource(R.drawable.ic_agent_tie)
-            modeToggleIcon.setColorFilter(pal.onSecondaryContainer)
-            (modeToggleBtn.background as? GradientDrawable)?.setColor(pal.secondaryContainer)
             goalInput.hint = "Опиши задачу для смартфона..."
             chipsScrollRef.visibility = View.VISIBLE
             controlBarRef.visibility = if (isAgentActive) View.VISIBLE else View.GONE
+        }
+        val showPause = isChatStreaming || (!isChatMode && isAgentActive)
+        if (showPause) {
+            modeToggleIcon.setImageResource(R.drawable.ic_pause)
+            modeToggleIcon.setColorFilter(pal.onErrorContainer)
+            (modeToggleBtn.background as? GradientDrawable)?.setColor(pal.errorContainer)
+            modeToggleBtn.contentDescription = if (isChatStreaming) "Остановить ответ" else "Пауза агента"
+        } else if (isChatMode) {
+            modeToggleIcon.setImageResource(R.drawable.ic_chat)
+            modeToggleIcon.setColorFilter(pal.onPrimary)
+            (modeToggleBtn.background as? GradientDrawable)?.setColor(pal.primary)
+            modeToggleBtn.contentDescription = "Режим Агент / Чат"
+        } else {
+            modeToggleIcon.setImageResource(R.drawable.ic_agent_tie)
+            modeToggleIcon.setColorFilter(pal.onSecondaryContainer)
+            (modeToggleBtn.background as? GradientDrawable)?.setColor(pal.secondaryContainer)
+            modeToggleBtn.contentDescription = "Режим Агент / Чат"
         }
         updateRunBtnAppearance()
     }
@@ -1178,7 +1197,8 @@ class MainActivity : AppCompatActivity() {
 
         val tw = startTypewriter(bodyTv, showCursor = true)
         isChatStreaming = true
-        updateRunBtnAppearance()
+        animateModeToggle()
+        updateModeUi()
 
         var lastStreamSnapshot = ""
         activeChatJob = lifecycleScope.launch {
@@ -1275,30 +1295,23 @@ class MainActivity : AppCompatActivity() {
                 }
             } finally {
                 activeChatJob = null
+                val wasStreaming = isChatStreaming
                 isChatStreaming = false
-                updateRunBtnAppearance()
+                if (wasStreaming) animateModeToggle()
+                updateModeUi()
             }
         }
     }
 
     private fun updateRunBtnAppearance() {
         if (!::runBtn.isInitialized) return
-        val stopping = isChatMode && isChatStreaming
-        if (stopping) {
-            (runBtn.background as? GradientDrawable)?.setColor(pal.errorContainer)
-            runBtnIcon?.setImageResource(R.drawable.ic_stop)
-            runBtnIcon?.setColorFilter(pal.onErrorContainer)
-            runBtn.contentDescription = "Остановить ответ"
-            runBtn.alpha = 1f
-            updateSendButtonVisibility(true)
-        } else {
-            (runBtn.background as? GradientDrawable)?.setColor(pal.primary)
-            runBtnIcon?.setImageResource(R.drawable.ic_arrow_up)
-            runBtnIcon?.setColorFilter(pal.onPrimary)
-            runBtn.contentDescription = "Отправить"
-            runBtn.alpha = 1f
-            updateSendButtonVisibility(!goalInput.text.isNullOrBlank() || pendingAttachments.isNotEmpty())
-        }
+        (runBtn.background as? GradientDrawable)?.setColor(pal.primary)
+        runBtnIcon?.setImageResource(R.drawable.ic_arrow_up)
+        runBtnIcon?.setColorFilter(pal.onPrimary)
+        runBtn.contentDescription = "Отправить"
+        runBtn.alpha = 1f
+        val canSend = !isChatStreaming && (!goalInput.text.isNullOrBlank() || pendingAttachments.isNotEmpty())
+        updateSendButtonVisibility(canSend)
     }
 
     private fun cancelActiveChatStream() {
@@ -1310,7 +1323,8 @@ class MainActivity : AppCompatActivity() {
             activeTypewriter?.cancel()
             activeTypewriter = null
             isChatStreaming = false
-            updateRunBtnAppearance()
+            animateModeToggle()
+            updateModeUi()
         }
     }
 
@@ -3091,7 +3105,13 @@ class MainActivity : AppCompatActivity() {
             textSize = 13f
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             setTextColor(pal.primary)
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
             setPadding(0, 0, 0, dp(5))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
         }
         val bodyTv = TextView(this).apply {
             text = body
@@ -3111,17 +3131,28 @@ class MainActivity : AppCompatActivity() {
         card.addView(headerTv)
         card.addView(bodyTv)
 
+        fun setCardWidthMode(matchMax: Boolean) {
+            val lp = card.layoutParams as? FrameLayout.LayoutParams ?: return
+            val targetW = if (matchMax) FrameLayout.LayoutParams.MATCH_PARENT else FrameLayout.LayoutParams.WRAP_CONTENT
+            if (lp.width != targetW) {
+                lp.width = targetW
+                card.layoutParams = lp
+            }
+        }
+
         fun applyMarkdownBody(rawText: String) {
             rawBodyText = rawText
             val existingMd = card.findViewWithTag<View>("md_rich_box")
             if (existingMd != null) card.removeView(existingMd)
             if (rawText.isBlank()) {
+                setCardWidthMode(false)
                 bodyTv.visibility = View.VISIBLE
                 bodyTv.text = ""
                 return
             }
             try {
                 if (MarkdownRenderer.hasRichBlocks(rawText)) {
+                    setCardWidthMode(true)
                     bodyTv.visibility = View.GONE
                     val mdBox = LinearLayout(this).apply {
                         tag = "md_rich_box"
@@ -3135,11 +3166,13 @@ class MainActivity : AppCompatActivity() {
                     val insertIdx = (card.indexOfChild(bodyTv) + 1).coerceIn(0, card.childCount)
                     card.addView(mdBox, insertIdx)
                 } else {
+                    setCardWidthMode(false)
                     bodyTv.visibility = View.VISIBLE
                     bodyTv.text = MarkdownRenderer.formatTextOnly(rawText, pal)
                 }
             } catch (_: Throwable) {
                 card.findViewWithTag<View>("md_rich_box")?.let { card.removeView(it) }
+                setCardWidthMode(false)
                 bodyTv.visibility = View.VISIBLE
                 bodyTv.text = rawText
             }
@@ -3162,6 +3195,7 @@ class MainActivity : AppCompatActivity() {
             resetBody = {
                 rawBodyText = ""
                 card.findViewWithTag<View>("md_rich_box")?.let { card.removeView(it) }
+                setCardWidthMode(false)
                 bodyTv.visibility = View.VISIBLE
                 bodyTv.text = ""
             }
