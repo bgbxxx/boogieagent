@@ -15,32 +15,16 @@ import android.os.Build
 import android.os.SystemClock
 import android.view.View
 import android.widget.LinearLayout
+import android.widget.ScrollView
 
 enum class BlurEdge { TOP, BOTTOM }
 
-interface BlurSourceHost {
-    var isCapturingBlurSource: Boolean
-    var onFrameDrawn: (() -> Unit)?
-}
-
-class ObservableBlurContainer(ctx: Context) : LinearLayout(ctx), BlurSourceHost {
-    override var isCapturingBlurSource: Boolean = false
-    override var onFrameDrawn: (() -> Unit)? = null
+class ObservableBlurContainer(ctx: Context) : LinearLayout(ctx) {
+    var isCapturingBlurSource: Boolean = false
+    var onFrameDrawn: (() -> Unit)? = null
 
     override fun dispatchDraw(canvas: Canvas) {
         super.dispatchDraw(canvas)
-        if (!isCapturingBlurSource) {
-            onFrameDrawn?.invoke()
-        }
-    }
-}
-
-class ObservableBlurScrollView(ctx: Context) : android.widget.ScrollView(ctx), BlurSourceHost {
-    override var isCapturingBlurSource: Boolean = false
-    override var onFrameDrawn: (() -> Unit)? = null
-
-    override fun draw(canvas: Canvas) {
-        super.draw(canvas)
         if (!isCapturingBlurSource) {
             onFrameDrawn?.invoke()
         }
@@ -53,6 +37,8 @@ class ProgressiveBlurView(
     private val sourceView: View,
     private val tintColor: Int
 ) : View(ctx) {
+    var scrollHost: ScrollView? = null
+
     private var lastW = 0
     private var lastH = 0
     private var bleedPx = 0
@@ -190,11 +176,19 @@ class ProgressiveBlurView(
             b2.setPosition(0, 0, capW, capH)
             b3.setPosition(0, 0, capW, capH)
 
-            // Радиусы в 0.5x пространстве = x2 визуальный блюр при вчетверо меньшей нагрузке на GPU
             b1.setRenderEffect(RenderEffect.createBlurEffect(1.6f * d, 1.6f * d, Shader.TileMode.CLAMP))
             b2.setRenderEffect(RenderEffect.createBlurEffect(5.2f * d, 5.2f * d, Shader.TileMode.CLAMP))
             b3.setRenderEffect(RenderEffect.createBlurEffect(12.0f * d, 12.0f * d, Shader.TileMode.CLAMP))
         }
+    }
+
+    @SuppressLint("NewApi")
+    private fun getOverscrollPull(): Pair<Float, Float> {
+        val sv = scrollHost ?: return 0f to 0f
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return 0f to 0f
+        val topDist = try { sv.topEdgeEffectDistance } catch (_: Throwable) { 0f }
+        val botDist = try { sv.bottomEdgeEffectDistance } catch (_: Throwable) { 0f }
+        return topDist to botDist
     }
 
     @SuppressLint("NewApi")
@@ -214,7 +208,7 @@ class ProgressiveBlurView(
             val b2 = band2NodeObj as? RenderNode
             val b3 = band3NodeObj as? RenderNode
             if (src != null && b1 != null && b2 != null && b3 != null) {
-                val obs = sourceView as? BlurSourceHost
+                val obs = sourceView as? ObservableBlurContainer
                 try {
                     getLocationInWindow(myLoc)
                     sourceView.getLocationInWindow(srcLoc)
@@ -222,10 +216,30 @@ class ProgressiveBlurView(
                     val dy = (srcLoc[1] - myLoc[1]).toFloat()
                     val yShift = if (edge == BlurEdge.BOTTOM) bleedPx.toFloat() else 0f
 
+                    val (topPull, botPull) = getOverscrollPull()
+                    val sv = scrollHost
+                    val svH = (sv?.height ?: h).toFloat().coerceAtLeast(1f)
+                    val isPulling = topPull > 0.0005f || botPull > 0.0005f
+
                     val rec = src.beginRecording(capW, capH)
                     rec.drawColor(tintColor)
                     rec.scale(0.5f, 0.5f)
                     rec.translate(dx, dy + yShift)
+
+                    // Повторяем системный stretch EdgeEffect при оверскролле за край
+                    if (isPulling && sv != null) {
+                        val svLoc = IntArray(2)
+                        sv.getLocationInWindow(svLoc)
+                        val svTopInSrc = (svLoc[1] - srcLoc[1]).toFloat()
+                        if (topPull > 0.0005f) {
+                            val sy = 1f + topPull
+                            rec.scale(1f, sy, 0f, svTopInSrc)
+                        } else if (botPull > 0.0005f) {
+                            val sy = 1f + botPull
+                            rec.scale(1f, sy, 0f, svTopInSrc + svH)
+                        }
+                    }
+
                     obs?.isCapturingBlurSource = true
                     try {
                         sourceView.draw(rec)
@@ -252,6 +266,11 @@ class ProgressiveBlurView(
                     drawBlurBand(b2, mask2Paint!!)
                     drawBlurBand(b3, mask3Paint!!)
                     canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), tintPaint!!)
+
+                    // Пока пользователь тянет или отпускает оверскролл — перерисовываем каждый кадр
+                    if (isPulling) {
+                        postInvalidateOnAnimation()
+                    }
                     return
                 } catch (_: Throwable) {
                     obs?.isCapturingBlurSource = false

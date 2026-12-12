@@ -362,7 +362,7 @@ class SettingsActivity : AppCompatActivity() {
         topBar.addView(topSaveBtn)
 
         // Прокручиваемое тело настроек (уходит под верхнее и нижнее размытие)
-        val scroll = ObservableBlurScrollView(this).apply {
+        val scroll = ScrollView(this).apply {
             isVerticalScrollBarEnabled = false
             clipToPadding = false
             overScrollMode = View.OVER_SCROLL_ALWAYS
@@ -381,27 +381,30 @@ class SettingsActivity : AppCompatActivity() {
             )
         }
 
-        val topBlurView = ProgressiveBlurView(this, BlurEdge.TOP, scroll, bgSurface).apply {
+        val topBlurView = ProgressiveBlurView(this, BlurEdge.TOP, content, bgSurface).also { it.scrollHost = scroll }.apply {
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 dp(96),
                 Gravity.TOP
             )
         }
-        val bottomBlurView = ProgressiveBlurView(this, BlurEdge.BOTTOM, scroll, bgSurface).apply {
+        val bottomBlurView = ProgressiveBlurView(this, BlurEdge.BOTTOM, content, bgSurface).also { it.scrollHost = scroll }.apply {
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 dp(66),
                 Gravity.BOTTOM
             )
         }
-        scroll.onFrameDrawn = {
-            topBlurView.invalidateNow()
-            bottomBlurView.invalidateNow()
-        }
         content.onFrameDrawn = {
             topBlurView.invalidateNow()
             bottomBlurView.invalidateNow()
+        }
+        scroll.setOnTouchListener { _, ev ->
+            if (ev.actionMasked == MotionEvent.ACTION_MOVE || ev.actionMasked == MotionEvent.ACTION_UP) {
+                topBlurView.invalidateNow()
+                bottomBlurView.invalidateNow()
+            }
+            false
         }
 
         fun makeSection(title: String, subtitle: String? = null): LinearLayout {
