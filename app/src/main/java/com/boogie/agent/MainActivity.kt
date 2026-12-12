@@ -137,6 +137,7 @@ class MainActivity : AppCompatActivity() {
     private var isAgentActive: Boolean = false
     private var isFocusMenuOpen: Boolean = false
     private var focusHiddenBubble: View? = null
+    private var focusBlurAnimator: android.animation.ValueAnimator? = null
 
     private var isSelectionMode: Boolean = false
     private val selectedMessageIds = linkedSetOf<Int>()
@@ -760,8 +761,8 @@ class MainActivity : AppCompatActivity() {
             bottomBlurView.invalidateThrottled()
         }
         scrollView.setOnScrollChangeListener { _, _, _, _, _ ->
-            topBlurView.invalidateThrottled()
-            bottomBlurView.invalidateThrottled()
+            topBlurView.invalidateNow()
+            bottomBlurView.invalidateNow()
         }
         val syncFeedPadding = {
             val topBarH = topOverlay.height
@@ -1800,10 +1801,19 @@ class MainActivity : AppCompatActivity() {
         item.bubbleView.scaleX = 1f
         item.bubbleView.scaleY = 1f
 
-        // Мягкий блюр всего интерфейса на Android 12+
+        // Плавный блюр всего интерфейса на Android 12+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            val r = dp(18).toFloat()
-            mainLayer.setRenderEffect(RenderEffect.createBlurEffect(r, r, Shader.TileMode.CLAMP))
+            focusBlurAnimator?.cancel()
+            val maxR = dp(18).toFloat()
+            focusBlurAnimator = android.animation.ValueAnimator.ofFloat(0.5f, maxR).apply {
+                duration = 210L
+                interpolator = DecelerateInterpolator(1.8f)
+                addUpdateListener { va ->
+                    val r = va.animatedValue as Float
+                    mainLayer.setRenderEffect(RenderEffect.createBlurEffect(r, r, Shader.TileMode.CLAMP))
+                }
+                start()
+            }
         }
 
         val rootLoc = IntArray(2)
@@ -2210,7 +2220,25 @@ class MainActivity : AppCompatActivity() {
         if (!isFocusMenuOpen) return
         isFocusMenuOpen = false
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            mainLayer.setRenderEffect(null)
+            focusBlurAnimator?.cancel()
+            if (immediate) {
+                mainLayer.setRenderEffect(null)
+            } else {
+                val startR = dp(18).toFloat()
+                focusBlurAnimator = android.animation.ValueAnimator.ofFloat(startR, 0f).apply {
+                    duration = 150L
+                    interpolator = DecelerateInterpolator(1.5f)
+                    addUpdateListener { va ->
+                        val r = va.animatedValue as Float
+                        if (r <= 0.35f) {
+                            mainLayer.setRenderEffect(null)
+                        } else {
+                            mainLayer.setRenderEffect(RenderEffect.createBlurEffect(r, r, Shader.TileMode.CLAMP))
+                        }
+                    }
+                    start()
+                }
+            }
         }
         val hidden = focusHiddenBubble
         focusHiddenBubble = null
@@ -3037,6 +3065,8 @@ class MainActivity : AppCompatActivity() {
         val maxCardW = (resources.displayMetrics.widthPixels * 0.84f).toInt()
         val card = MaxWidthLinearLayout(this, maxCardW).apply {
             orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
             setPadding(dp(16), dp(13), dp(16), dp(13))
             background = GradientDrawable().apply {
                 setColor(pal.surfaceContainer)
@@ -3065,6 +3095,13 @@ class MainActivity : AppCompatActivity() {
             setLineSpacing(dp(2).toFloat(), 1.05f)
             setTextColor(pal.onSurface)
             setTextIsSelectable(false)
+            val bx = dp(6)
+            val by = dp(5)
+            setPadding(bx, by, bx, by)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(-bx, -by, -bx, -by) }
             MarkdownRenderer.attachLinkHandler(this, isSelectable = false)
         }
         card.addView(headerTv)
@@ -3198,11 +3235,17 @@ class MainActivity : AppCompatActivity() {
     private fun applySpringTouch(view: View) {
         view.setOnTouchListener { v, event ->
             when (event.action) {
-                MotionEvent.ACTION_DOWN -> v.animate().scaleX(0.96f).scaleY(0.96f)
-                    .setInterpolator(DecelerateInterpolator(1.8f)).setDuration(105).start()
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> v.animate().scaleX(1f).scaleY(1f)
-                    .setInterpolator(OvershootInterpolator(1.35f))
-                    .setDuration(210).start()
+                MotionEvent.ACTION_DOWN -> {
+                    v.animate().cancel()
+                    v.animate().scaleX(0.96f).scaleY(0.96f)
+                        .setInterpolator(DecelerateInterpolator(1.8f)).setDuration(105).start()
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    v.animate().cancel()
+                    v.animate().scaleX(1f).scaleY(1f)
+                        .setInterpolator(OvershootInterpolator(1.35f))
+                        .setDuration(210).start()
+                }
             }
             false
         }

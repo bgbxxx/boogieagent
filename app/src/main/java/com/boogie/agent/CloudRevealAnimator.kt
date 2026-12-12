@@ -30,10 +30,12 @@ class CloudRevealController(
     companion object {
         const val BREATHE_MARK = '\u2063'
         const val BREATHE_MARK_STR = "\u2063"
+        const val DOTS_MARK = '\u2064'
+        const val DOTS_MARK_STR = "\u2064"
         private const val FADE_DURATION_MS = 380L
         private const val BUCKETS = 14
         private const val BREATH_BUCKETS = 28
-        private const val BREATH_PERIOD_MS = 1850.0
+        private const val BREATH_PERIOD_MS = 1750.0
         private const val FRAME_DELAY_MS = 16L
     }
 
@@ -68,7 +70,7 @@ class CloudRevealController(
         val ease = 1f - (1f - t).pow(3)
         val cloudStrength = (1f - t).pow(1.45f)
 
-        val blurR = (5.4f * density * (1f - ease))
+        val blurR = (4.2f * density * (1f - ease))
         val filter = if (blurR >= 0.4f) BlurMaskFilter(blurR, BlurMaskFilter.Blur.NORMAL) else null
 
         val colorMix = t.pow(0.7f)
@@ -78,9 +80,9 @@ class CloudRevealController(
         val baseA = Color.alpha(baseTextColor)
         val textAlpha = (baseA * ease).toInt().coerceIn(10, baseA)
 
-        val shadowR = (6.5f * density * cloudStrength)
+        val shadowR = (4.6f * density * cloudStrength)
         val cloudPulse = 0.40f + 0.60f * sin(t * Math.PI).toFloat()
-        val shadowA = (185f * cloudStrength * cloudPulse).toInt().coerceIn(0, 200)
+        val shadowA = (165f * cloudStrength * cloudPulse).toInt().coerceIn(0, 185)
 
         BucketStyle(
             blurFilter = filter,
@@ -90,12 +92,12 @@ class CloudRevealController(
         )
     }
 
-    // 0 = максимальный мягкий блюр, BREATH_BUCKETS - 1 = полностью резкий текст
+    // Мягкое дыхание для статуса веб-поиска: читаемо и не обрезается границами TextView
     private val breathStyles: Array<BucketStyle> = Array(BREATH_BUCKETS) { b ->
         val u = b.toFloat() / (BREATH_BUCKETS - 1).toFloat()
         val fog = 1f - u
 
-        val blurR = (5.2f * density * fog.pow(1.25f))
+        val blurR = (2.8f * density * fog.pow(1.2f))
         val filter = if (blurR >= 0.35f) BlurMaskFilter(blurR, BlurMaskFilter.Blur.NORMAL) else null
 
         val colorMix = u.pow(0.75f)
@@ -103,10 +105,10 @@ class CloudRevealController(
         val g = (Color.green(cloudTintColor) + (Color.green(baseTextColor) - Color.green(cloudTintColor)) * colorMix).toInt().coerceIn(0, 255)
         val bl = (Color.blue(cloudTintColor) + (Color.blue(baseTextColor) - Color.blue(cloudTintColor)) * colorMix).toInt().coerceIn(0, 255)
         val baseA = Color.alpha(baseTextColor)
-        val textAlpha = (baseA * (0.42f + 0.58f * u)).toInt().coerceIn(20, baseA)
+        val textAlpha = (baseA * (0.48f + 0.52f * u)).toInt().coerceIn(24, baseA)
 
-        val shadowR = (5.5f * density * fog)
-        val shadowA = (155f * fog).toInt().coerceIn(0, 165)
+        val shadowR = (3.2f * density * fog)
+        val shadowA = (135f * fog).toInt().coerceIn(0, 150)
 
         BucketStyle(
             blurFilter = filter,
@@ -122,6 +124,12 @@ class CloudRevealController(
         return breathStyles[idx]
     }
 
+    private fun dotsStyleAt(nowMs: Long, originMs: Long): BucketStyle {
+        val phase = ((sin((nowMs - originMs) / 260.0) + 1.0) * 0.5).toFloat()
+        val idx = (2 + phase * 6f).toInt().coerceIn(0, BUCKETS - 1)
+        return bucketStyles[idx]
+    }
+
     fun start(): CloudRevealController {
         job?.cancel()
         job = scope.launch {
@@ -129,7 +137,7 @@ class CloudRevealController(
             var shown = 0
             var lastScrollMs = 0L
             var lastStaticLen = -1
-            val breathOriginMs = System.currentTimeMillis()
+            val originMs = System.currentTimeMillis()
             var lastStatusShown = ""
 
             while (isActive) {
@@ -137,11 +145,11 @@ class CloudRevealController(
                 val now = System.currentTimeMillis()
                 val completed = streamCompleted
 
-                // 1. Начальное ожидание ответа (до первого чанка)
+                // 1. Обычное ожидание ответа API — классические пульсирующие точки
                 if (rawTarget.isEmpty() && !completed) {
                     if (waitingIndicator) {
-                        val ssb = SpannableStringBuilder("\u2002Думаю…\u2002")
-                        ssb.setSpan(CloudSpan(breathStyleAt(now, breathOriginMs)), 1, ssb.length - 1, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+                        val ssb = SpannableStringBuilder("\u2002•••\u2002")
+                        ssb.setSpan(CloudSpan(dotsStyleAt(now, originMs)), 1, 4, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
                         bodyTv.setText(ssb, TextView.BufferType.SPANNABLE)
                         lastStaticLen = -1
                     }
@@ -149,15 +157,46 @@ class CloudRevealController(
                     continue
                 }
 
-                // 2. Дышащий статус загрузки (чистый или после уже напечатанного текста)
+                // 2. Прочие загрузки (картинка / файл) — те же пульсирующие точки
+                val dotsIdx = if (!completed) rawTarget.indexOf(DOTS_MARK) else -1
+                if (dotsIdx >= 0) {
+                    val prefix = rawTarget.substring(0, dotsIdx)
+                    val dotStyle = dotsStyleAt(now, originMs)
+                    if (prefix.isEmpty()) {
+                        shown = 0
+                        activeChars.clear()
+                        lastStaticLen = -1
+                        val ssb = SpannableStringBuilder("\u2002•••\u2002")
+                        ssb.setSpan(CloudSpan(dotStyle), 1, 4, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+                        bodyTv.setText(ssb, TextView.BufferType.SPANNABLE)
+                    } else {
+                        shown = advancePrefix(prefix, shown, activeChars, now)
+                        lastStaticLen = -1
+                        val ssb = SpannableStringBuilder(prefix.substring(0, shown))
+                        applyActiveSpans(ssb, activeChars, now, shown)
+                        val startPos = ssb.length
+                        ssb.append("•••\u2002")
+                        ssb.setSpan(CloudSpan(dotStyle), startPos, startPos + 3, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+                        bodyTv.setText(ssb, TextView.BufferType.SPANNABLE)
+                    }
+                    if (lastStatusShown != "DOTS") {
+                        lastStatusShown = "DOTS"
+                        onContentGrew()
+                    }
+                    delay(FRAME_DELAY_MS)
+                    continue
+                }
+
+                // 3. Поиск в интернете — мерцающий текст "Ищу в интернете…"
                 val markIdx = if (!completed) rawTarget.indexOf(BREATHE_MARK) else -1
                 if (markIdx >= 0) {
                     val prefix = rawTarget.substring(0, markIdx)
-                    val statusText = rawTarget.substring(markIdx + 1).replace(BREATHE_MARK_STR, "")
-                    val breathStyle = breathStyleAt(now, breathOriginMs)
+                    val statusText = rawTarget.substring(markIdx + 1)
+                        .replace(BREATHE_MARK_STR, "")
+                        .replace(DOTS_MARK_STR, "")
+                    val breathStyle = breathStyleAt(now, originMs)
 
                     if (prefix.isEmpty()) {
-                        // Сбрасываем счётчик, чтобы последующий реальный ответ проявился с нуля
                         shown = 0
                         activeChars.clear()
                         lastStaticLen = -1
@@ -165,35 +204,9 @@ class CloudRevealController(
                         ssb.setSpan(CloudSpan(breathStyle), 1, ssb.length - 1, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
                         bodyTv.setText(ssb, TextView.BufferType.SPANNABLE)
                     } else {
-                        if (shown > prefix.length) {
-                            shown = prefix.length
-                            activeChars.clear()
-                        }
-                        if (shown < prefix.length) {
-                            val remaining = prefix.length - shown
-                            val step = when {
-                                remaining > 320 -> 7
-                                remaining > 160 -> 4
-                                remaining > 70 -> 2
-                                else -> 1
-                            }
-                            var nextShown = (shown + step).coerceAtMost(prefix.length)
-                            if (nextShown < prefix.length && Character.isHighSurrogate(prefix[nextShown - 1])) {
-                                nextShown++
-                            }
-                            for (i in 0 until (nextShown - shown)) {
-                                val stagger = (i * 5L).coerceAtMost(24L)
-                                activeChars.addLast(CharAnim(shown + i, now + stagger))
-                            }
-                            shown = nextShown
-                        }
-                        while (activeChars.isNotEmpty() && (now - activeChars.peekFirst()!!.startMs) >= FADE_DURATION_MS) {
-                            activeChars.pollFirst()
-                        }
-
+                        shown = advancePrefix(prefix, shown, activeChars, now)
                         lastStaticLen = -1
-                        val visiblePrefix = prefix.substring(0, shown)
-                        val ssb = SpannableStringBuilder(visiblePrefix)
+                        val ssb = SpannableStringBuilder(prefix.substring(0, shown))
                         applyActiveSpans(ssb, activeChars, now, shown)
                         val statusStart = ssb.length
                         ssb.append(statusText)
@@ -214,38 +227,16 @@ class CloudRevealController(
                 }
 
                 lastStatusShown = ""
-                val target = if (rawTarget.contains(BREATHE_MARK)) rawTarget.replace(BREATHE_MARK_STR, "") else rawTarget
+                val target = rawTarget.replace(BREATHE_MARK_STR, "").replace(DOTS_MARK_STR, "")
 
                 if (shown > target.length) {
                     shown = target.length
                     activeChars.clear()
                 }
 
-                var grew = false
-                if (shown < target.length) {
-                    val remaining = target.length - shown
-                    val step = when {
-                        remaining > 320 -> 7
-                        remaining > 160 -> 4
-                        remaining > 70 -> 2
-                        else -> 1
-                    }
-                    var nextShown = (shown + step).coerceAtMost(target.length)
-                    if (nextShown < target.length && Character.isHighSurrogate(target[nextShown - 1])) {
-                        nextShown++
-                    }
-                    val addedCount = nextShown - shown
-                    for (i in 0 until addedCount) {
-                        val stagger = (i * 5L).coerceAtMost(24L)
-                        activeChars.addLast(CharAnim(shown + i, now + stagger))
-                    }
-                    shown = nextShown
-                    grew = true
-                }
-
-                while (activeChars.isNotEmpty() && (now - activeChars.peekFirst()!!.startMs) >= FADE_DURATION_MS) {
-                    activeChars.pollFirst()
-                }
+                val prevShown = shown
+                shown = advancePrefix(target, shown, activeChars, now)
+                val grew = shown > prevShown
 
                 if (shown > 0) {
                     if (activeChars.isEmpty()) {
@@ -276,6 +267,41 @@ class CloudRevealController(
             }
         }
         return this
+    }
+
+    private fun advancePrefix(
+        text: String,
+        currentShown: Int,
+        activeChars: ArrayDeque<CharAnim>,
+        now: Long
+    ): Int {
+        var shown = currentShown
+        if (shown > text.length) {
+            shown = text.length
+            activeChars.clear()
+        }
+        if (shown < text.length) {
+            val remaining = text.length - shown
+            val step = when {
+                remaining > 320 -> 7
+                remaining > 160 -> 4
+                remaining > 70 -> 2
+                else -> 1
+            }
+            var nextShown = (shown + step).coerceAtMost(text.length)
+            if (nextShown < text.length && Character.isHighSurrogate(text[nextShown - 1])) {
+                nextShown++
+            }
+            for (i in 0 until (nextShown - shown)) {
+                val stagger = (i * 5L).coerceAtMost(24L)
+                activeChars.addLast(CharAnim(shown + i, now + stagger))
+            }
+            shown = nextShown
+        }
+        while (activeChars.isNotEmpty() && (now - activeChars.peekFirst()!!.startMs) >= FADE_DURATION_MS) {
+            activeChars.pollFirst()
+        }
+        return shown
     }
 
     private fun applyActiveSpans(

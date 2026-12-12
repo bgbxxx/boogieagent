@@ -79,15 +79,16 @@ object GeminiChatClient {
 
     private fun sanitizeStreamingReply(raw: String): String {
         val bm = CloudRevealController.BREATHE_MARK_STR
+        val dm = CloudRevealController.DOTS_MARK_STR
         var s = raw
             .replace(FILE_BLOCK_REGEX) { m -> "Файл: ${m.groupValues[1].trim()}" }
-            .replace(GEN_IMAGE_REGEX, "${bm}Генерирую изображение…")
+            .replace(GEN_IMAGE_REGEX, dm)
             .replace(WEB_SEARCH_REGEX, "${bm}Ищу в интернете…")
             .replace(MEMORY_UPDATE_REGEX, "")
         val openFileIdx = s.indexOf("[[FILE:", ignoreCase = true)
         if (openFileIdx >= 0) {
             val prefix = s.substring(0, openFileIdx).trimEnd()
-            s = if (prefix.isEmpty()) "${bm}Создаю файл…" else "$prefix\n\n${bm}Создаю файл…"
+            s = if (prefix.isEmpty()) dm else "$prefix\n\n$dm"
         }
         val openSearchIdx = s.indexOf("[[WEB_SEARCH", ignoreCase = true)
         if (openSearchIdx >= 0) {
@@ -97,7 +98,7 @@ object GeminiChatClient {
         val openImageIdx = s.indexOf("[[GEN_IMAGE", ignoreCase = true)
         if (openImageIdx >= 0) {
             val prefix = s.substring(0, openImageIdx).trimEnd()
-            s = if (prefix.isEmpty()) "${bm}Генерирую изображение…" else "$prefix\n\n${bm}Генерирую изображение…"
+            s = if (prefix.isEmpty()) dm else "$prefix\n\n$dm"
         }
         for (marker in listOf("[[SWITCH_TO_AGENT", "[[MEMORY")) {
             val idx = s.indexOf(marker, ignoreCase = true)
@@ -131,6 +132,7 @@ object GeminiChatClient {
             .replace(WEB_SEARCH_REGEX, "")
             .replace(MEMORY_UPDATE_REGEX, "")
             .replace(CloudRevealController.BREATHE_MARK_STR, "")
+            .replace(CloudRevealController.DOTS_MARK_STR, "")
             .trim()
     }
 
@@ -266,7 +268,7 @@ object GeminiChatClient {
             extraLogs.appendLine("[${ts()}] [WEB-SEARCH] Модель запросила поиск -> «$searchQuery»")
         }
         withContext(Dispatchers.Main) {
-            onDelta("${CloudRevealController.BREATHE_MARK_STR}Ищу в интернете: «${searchQuery.take(64)}»…")
+            onDelta("${CloudRevealController.BREATHE_MARK_STR}Ищу в интернете…")
         }
 
         val webResp = WebSearchEngine.search(searchQuery, maxResults = 8) { msg ->

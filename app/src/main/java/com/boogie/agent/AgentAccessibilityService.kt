@@ -3340,8 +3340,6 @@ while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMi
                         val rect = Rect()
                         bar.getBoundsInScreen(rect)
                         if (rect.width() > 0 && rect.height() > 0) {
-                            effectsOverlay?.showSwipe(sw * 0.5f, sh * 0.55f, rect.centerX().toFloat(), rect.centerY().toFloat(), 420L)
-                            delay(440L)
                             dispatchGestureTapSuspend(rect.centerX(), rect.centerY())
                             delay(520L)
                         } else {
@@ -3350,8 +3348,6 @@ while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMi
                         }
                     } else {
                         val fy = (sh * 0.085f).toInt()
-                        effectsOverlay?.showSwipe(sw * 0.5f, sh * 0.55f, sw * 0.5f, fy.toFloat(), 420L)
-                        delay(440L)
                         dispatchGestureTapSuspend(sw / 2, fy)
                         delay(520L)
                     }

@@ -1278,8 +1278,8 @@ class SettingsActivity : AppCompatActivity() {
         }
         scroll.setOnScrollChangeListener { _, _, _, _, _ ->
             updateTopSaveVisibility(true)
-            topBlurView.invalidateThrottled()
-            bottomBlurView.invalidateThrottled()
+            topBlurView.invalidateNow()
+            bottomBlurView.invalidateNow()
         }
         scroll.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
             updateTopSaveVisibility(true)

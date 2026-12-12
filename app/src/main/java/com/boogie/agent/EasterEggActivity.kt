@@ -341,23 +341,38 @@ class EasterEggActivity : AppCompatActivity() {
         private fun shuffleColors(originCol: Int, originRow: Int, instant: Boolean) {
             if (tiles.size < 4) return
             val now = SystemClock.uptimeMillis()
-            var darkIdx = Random.nextInt(tiles.size)
-            var guard = 0
-            while (darkIdx == lastDarkIdx && guard < 12) { darkIdx = Random.nextInt(tiles.size); guard++ }
-            var lightIdx = Random.nextInt(tiles.size)
-            guard = 0
-            while ((lightIdx == darkIdx || lightIdx == lastLightIdx) && guard < 16) { lightIdx = Random.nextInt(tiles.size); guard++ }
-            lastDarkIdx = darkIdx
-            lastLightIdx = lightIdx
+            val safeIndices = tiles.indices.filter { idx ->
+                val r = tiles[idx].row
+                r in 2..(rows - 3).coerceAtLeast(2)
+            }.ifEmpty { tiles.indices.toList() }
+
+            val pool = safeIndices.shuffled(Random)
+            val darkCount = Random.nextInt(1, 7).coerceAtMost((pool.size / 2).coerceAtLeast(1))
+            val lightCount = Random.nextInt(1, 7).coerceAtMost((pool.size - darkCount).coerceAtLeast(1))
+            val darkSet = HashSet<Int>(darkCount)
+            val lightSet = HashSet<Int>(lightCount)
+            var cursor = 0
+            while (darkSet.size < darkCount && cursor < pool.size) {
+                val cand = pool[cursor++]
+                if (darkCount == 1 && cand == lastDarkIdx && cursor < pool.size) continue
+                darkSet.add(cand)
+            }
+            while (lightSet.size < lightCount && cursor < pool.size) {
+                val cand = pool[cursor++]
+                if (lightCount == 1 && cand == lastLightIdx && cursor < pool.size) continue
+                lightSet.add(cand)
+            }
+            lastDarkIdx = darkSet.firstOrNull() ?: -1
+            lastLightIdx = lightSet.firstOrNull() ?: -1
 
             for (idx in tiles.indices) {
                 val t = tiles[idx]
-                val targetColor = when (idx) {
-                    darkIdx -> {
+                val targetColor = when {
+                    idx in darkSet -> {
                         t.isDark = true; t.isLight = false
                         AgentEffectsOverlay.hslToColor(baseHue + Random.nextFloat() * 14f - 7f, (baseSat * 0.85f).coerceIn(0.45f, 0.85f), 0.25f)
                     }
-                    lightIdx -> {
+                    idx in lightSet -> {
                         t.isDark = false; t.isLight = true
                         AgentEffectsOverlay.hslToColor(baseHue + Random.nextFloat() * 14f - 7f, (baseSat * 0.78f).coerceIn(0.38f, 0.78f), 0.84f)
                     }

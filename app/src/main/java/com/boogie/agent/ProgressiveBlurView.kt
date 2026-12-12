@@ -39,6 +39,8 @@ class ProgressiveBlurView(
     private var lastW = 0
     private var lastH = 0
     private var bleedPx = 0
+    private var capW = 0
+    private var capH = 0
     private val myLoc = IntArray(2)
     private val srcLoc = IntArray(2)
 
@@ -46,12 +48,10 @@ class ProgressiveBlurView(
     private var band1NodeObj: Any? = null
     private var band2NodeObj: Any? = null
     private var band3NodeObj: Any? = null
-    private var band4NodeObj: Any? = null
 
     private var mask1Paint: Paint? = null
     private var mask2Paint: Paint? = null
     private var mask3Paint: Paint? = null
-    private var mask4Paint: Paint? = null
     private var tintPaint: Paint? = null
     private var fallbackPaint: Paint? = null
 
@@ -63,19 +63,23 @@ class ProgressiveBlurView(
         if (isAttachedToWindow) invalidate()
     }
 
-    fun invalidateThrottled(minIntervalMs: Long = 34L) {
+    fun invalidateNow() {
+        if (pendingInvalidate) {
+            removeCallbacks(deferredInvalidate)
+            pendingInvalidate = false
+        }
+        lastInvalidateMs = SystemClock.uptimeMillis()
+        if (isAttachedToWindow) invalidate()
+    }
+
+    fun invalidateThrottled(minIntervalMs: Long = 16L) {
         val now = SystemClock.uptimeMillis()
         val elapsed = now - lastInvalidateMs
         if (elapsed >= minIntervalMs) {
-            if (pendingInvalidate) {
-                removeCallbacks(deferredInvalidate)
-                pendingInvalidate = false
-            }
-            lastInvalidateMs = now
-            invalidate()
+            invalidateNow()
         } else if (!pendingInvalidate) {
             pendingInvalidate = true
-            postDelayed(deferredInvalidate, (minIntervalMs - elapsed).coerceAtLeast(8L))
+            postDelayed(deferredInvalidate, (minIntervalMs - elapsed).coerceAtLeast(4L))
         }
     }
 
@@ -146,13 +150,14 @@ class ProgressiveBlurView(
         lastH = h
         val hf = h.toFloat().coerceAtLeast(1f)
         val d = resources.displayMetrics.density
-        bleedPx = (32f * d).toInt()
+        bleedPx = (28f * d).toInt()
         val recH = h + bleedPx
+        capW = ((w + 1) / 2).coerceAtLeast(1)
+        capH = ((recH + 1) / 2).coerceAtLeast(1)
 
-        mask1Paint = makeSmoothMaskPaint(hf, 0f, minOf(44f * d, hf), power = 1.35)
-        mask2Paint = makeSmoothMaskPaint(hf, minOf(16f * d, hf * 0.35f), minOf(62f * d, hf), power = 1.1)
-        mask3Paint = makeSmoothMaskPaint(hf, minOf(32f * d, hf * 0.55f), minOf(82f * d, hf), power = 1.0)
-        mask4Paint = makeSmoothMaskPaint(hf, minOf(48f * d, hf * 0.72f), minOf(102f * d, hf), power = 1.0)
+        mask1Paint = makeSmoothMaskPaint(hf, 0f, minOf(48f * d, hf), power = 1.25)
+        mask2Paint = makeSmoothMaskPaint(hf, minOf(20f * d, hf * 0.38f), minOf(74f * d, hf), power = 1.05)
+        mask3Paint = makeSmoothMaskPaint(hf, minOf(42f * d, hf * 0.62f), minOf(100f * d, hf), power = 1.0)
         tintPaint = makeSmoothTintPaint(hf, minOf(14f * d, hf * 0.25f), maxAlpha = 0.95f, power = 1.35)
         fallbackPaint = makeSmoothTintPaint(hf, 0f, maxAlpha = 0.97f, power = 1.2)
 
@@ -162,18 +167,16 @@ class ProgressiveBlurView(
             val b1 = (band1NodeObj as? RenderNode) ?: RenderNode("blurB1_$tag").also { band1NodeObj = it }
             val b2 = (band2NodeObj as? RenderNode) ?: RenderNode("blurB2_$tag").also { band2NodeObj = it }
             val b3 = (band3NodeObj as? RenderNode) ?: RenderNode("blurB3_$tag").also { band3NodeObj = it }
-            val b4 = (band4NodeObj as? RenderNode) ?: RenderNode("blurB4_$tag").also { band4NodeObj = it }
 
-            src.setPosition(0, 0, w, recH)
-            b1.setPosition(0, 0, w, recH)
-            b2.setPosition(0, 0, w, recH)
-            b3.setPosition(0, 0, w, recH)
-            b4.setPosition(0, 0, w, recH)
+            src.setPosition(0, 0, capW, capH)
+            b1.setPosition(0, 0, capW, capH)
+            b2.setPosition(0, 0, capW, capH)
+            b3.setPosition(0, 0, capW, capH)
 
-            b1.setRenderEffect(RenderEffect.createBlurEffect(2.2f * d, 2.2f * d, Shader.TileMode.CLAMP))
-            b2.setRenderEffect(RenderEffect.createBlurEffect(6.0f * d, 6.0f * d, Shader.TileMode.CLAMP))
-            b3.setRenderEffect(RenderEffect.createBlurEffect(13.0f * d, 13.0f * d, Shader.TileMode.CLAMP))
-            b4.setRenderEffect(RenderEffect.createBlurEffect(24.0f * d, 24.0f * d, Shader.TileMode.CLAMP))
+            // Радиусы в 0.5x пространстве = x2 визуальный блюр при вчетверо меньшей нагрузке на GPU
+            b1.setRenderEffect(RenderEffect.createBlurEffect(1.6f * d, 1.6f * d, Shader.TileMode.CLAMP))
+            b2.setRenderEffect(RenderEffect.createBlurEffect(5.2f * d, 5.2f * d, Shader.TileMode.CLAMP))
+            b3.setRenderEffect(RenderEffect.createBlurEffect(12.0f * d, 12.0f * d, Shader.TileMode.CLAMP))
         }
     }
 
@@ -193,19 +196,18 @@ class ProgressiveBlurView(
             val b1 = band1NodeObj as? RenderNode
             val b2 = band2NodeObj as? RenderNode
             val b3 = band3NodeObj as? RenderNode
-            val b4 = band4NodeObj as? RenderNode
-            if (src != null && b1 != null && b2 != null && b3 != null && b4 != null) {
+            if (src != null && b1 != null && b2 != null && b3 != null) {
                 val obs = sourceView as? ObservableBlurContainer
                 try {
                     getLocationInWindow(myLoc)
                     sourceView.getLocationInWindow(srcLoc)
                     val dx = (srcLoc[0] - myLoc[0]).toFloat()
                     val dy = (srcLoc[1] - myLoc[1]).toFloat()
-                    val recH = h + bleedPx
                     val yShift = if (edge == BlurEdge.BOTTOM) bleedPx.toFloat() else 0f
 
-                    val rec = src.beginRecording(w, recH)
+                    val rec = src.beginRecording(capW, capH)
                     rec.drawColor(tintColor)
+                    rec.scale(0.5f, 0.5f)
                     rec.translate(dx, dy + yShift)
                     obs?.isCapturingBlurSource = true
                     try {
@@ -216,18 +218,15 @@ class ProgressiveBlurView(
                     src.endRecording()
 
                     fun drawBlurBand(node: RenderNode, maskPaint: Paint) {
-                        val bRec = node.beginRecording(w, recH)
+                        val bRec = node.beginRecording(capW, capH)
                         bRec.drawRenderNode(src)
                         node.endRecording()
                         val save = canvas.saveLayer(0f, 0f, w.toFloat(), h.toFloat(), null)
-                        if (yShift != 0f) {
-                            canvas.save()
-                            canvas.translate(0f, -yShift)
-                            canvas.drawRenderNode(node)
-                            canvas.restore()
-                        } else {
-                            canvas.drawRenderNode(node)
-                        }
+                        canvas.save()
+                        if (yShift != 0f) canvas.translate(0f, -yShift)
+                        canvas.scale(2f, 2f)
+                        canvas.drawRenderNode(node)
+                        canvas.restore()
                         canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), maskPaint)
                         canvas.restoreToCount(save)
                     }
@@ -235,7 +234,6 @@ class ProgressiveBlurView(
                     drawBlurBand(b1, mask1Paint!!)
                     drawBlurBand(b2, mask2Paint!!)
                     drawBlurBand(b3, mask3Paint!!)
-                    drawBlurBand(b4, mask4Paint!!)
                     canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), tintPaint!!)
                     return
                 } catch (_: Throwable) {
