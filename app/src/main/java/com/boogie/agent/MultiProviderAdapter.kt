@@ -181,6 +181,8 @@ object MultiProviderAdapter {
         val primaryExpected = customEndpoint?.defaultModel?.trim()?.ifEmpty { provider.defaultModel }
             ?: prefs.getProviderModel(provider)
         var lastErr = "Ошибка $provLabel"
+        var consecutiveGatewayErrors = 0
+        var lastGatewayCode = 0
 
         for ((modelIdx, model) in models.withIndex()) {
             if (!isActive) throw CancellationException("Chat stream canceled")
@@ -196,6 +198,7 @@ object MultiProviderAdapter {
             var rateLimitErrors = 0
             var deadKeyErrors = 0
             var modelBlocked = false
+            var longModelBlock = false
             var geoBlocked = false
 
             for (attempt in activeKeys.indices) {
@@ -257,19 +260,36 @@ object MultiProviderAdapter {
                             }
                             when (code) {
                                 401, 402 -> {
+                                    consecutiveGatewayErrors = 0
                                     deadKeyErrors++
                                     GeminiApiClient.providerBlockedUntilMs["$provScope|$apiKey"] =
                                         System.currentTimeMillis() + GeminiApiClient.PROVIDER_BLOCKED_COOLDOWN_MS
                                 }
                                 403 -> {
+                                    consecutiveGatewayErrors = 0
                                     modelBlocked = true
+                                    if (low.contains("balance") || low.contains("top-up") || low.contains("top up") ||
+                                        low.contains("billing") || low.contains("payment") || low.contains("credit")
+                                    ) {
+                                        longModelBlock = true
+                                    }
                                 }
                                 429 -> {
+                                    consecutiveGatewayErrors = 0
                                     rateLimitErrors++
                                     GeminiApiClient.keyRateLimitedUntilMs[keySlot] = System.currentTimeMillis() + GeminiApiClient.KEY_429_COOLDOWN_MS
                                 }
-                                500, 502, 503, 529 -> overloadErrors++
+                                502, 504, in 520..524 -> {
+                                    overloadErrors++
+                                    consecutiveGatewayErrors++
+                                    lastGatewayCode = code
+                                }
+                                500, 503, 529 -> {
+                                    consecutiveGatewayErrors = 0
+                                    overloadErrors++
+                                }
                                 404, 400 -> {
+                                    consecutiveGatewayErrors = 0
                                     if (code == 404 ||
                                         low.contains("image model") ||
                                         low.contains("images/generations") ||
@@ -280,11 +300,15 @@ object MultiProviderAdapter {
                                         overloadErrors++
                                     }
                                 }
-                                else -> overloadErrors++
+                                else -> {
+                                    consecutiveGatewayErrors = 0
+                                    overloadErrors++
+                                }
                             }
                             return@use
                         }
 
+                        consecutiveGatewayErrors = 0
                         GeminiApiClient.overloadedUntilMs.remove(modelSlot)
                         GeminiApiClient.modelBlockedUntilMs.remove(modelSlot)
                         val acc = StringBuilder()
@@ -407,8 +431,13 @@ object MultiProviderAdapter {
                     log("[CHAT-PROVIDER] $provLabel: нет доступа по ключу/подписке (401/402) — прекращаю перебор моделей")
                     return@withContext ProviderStreamResult(error = lastErr)
                 }
+                if (consecutiveGatewayErrors >= 3) {
+                    log("[CHAT-PROVIDER] $provLabel: $consecutiveGatewayErrors× HTTP $lastGatewayCode подряд (шлюз недоступен) — пропускаю провайдер")
+                    return@withContext ProviderStreamResult(error = lastErr)
+                }
                 if (modelBlocked) {
-                    GeminiApiClient.modelBlockedUntilMs[modelSlot] = System.currentTimeMillis() + GeminiApiClient.MODEL_BLOCKED_COOLDOWN_MS
+                    val blockMs = if (longModelBlock) 6 * 3600_000L else GeminiApiClient.MODEL_BLOCKED_COOLDOWN_MS
+                    GeminiApiClient.modelBlockedUntilMs[modelSlot] = System.currentTimeMillis() + blockMs
                     break
                 }
                 if (overloadErrors >= 1) {
@@ -469,6 +498,8 @@ object MultiProviderAdapter {
             return@withContext Result.failure(Exception("$provLabel: все модели временно недоступны"))
         }
         var lastError: Exception = Exception("Ошибка $provLabel")
+        var consecutiveGatewayErrors = 0
+        var lastGatewayCode = 0
 
         for (model in models) {
             if (isCanceled() || !isActive) throw CancellationException("API request canceled")
@@ -480,6 +511,7 @@ object MultiProviderAdapter {
             var rateLimitErrors = 0
             var deadKeyErrors = 0
             var modelBlocked = false
+            var longModelBlock = false
             var geoBlocked = false
 
             for (attempt in activeKeys.indices) {
@@ -570,26 +602,40 @@ object MultiProviderAdapter {
                                 return@use
                             }
                             if (resp.code == 403) {
+                                consecutiveGatewayErrors = 0
                                 modelBlocked = true
+                                if (low.contains("balance") || low.contains("top-up") || low.contains("top up") ||
+                                    low.contains("billing") || low.contains("payment") || low.contains("credit")
+                                ) {
+                                    longModelBlock = true
+                                }
                                 val snippet = summarizeErr(bodyStr)
                                 lastError = Exception("HTTP 403 ($provLabel/$model): $snippet")
                                 AgentState.addDetailedOnly("[API] <- HTTP 403 (${durMs}ms) ; $provLabel/$model ; $snippet")
                                 return@use
                             }
                             if (resp.code == 429) {
+                                consecutiveGatewayErrors = 0
                                 rateLimitErrors++
                                 GeminiApiClient.keyRateLimitedUntilMs[keySlot] = System.currentTimeMillis() + GeminiApiClient.KEY_429_COOLDOWN_MS
                                 lastError = Exception("HTTP 429 ($provLabel/$model)")
                                 AgentState.addDetailedOnly("[API] <- HTTP 429 (${durMs}ms) ; $provLabel/$model ; ${summarizeErr(bodyStr)}")
                                 return@use
                             }
-                            if (resp.code == 500 || resp.code == 502 || resp.code == 503 || resp.code == 529) {
+                            if (resp.code == 500 || resp.code == 502 || resp.code == 503 || resp.code == 504 || resp.code == 529 || resp.code in 520..524) {
                                 overloadErrors++
+                                if (resp.code == 502 || resp.code == 504 || resp.code in 520..524) {
+                                    consecutiveGatewayErrors++
+                                    lastGatewayCode = resp.code
+                                } else {
+                                    consecutiveGatewayErrors = 0
+                                }
                                 lastError = Exception("HTTP ${resp.code} ($provLabel/$model)")
                                 AgentState.addDetailedOnly("[API] <- HTTP ${resp.code} (${durMs}ms) ; $provLabel/$model ; ${summarizeErr(bodyStr)}")
                                 return@use
                             }
                             if (!resp.isSuccessful) {
+                                consecutiveGatewayErrors = 0
                                 val snippet = summarizeErr(bodyStr)
                                 lastError = Exception("HTTP ${resp.code} ($provLabel/$model): $snippet")
                                 AgentState.addDetailedOnly("[API] <- HTTP ${resp.code} (${durMs}ms) ; $provLabel/$model ; $snippet")
@@ -605,6 +651,7 @@ object MultiProviderAdapter {
                                 return@use
                             }
 
+                            consecutiveGatewayErrors = 0
                             GeminiApiClient.overloadedUntilMs.remove(modelSlot)
                             GeminiApiClient.modelBlockedUntilMs.remove(modelSlot)
                             val rawAnswer = when (provider.protocol) {
@@ -654,8 +701,13 @@ object MultiProviderAdapter {
                     AgentState.addDetailedOnly("[API-PROVIDER] $provLabel: нет доступа по ключу/подписке (401/402) — пропускаю провайдер")
                     return@withContext Result.failure(lastError)
                 }
+                if (consecutiveGatewayErrors >= 3) {
+                    AgentState.addDetailedOnly("[API-PROVIDER] $provLabel: $consecutiveGatewayErrors× HTTP $lastGatewayCode подряд (шлюз недоступен) — пропускаю провайдер")
+                    return@withContext Result.failure(lastError)
+                }
                 if (modelBlocked) {
-                    GeminiApiClient.modelBlockedUntilMs[modelSlot] = System.currentTimeMillis() + GeminiApiClient.MODEL_BLOCKED_COOLDOWN_MS
+                    val blockMs = if (longModelBlock) 6 * 3600_000L else GeminiApiClient.MODEL_BLOCKED_COOLDOWN_MS
+                    GeminiApiClient.modelBlockedUntilMs[modelSlot] = System.currentTimeMillis() + blockMs
                     break
                 }
                 if (overloadErrors >= 1) {

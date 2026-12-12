@@ -2296,8 +2296,12 @@ while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMi
                 return true
             }
             "swipe" -> {
-                flyCursorBeforeAction(action.x, action.y)
-                performSwipe(action.x, action.y, action.x2, action.y2)
+                val sc = sanitizeSwipeCoords(action.x, action.y, action.x2, action.y2)
+                if (sc[0] != action.x || sc[1] != action.y) {
+                    AgentState.addDetailedOnly("[SWIPE-SAFE] Отодвинул старт свайпа от системного края: (${action.x},${action.y}) -> (${sc[0]},${sc[1]})")
+                }
+                flyCursorBeforeAction(sc[0], sc[1])
+                performSwipe(sc[0], sc[1], sc[2], sc[3])
                 delay(380L)
                 return true
             }
@@ -3140,9 +3144,27 @@ while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMi
             .firstOrNull()?.third
     }
 
+    private fun sanitizeSwipeCoords(x1: Int, y1: Int, x2: Int, y2: Int): IntArray {
+        val (sw, sh) = getRealScreenSize()
+        if (sw <= 0 || sh <= 0) return intArrayOf(x1, y1, x2, y2)
+        val marginX = (sw * 0.12f).toInt().coerceIn(100, 140)
+        val marginTop = (sh * 0.11f).toInt().coerceIn(200, 280)
+        val marginBottom = (sh * 0.09f).toInt().coerceIn(160, 230)
+        val sx1 = x1.coerceIn(marginX, (sw - marginX).coerceAtLeast(marginX))
+        val sy1 = y1.coerceIn(marginTop, (sh - marginBottom).coerceAtLeast(marginTop))
+        val sx2 = x2.coerceIn(24, (sw - 24).coerceAtLeast(24))
+        val sy2 = y2.coerceIn(48, (sh - 48).coerceAtLeast(48))
+        return intArrayOf(sx1, sy1, sx2, sy2)
+    }
+
     private fun performSwipe(x1: Int, y1: Int, x2: Int, y2: Int) {
-        val dx = x2 - x1
-        val dy = y2 - y1
+        val sc = sanitizeSwipeCoords(x1, y1, x2, y2)
+        val sx1 = sc[0]
+        val sy1 = sc[1]
+        val sx2 = sc[2]
+        val sy2 = sc[3]
+        val dx = sx2 - sx1
+        val dy = sy2 - sy1
         val dir = buildString {
             if (kotlin.math.abs(dy) > 60) append(if (dy < 0) "палец↑/скролл↓" else "палец↓/скролл↑")
             if (kotlin.math.abs(dx) > 60) {
@@ -3150,13 +3172,13 @@ while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMi
                 append(if (dx < 0) "влево" else "вправо")
             }
         }.ifEmpty { "короткий" }
-        AgentState.addDetailedOnly("[SWIPE] ($x1,$y1)->($x2,$y2) dx=$dx dy=$dy [$dir]")
-        if (shouldShowCursorEffect()) effectsOverlay?.showSwipe(x1.toFloat(), y1.toFloat(), x2.toFloat(), y2.toFloat(), 320L)
-        val needPass = OverlayService.instance?.intersectsSegment(x1, y1, x2, y2) == true
+        AgentState.addDetailedOnly("[SWIPE] ($sx1,$sy1)->($sx2,$sy2) dx=$dx dy=$dy [$dir]")
+        if (shouldShowCursorEffect()) effectsOverlay?.showSwipe(sx1.toFloat(), sy1.toFloat(), sx2.toFloat(), sy2.toFloat(), 320L)
+        val needPass = OverlayService.instance?.intersectsSegment(sx1, sy1, sx2, sy2) == true
         if (needPass) OverlayService.instance?.setPassThrough(true)
         val path = Path().apply {
-            moveTo(x1.toFloat(), y1.toFloat())
-            lineTo(x2.toFloat(), y2.toFloat())
+            moveTo(sx1.toFloat(), sy1.toFloat())
+            lineTo(sx2.toFloat(), sy2.toFloat())
         }
         val gesture = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(path, 0, 300))
