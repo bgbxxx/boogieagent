@@ -1,5 +1,6 @@
 package com.boogie.agent
 
+import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Canvas
@@ -13,9 +14,13 @@ import android.graphics.RenderNode
 import android.graphics.Shader
 import android.os.Build
 import android.os.SystemClock
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
+import android.view.animation.DecelerateInterpolator
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import kotlin.math.abs
 
 enum class BlurEdge { TOP, BOTTOM }
 
@@ -31,14 +36,151 @@ class ObservableBlurContainer(ctx: Context) : LinearLayout(ctx) {
     }
 }
 
+class ElasticScrollView(ctx: Context) : ScrollView(ctx) {
+    var onOverscrollChanged: (() -> Unit)? = null
+
+    private val touchSlop = ViewConfiguration.get(ctx).scaledTouchSlop
+    private var downY = 0f
+    private var lastY = 0f
+    private var trackingTouch = false
+    private var overPullPx = 0f
+    private var settleAnim: ValueAnimator? = null
+
+    init {
+        super.setOverScrollMode(OVER_SCROLL_NEVER)
+    }
+
+    override fun setOverScrollMode(mode: Int) {
+        super.setOverScrollMode(OVER_SCROLL_NEVER)
+    }
+
+    private fun applyOverPull(px: Float) {
+        overPullPx = px
+        val child = getChildAt(0) ?: return
+        if (abs(px) < 0.5f) {
+            child.scaleY = 1f
+            child.translationY = 0f
+            onOverscrollChanged?.invoke()
+            return
+        }
+        val h = height.coerceAtLeast(1).toFloat()
+        val norm = (abs(px) / h).coerceIn(0f, 1.6f)
+        val stretch = 0.085f * (1f - 1f / (1f + norm * 2.2f))
+        val shift = px * 0.14f / (1f + norm * 1.4f)
+        child.pivotX = child.width * 0.5f
+        child.pivotY = if (px > 0f) {
+            scrollY.toFloat()
+        } else {
+            (scrollY + height).toFloat().coerceAtMost(child.height.toFloat())
+        }
+        child.scaleY = 1f + stretch
+        child.translationY = shift
+        onOverscrollChanged?.invoke()
+    }
+
+    private fun settleBack() {
+        val start = overPullPx
+        if (abs(start) < 0.5f) {
+            applyOverPull(0f)
+            return
+        }
+        settleAnim?.cancel()
+        settleAnim = ValueAnimator.ofFloat(start, 0f).apply {
+            duration = 280L
+            interpolator = DecelerateInterpolator(2.3f)
+            addUpdateListener { va ->
+                applyOverPull(va.animatedValue as Float)
+            }
+            start()
+        }
+    }
+
+    override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                settleAnim?.cancel()
+                downY = ev.y
+                lastY = ev.y
+                trackingTouch = true
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val dy = ev.y - downY
+                lastY = ev.y
+                if (!canScrollVertically(-1) && !canScrollVertically(1) && abs(dy) > touchSlop) {
+                    return true
+                }
+            }
+            MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_POINTER_UP -> {
+                trackingTouch = false
+            }
+        }
+        return super.onInterceptTouchEvent(ev)
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    override fun onTouchEvent(ev: MotionEvent): Boolean {
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                settleAnim?.cancel()
+                lastY = ev.y
+                trackingTouch = true
+                return super.onTouchEvent(ev)
+            }
+            MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_POINTER_UP -> {
+                trackingTouch = false
+                return super.onTouchEvent(ev)
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (!trackingTouch) {
+                    lastY = ev.y
+                    trackingTouch = true
+                }
+                val dy = ev.y - lastY
+                lastY = ev.y
+
+                if (overPullPx > 0f) {
+                    val next = (overPullPx + dy).coerceAtLeast(0f)
+                    applyOverPull(next)
+                    if (next > 0f) return true
+                } else if (overPullPx < 0f) {
+                    val next = (overPullPx + dy).coerceAtMost(0f)
+                    applyOverPull(next)
+                    if (next < 0f) return true
+                } else {
+                    if (dy > 0f && !canScrollVertically(-1)) {
+                        applyOverPull(dy)
+                        return true
+                    }
+                    if (dy < 0f && !canScrollVertically(1)) {
+                        applyOverPull(dy)
+                        return true
+                    }
+                }
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                trackingTouch = false
+                if (abs(overPullPx) >= 0.5f) {
+                    settleBack()
+                    super.onTouchEvent(ev)
+                    return true
+                }
+            }
+        }
+        return super.onTouchEvent(ev)
+    }
+
+    override fun onDetachedFromWindow() {
+        settleAnim?.cancel()
+        super.onDetachedFromWindow()
+    }
+}
+
 class ProgressiveBlurView(
     ctx: Context,
     private val edge: BlurEdge,
     private val sourceView: View,
     private val tintColor: Int
 ) : View(ctx) {
-    var scrollHost: ScrollView? = null
-
     private var lastW = 0
     private var lastH = 0
     private var bleedPx = 0
@@ -183,15 +325,6 @@ class ProgressiveBlurView(
     }
 
     @SuppressLint("NewApi")
-    private fun getOverscrollPull(): Pair<Float, Float> {
-        val sv = scrollHost ?: return 0f to 0f
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return 0f to 0f
-        val topDist = try { sv.topEdgeEffectDistance } catch (_: Throwable) { 0f }
-        val botDist = try { sv.bottomEdgeEffectDistance } catch (_: Throwable) { 0f }
-        return topDist to botDist
-    }
-
-    @SuppressLint("NewApi")
     override fun onDraw(canvas: Canvas) {
         val w = width
         val h = height
@@ -215,31 +348,16 @@ class ProgressiveBlurView(
                     val dx = (srcLoc[0] - myLoc[0]).toFloat()
                     val dy = (srcLoc[1] - myLoc[1]).toFloat()
                     val yShift = if (edge == BlurEdge.BOTTOM) bleedPx.toFloat() else 0f
-
-                    val (topPull, botPull) = getOverscrollPull()
-                    val sv = scrollHost
-                    val svH = (sv?.height ?: h).toFloat().coerceAtLeast(1f)
-                    val isPulling = topPull > 0.0005f || botPull > 0.0005f
+                    val sx = sourceView.scaleX
+                    val sy = sourceView.scaleY
 
                     val rec = src.beginRecording(capW, capH)
                     rec.drawColor(tintColor)
                     rec.scale(0.5f, 0.5f)
                     rec.translate(dx, dy + yShift)
-
-                    // Повторяем системный stretch EdgeEffect при оверскролле за край
-                    if (isPulling && sv != null) {
-                        val svLoc = IntArray(2)
-                        sv.getLocationInWindow(svLoc)
-                        val svTopInSrc = (svLoc[1] - srcLoc[1]).toFloat()
-                        if (topPull > 0.0005f) {
-                            val sy = 1f + topPull
-                            rec.scale(1f, sy, 0f, svTopInSrc)
-                        } else if (botPull > 0.0005f) {
-                            val sy = 1f + botPull
-                            rec.scale(1f, sy, 0f, svTopInSrc + svH)
-                        }
+                    if (sx != 1f || sy != 1f) {
+                        rec.scale(sx, sy)
                     }
-
                     obs?.isCapturingBlurSource = true
                     try {
                         sourceView.draw(rec)
@@ -266,11 +384,6 @@ class ProgressiveBlurView(
                     drawBlurBand(b2, mask2Paint!!)
                     drawBlurBand(b3, mask3Paint!!)
                     canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), tintPaint!!)
-
-                    // Пока пользователь тянет или отпускает оверскролл — перерисовываем каждый кадр
-                    if (isPulling) {
-                        postInvalidateOnAnimation()
-                    }
                     return
                 } catch (_: Throwable) {
                     obs?.isCapturingBlurSource = false

@@ -301,7 +301,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         // Chat Feed на всю высоту (уходит под шапку и под нижнюю панель)
-        scrollView = ScrollView(this).apply {
+        scrollView = ElasticScrollView(this).apply {
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
@@ -331,7 +331,7 @@ class MainActivity : AppCompatActivity() {
                 Gravity.TOP
             )
         }
-        topBlurView = ProgressiveBlurView(this, BlurEdge.TOP, chatContainer, pal.bgSurface).also { it.scrollHost = scrollView }.apply {
+        topBlurView = ProgressiveBlurView(this, BlurEdge.TOP, chatContainer, pal.bgSurface).apply {
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 dp(88),
@@ -480,7 +480,7 @@ class MainActivity : AppCompatActivity() {
                 Gravity.BOTTOM
             )
         }
-        bottomBlurView = ProgressiveBlurView(this, BlurEdge.BOTTOM, chatContainer, pal.bgSurface).also { it.scrollHost = scrollView }.apply {
+        bottomBlurView = ProgressiveBlurView(this, BlurEdge.BOTTOM, chatContainer, pal.bgSurface).apply {
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 dp(96),
@@ -760,12 +760,9 @@ class MainActivity : AppCompatActivity() {
             topBlurView.invalidateNow()
             bottomBlurView.invalidateNow()
         }
-        scrollView.setOnTouchListener { _, ev ->
-            if (ev.actionMasked == MotionEvent.ACTION_MOVE || ev.actionMasked == MotionEvent.ACTION_UP) {
-                topBlurView.invalidateNow()
-                bottomBlurView.invalidateNow()
-            }
-            false
+        (scrollView as? ElasticScrollView)?.onOverscrollChanged = {
+            topBlurView.invalidateNow()
+            bottomBlurView.invalidateNow()
         }
         scrollView.setOnScrollChangeListener { _, _, _, _, _ ->
             topBlurView.invalidateNow()
