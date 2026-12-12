@@ -301,7 +301,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         // Chat Feed на всю высоту (уходит под шапку и под нижнюю панель)
-        scrollView = ScrollView(this).apply {
+        scrollView = ObservableBlurScrollView(this).apply {
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
@@ -331,7 +331,7 @@ class MainActivity : AppCompatActivity() {
                 Gravity.TOP
             )
         }
-        topBlurView = ProgressiveBlurView(this, BlurEdge.TOP, chatContainer, pal.bgSurface).apply {
+        topBlurView = ProgressiveBlurView(this, BlurEdge.TOP, scrollView, pal.bgSurface).apply {
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 dp(88),
@@ -480,7 +480,7 @@ class MainActivity : AppCompatActivity() {
                 Gravity.BOTTOM
             )
         }
-        bottomBlurView = ProgressiveBlurView(this, BlurEdge.BOTTOM, chatContainer, pal.bgSurface).apply {
+        bottomBlurView = ProgressiveBlurView(this, BlurEdge.BOTTOM, scrollView, pal.bgSurface).apply {
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 dp(96),
@@ -756,9 +756,13 @@ class MainActivity : AppCompatActivity() {
         contentRoot.addView(focusOverlay)
 
         // Синхронизация прогрессивного блюра со скроллом и анимациями ленты
+        (scrollView as? ObservableBlurScrollView)?.onFrameDrawn = {
+            topBlurView.invalidateNow()
+            bottomBlurView.invalidateNow()
+        }
         chatContainer.onFrameDrawn = {
-            topBlurView.invalidateThrottled()
-            bottomBlurView.invalidateThrottled()
+            topBlurView.invalidateNow()
+            bottomBlurView.invalidateNow()
         }
         scrollView.setOnScrollChangeListener { _, _, _, _, _ ->
             topBlurView.invalidateNow()

@@ -347,8 +347,8 @@ class EasterEggActivity : AppCompatActivity() {
             }.ifEmpty { tiles.indices.toList() }
 
             val pool = safeIndices.shuffled(Random)
-            val darkCount = Random.nextInt(1, 7).coerceAtMost((pool.size / 2).coerceAtLeast(1))
-            val lightCount = Random.nextInt(1, 7).coerceAtMost((pool.size - darkCount).coerceAtLeast(1))
+            val darkCount = Random.nextInt(4, 10).coerceAtMost((pool.size / 2).coerceAtLeast(1))
+            val lightCount = Random.nextInt(4, 10).coerceAtMost((pool.size - darkCount).coerceAtLeast(1))
             val darkSet = HashSet<Int>(darkCount)
             val lightSet = HashSet<Int>(lightCount)
             var cursor = 0
@@ -454,7 +454,7 @@ class EasterEggActivity : AppCompatActivity() {
                     if (nextStep > maxMatchedStep) maxMatchedStep = nextStep
                     if (nextStep >= combo.steps.size) solvedId = combo.id
                 } else {
-                    val restart = if (matchesToken(combo.steps[0], tapped.isDark, tapped.isLight)) 1 else 0
+                    val restart = if (curStep <= 1 && matchesToken(combo.steps[0], tapped.isDark, tapped.isLight)) 1 else 0
                     comboProgress[i] = restart
                     if (restart > maxMatchedStep) maxMatchedStep = restart
                 }

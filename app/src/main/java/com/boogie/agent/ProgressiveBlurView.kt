@@ -18,12 +18,29 @@ import android.widget.LinearLayout
 
 enum class BlurEdge { TOP, BOTTOM }
 
-class ObservableBlurContainer(ctx: Context) : LinearLayout(ctx) {
-    var isCapturingBlurSource: Boolean = false
-    var onFrameDrawn: (() -> Unit)? = null
+interface BlurSourceHost {
+    var isCapturingBlurSource: Boolean
+    var onFrameDrawn: (() -> Unit)?
+}
+
+class ObservableBlurContainer(ctx: Context) : LinearLayout(ctx), BlurSourceHost {
+    override var isCapturingBlurSource: Boolean = false
+    override var onFrameDrawn: (() -> Unit)? = null
 
     override fun dispatchDraw(canvas: Canvas) {
         super.dispatchDraw(canvas)
+        if (!isCapturingBlurSource) {
+            onFrameDrawn?.invoke()
+        }
+    }
+}
+
+class ObservableBlurScrollView(ctx: Context) : android.widget.ScrollView(ctx), BlurSourceHost {
+    override var isCapturingBlurSource: Boolean = false
+    override var onFrameDrawn: (() -> Unit)? = null
+
+    override fun draw(canvas: Canvas) {
+        super.draw(canvas)
         if (!isCapturingBlurSource) {
             onFrameDrawn?.invoke()
         }
@@ -197,7 +214,7 @@ class ProgressiveBlurView(
             val b2 = band2NodeObj as? RenderNode
             val b3 = band3NodeObj as? RenderNode
             if (src != null && b1 != null && b2 != null && b3 != null) {
-                val obs = sourceView as? ObservableBlurContainer
+                val obs = sourceView as? BlurSourceHost
                 try {
                     getLocationInWindow(myLoc)
                     sourceView.getLocationInWindow(srcLoc)
