@@ -78,21 +78,28 @@ object GeminiChatClient {
     private fun ts(): String = SimpleDateFormat("HH:mm:ss.SSS", Locale.US).format(Date())
 
     private fun sanitizeStreamingReply(raw: String): String {
+        val bm = CloudRevealController.BREATHE_MARK_STR
         var s = raw
-            .replace(FILE_BLOCK_REGEX) { m -> "📄 Файл: ${m.groupValues[1].trim()}" }
-            .replace(GEN_IMAGE_REGEX, "🎨 Генерирую изображение...")
-            .replace(WEB_SEARCH_REGEX, "🌐 Ищу в интернете...")
+            .replace(FILE_BLOCK_REGEX) { m -> "Файл: ${m.groupValues[1].trim()}" }
+            .replace(GEN_IMAGE_REGEX, "${bm}Генерирую изображение…")
+            .replace(WEB_SEARCH_REGEX, "${bm}Ищу в интернете…")
             .replace(MEMORY_UPDATE_REGEX, "")
         val openFileIdx = s.indexOf("[[FILE:", ignoreCase = true)
         if (openFileIdx >= 0) {
-            s = s.substring(0, openFileIdx).trimEnd() + "\n\n📄 Создаю файл..."
+            val prefix = s.substring(0, openFileIdx).trimEnd()
+            s = if (prefix.isEmpty()) "${bm}Создаю файл…" else "$prefix\n\n${bm}Создаю файл…"
         }
         val openSearchIdx = s.indexOf("[[WEB_SEARCH", ignoreCase = true)
         if (openSearchIdx >= 0) {
             val prefix = s.substring(0, openSearchIdx).trimEnd()
-            s = if (prefix.isEmpty()) "🌐 Ищу в интернете..." else "$prefix\n\n🌐 Ищу в интернете..."
+            s = if (prefix.isEmpty()) "${bm}Ищу в интернете…" else "$prefix\n\n${bm}Ищу в интернете…"
         }
-        for (marker in listOf("[[SWITCH_TO_AGENT", "[[GEN_IMAGE", "[[MEMORY")) {
+        val openImageIdx = s.indexOf("[[GEN_IMAGE", ignoreCase = true)
+        if (openImageIdx >= 0) {
+            val prefix = s.substring(0, openImageIdx).trimEnd()
+            s = if (prefix.isEmpty()) "${bm}Генерирую изображение…" else "$prefix\n\n${bm}Генерирую изображение…"
+        }
+        for (marker in listOf("[[SWITCH_TO_AGENT", "[[MEMORY")) {
             val idx = s.indexOf(marker, ignoreCase = true)
             if (idx >= 0) s = s.substring(0, idx)
         }
@@ -123,6 +130,7 @@ object GeminiChatClient {
             .replace(SWITCH_AGENT_REGEX, "")
             .replace(WEB_SEARCH_REGEX, "")
             .replace(MEMORY_UPDATE_REGEX, "")
+            .replace(CloudRevealController.BREATHE_MARK_STR, "")
             .trim()
     }
 
@@ -258,7 +266,7 @@ object GeminiChatClient {
             extraLogs.appendLine("[${ts()}] [WEB-SEARCH] Модель запросила поиск -> «$searchQuery»")
         }
         withContext(Dispatchers.Main) {
-            onDelta("🌐 Ищу в интернете: «${searchQuery.take(64)}»...")
+            onDelta("${CloudRevealController.BREATHE_MARK_STR}Ищу в интернете: «${searchQuery.take(64)}»…")
         }
 
         val webResp = WebSearchEngine.search(searchQuery, maxResults = 8) { msg ->
