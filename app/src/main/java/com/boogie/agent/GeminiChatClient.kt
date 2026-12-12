@@ -55,6 +55,11 @@ object GeminiChatClient {
     private val FILE_BLOCK_REGEX = Regex("""\[\[\s*FILE\s*:\s*([^\]]+)\s*\]\]\r?\n?(.*?)\r?\n?\[\[\s*/FILE\s*\]\]""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
     private val GEN_IMAGE_REGEX = Regex("""\[\[\s*GEN_IMAGE\s*:\s*([^\]]+)\s*\]\s*[^\w\s\]]{0,2}\s*\]""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
     private val MEMORY_UPDATE_REGEX = Regex("""\[\[\s*MEMORY\s*:\s*([^\]]+)\s*\]\s*[^\w\s\]]{0,2}\s*\]""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+    private val WEB_SEARCH_REGEX = Regex("""\[\[\s*WEB_SEARCH\s*:\s*([^\]]+)\s*\]\s*[^\w\s\]]{0,2}\s*\]""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+    private val NO_INTERNET_REFUSAL_REGEX = Regex(
+        """((нет|не\s+имею|отсутствует)\s+(прямого\s+)?доступа\s+(в|к)\s+(интернет|сети|актуальн|новост|данным\s+в\s+реальном\s+времени))|(не\s+могу\s+(получить|проверить|найти|сказать|узнать)\s+(актуальн|свеж|текущ))|(мои\s+знания\s+ограничены|база\s+знаний\s+ограничена|не\s+располагаю\s+актуальн)|((don't|do\s+not)\s+have\s+(access\s+to\s+)?(the\s+)?(internet|real-time|live|current)\s+(data|info|news|prices)?)""",
+        RegexOption.IGNORE_CASE
+    )
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(8, TimeUnit.SECONDS)
@@ -76,16 +81,22 @@ object GeminiChatClient {
         var s = raw
             .replace(FILE_BLOCK_REGEX) { m -> "📄 Файл: ${m.groupValues[1].trim()}" }
             .replace(GEN_IMAGE_REGEX, "🎨 Генерирую изображение...")
+            .replace(WEB_SEARCH_REGEX, "🌐 Ищу в интернете...")
             .replace(MEMORY_UPDATE_REGEX, "")
         val openFileIdx = s.indexOf("[[FILE:", ignoreCase = true)
         if (openFileIdx >= 0) {
             s = s.substring(0, openFileIdx).trimEnd() + "\n\n📄 Создаю файл..."
         }
+        val openSearchIdx = s.indexOf("[[WEB_SEARCH", ignoreCase = true)
+        if (openSearchIdx >= 0) {
+            val prefix = s.substring(0, openSearchIdx).trimEnd()
+            s = if (prefix.isEmpty()) "🌐 Ищу в интернете..." else "$prefix\n\n🌐 Ищу в интернете..."
+        }
         for (marker in listOf("[[SWITCH_TO_AGENT", "[[GEN_IMAGE", "[[MEMORY")) {
             val idx = s.indexOf(marker, ignoreCase = true)
             if (idx >= 0) s = s.substring(0, idx)
         }
-        for (tagPrefix in listOf("[[SWITCH_TO_AGENT", "[[GEN_IMAGE", "[[MEMORY", "[[FILE:")) {
+        for (tagPrefix in listOf("[[SWITCH_TO_AGENT", "[[GEN_IMAGE", "[[WEB_SEARCH", "[[MEMORY", "[[FILE:")) {
             val maxCheck = minOf(tagPrefix.length, s.length)
             for (len in maxCheck downTo 1) {
                 if (s.takeLast(len).equals(tagPrefix.substring(0, len), ignoreCase = true)) {
@@ -110,8 +121,15 @@ object GeminiChatClient {
     private fun cleanHistoricalBody(raw: String): String {
         return raw
             .replace(SWITCH_AGENT_REGEX, "")
+            .replace(WEB_SEARCH_REGEX, "")
             .replace(MEMORY_UPDATE_REGEX, "")
             .trim()
+    }
+
+    private fun looksLikeNoInternetRefusal(reply: String): Boolean {
+        val t = reply.trim()
+        if (t.isEmpty() || t.length > 700) return false
+        return NO_INTERNET_REFUSAL_REGEX.containsMatchIn(t)
     }
 
     private fun filterCleanHistory(history: List<ChatMessage>, currentPrompt: String): List<ChatMessage> {
@@ -204,6 +222,122 @@ object GeminiChatClient {
         userPrompt: String,
         attachments: List<ChatAttachment> = emptyList(),
         onDelta: (String) -> Unit
+    ): DirectChatResult {
+        val first = streamReplyInternal(
+            context = context,
+            prefs = prefs,
+            history = history,
+            userPrompt = userPrompt,
+            attachments = attachments,
+            onDelta = onDelta,
+            allowClientWebSearch = true
+        )
+        if (first.isError) return first
+
+        val wsMatch = WEB_SEARCH_REGEX.find(first.reply)
+        val autoRefusalFallback = wsMatch == null &&
+            first.searchQueries.isEmpty() &&
+            first.generatedAttachments.isEmpty() &&
+            userPrompt.isNotBlank() &&
+            looksLikeNoInternetRefusal(first.reply)
+
+        if (wsMatch == null && !autoRefusalFallback) {
+            return first
+        }
+
+        val searchQuery = wsMatch?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() }
+            ?: userPrompt.trim().take(180)
+        if (searchQuery.isEmpty()) {
+            return first.copy(reply = first.reply.replace(WEB_SEARCH_REGEX, "").trim())
+        }
+
+        val extraLogs = StringBuilder()
+        if (autoRefusalFallback) {
+            extraLogs.appendLine("[${ts()}] [WEB-SEARCH] Автоподхват после отказа модели без интернета -> «$searchQuery»")
+        } else {
+            extraLogs.appendLine("[${ts()}] [WEB-SEARCH] Модель запросила поиск -> «$searchQuery»")
+        }
+        withContext(Dispatchers.Main) {
+            onDelta("🌐 Ищу в интернете: «${searchQuery.take(64)}»...")
+        }
+
+        val webResp = WebSearchEngine.search(searchQuery, maxResults = 8) { msg ->
+            extraLogs.appendLine("[${ts()}] $msg")
+        }
+        val webBlock = WebSearchEngine.formatForPrompt(webResp)
+        val augmentedPrompt = buildString {
+            appendLine(userPrompt.trim())
+            appendLine()
+            appendLine(webBlock)
+            appendLine()
+            if (webResp.hits.isNotEmpty()) {
+                append("Ответь на вопрос пользователя, опираясь на эти свежие результаты поиска (учитывай даты и конкретные факты). НЕ выводи маркер [[WEB_SEARCH:...]] и НЕ пиши, что у тебя нет доступа в интернет.")
+            } else {
+                append("Поиск в интернете по этому запросу не дал результатов. Честно сообщи об этом и ответь на основе известных данных, не выводи маркер [[WEB_SEARCH:...]].")
+            }
+        }
+
+        // Убираем дубль исходного вопроса из хвоста истории для второго прохода
+        val historyForPass2 = if (history.lastOrNull()?.let {
+                it.role == "user" && it.body.trim() == userPrompt.trim() && it.attachments.size == attachments.size
+            } == true
+        ) {
+            history.dropLast(1)
+        } else {
+            history
+        }
+
+        val second = streamReplyInternal(
+            context = context,
+            prefs = prefs,
+            history = historyForPass2,
+            userPrompt = augmentedPrompt,
+            attachments = attachments,
+            onDelta = onDelta,
+            allowClientWebSearch = false
+        )
+
+        val mergedLogs = buildString {
+            append(first.detailedLogs.trimEnd())
+            appendLine()
+            append(extraLogs.toString().trimEnd())
+            appendLine()
+            append(second.detailedLogs.trimEnd())
+        }
+
+        if (second.isError && webResp.hits.isNotEmpty()) {
+            val fallbackSummary = buildString {
+                appendLine("Найдено в сети по запросу «$searchQuery»:")
+                webResp.hits.take(5).forEachIndexed { idx, h ->
+                    val d = if (h.date.isNotBlank()) " (${h.date})" else ""
+                    appendLine("${idx + 1}. **${h.title}**$d")
+                    if (h.snippet.isNotBlank()) appendLine("   ${h.snippet}")
+                }
+            }.trim()
+            return second.copy(
+                reply = fallbackSummary,
+                detailedLogs = mergedLogs,
+                isError = false,
+                searchQueries = listOf(searchQuery)
+            )
+        }
+
+        val cleanReply = second.reply.replace(WEB_SEARCH_REGEX, "").trim().ifEmpty { second.reply }
+        return second.copy(
+            reply = cleanReply,
+            detailedLogs = mergedLogs,
+            searchQueries = (second.searchQueries + searchQuery).distinct()
+        )
+    }
+
+    private suspend fun streamReplyInternal(
+        context: Context,
+        prefs: PrefsManager,
+        history: List<ChatMessage>,
+        userPrompt: String,
+        attachments: List<ChatAttachment> = emptyList(),
+        onDelta: (String) -> Unit,
+        allowClientWebSearch: Boolean = true
     ): DirectChatResult = withContext(Dispatchers.IO) {
         val logBuf = StringBuilder()
         liveLogSnapshot = "[${ts()}] [CHAT] старт запроса"
@@ -258,6 +392,12 @@ object GeminiChatClient {
             appendLine("- Если пользователь просит нарисовать, сгенерировать или отредактировать изображение/фото — добавь в конце ответа маркер:")
             appendLine("[[GEN_IMAGE: подробное описание желаемого изображения или правок на английском языке]]")
             appendLine("- НИКОГДА не пиши, что ты не умеешь или не можешь генерировать изображения — у тебя есть встроенный генератор через маркер [[GEN_IMAGE: ...]]. Напиши 1 короткую фразу и добавь маркер.")
+            if (!useSearch && allowClientWebSearch) {
+                appendLine("ПОИСК В ИНТЕРНЕТЕ:")
+                appendLine("- У тебя ЕСТЬ встроенный поиск в интернете. Если вопрос касается актуальных событий, новостей, цен, курсов, погоды, дат после 2025 года или фактов, в которых ты не уверен — верни ТОЛЬКО маркер:")
+                appendLine("[[WEB_SEARCH: короткий точный поисковый запрос]]")
+                appendLine("- НИКОГДА не пиши, что у тебя нет доступа в интернет, и не предлагай переключаться в Агента ради поиска информации в сети — просто используй [[WEB_SEARCH: ...]].")
+            }
             append("Отвечай по делу, ясно и на языке пользователя (обычно по-русски). Не выводи служебный JSON действий.")
         }
 
@@ -599,10 +739,10 @@ object GeminiChatClient {
             var geminiGeoBlocked = false
             var geminiDnsError = false
             var searchFailedThisRequest = false
-            val skipSearchForMedia = attachments.isNotEmpty() && !Regex(
+            val skipSearchForMedia = !allowClientWebSearch || (attachments.isNotEmpty() && !Regex(
                 "(поищи|загугл|найди в (сети|интернете|гугл)|курс|погод|новост|актуальн)",
                 RegexOption.IGNORE_CASE
-            ).containsMatchIn(userPrompt)
+            ).containsMatchIn(userPrompt))
 
             for (model in modelsToTry) {
             var rateLimitErrors = 0
@@ -624,8 +764,8 @@ object GeminiChatClient {
                 }
 
                 val isVertex = GeminiKeyValidator.isVertexOnlyKey(apiKey)
-                val searchBucket = if (isVertex) "vertex" else "aistudio"
                 val effModel = if (isVertex) GeminiKeyValidator.mapModelForVertex(model) else model
+                val searchBucket = if (isVertex) "vertex|$effModel" else "aistudio|$effModel|${apiKey.takeLast(8)}"
                 val url = GeminiKeyValidator.buildGenerateUrl(model, apiKey, stream = true)
                 val tag = if (isVertex) " [vertex]" else ""
 
