@@ -52,7 +52,68 @@ object GeminiChatClient {
     private val searchDisabledUntilMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private const val SEARCH_COOLDOWN_MS = 900_000L
     private val SWITCH_AGENT_REGEX = Regex("""\[\[\s*SWITCH_TO_AGENT(?:\s*:\s*([^\]]*))?\s*\]\s*[^\w\s\]]{0,2}\s*\]""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
-    private val FILE_BLOCK_REGEX = Regex("""\[\[\s*FILE\s*:\s*([^\]]+)\s*\]\]\r?\n?(.*?)\r?\n?\[\[\s*/FILE\s*\]\]""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+    private val FILE_OPEN_LINE_REGEX = Regex("""^[ \t]*\[\[\s*FILE\s*:\s*([^\]\r\n]+?)\s*\]\][ \t]*(?:\r?\n|$)""", setOf(RegexOption.IGNORE_CASE, RegexOption.MULTILINE))
+    private val FILE_OPEN_STREAM_REGEX = Regex("""^[ \t]*\[\[\s*FILE\s*:[^\r\n]*$""", setOf(RegexOption.IGNORE_CASE, RegexOption.MULTILINE))
+    private val FILE_CLOSE_TAG_REGEX = Regex("""(?:\r?\n)?[ \t]*\[\[\s*/\s*FILE\s*\]\][ \t]*""", RegexOption.IGNORE_CASE)
+
+    private data class ExtractedFileBlock(val name: String, val content: String)
+
+    private fun unwrapOuterCodeFence(content: String): String {
+        val trimmed = content.trim('\r', '\n')
+        val openFence = Regex("""^```[a-zA-Z0-9_+-]*[ \t]*\r?\n""").find(trimmed) ?: return trimmed
+        val closeFence = Regex("""\r?\n```[ \t]*$""").find(trimmed) ?: return trimmed
+        if (closeFence.range.first < openFence.range.last) return trimmed
+        val inner = trimmed.substring(openFence.range.last + 1, closeFence.range.first)
+        return if (!Regex("""^```""", RegexOption.MULTILINE).containsMatchIn(inner)) inner else trimmed
+    }
+
+    private fun extractFileBlocks(
+        raw: String,
+        allowUnclosed: Boolean,
+        replacement: ((String) -> String)? = null
+    ): Pair<List<ExtractedFileBlock>, String> {
+        val files = mutableListOf<ExtractedFileBlock>()
+        val sb = StringBuilder(raw.length)
+        var cursor = 0
+
+        while (cursor < raw.length) {
+            val openMatch = FILE_OPEN_LINE_REGEX.find(raw, cursor) ?: break
+            val fname = openMatch.groupValues[1].trim().trim('`', '"', '\'')
+            val contentStart = openMatch.range.last + 1
+            val closeMatch = FILE_CLOSE_TAG_REGEX.find(raw, contentStart)
+            val nextOpen = FILE_OPEN_LINE_REGEX.find(raw, contentStart)
+
+            val hasValidClose = closeMatch != null && (nextOpen == null || closeMatch.range.first < nextOpen.range.first)
+            if (hasValidClose) {
+                sb.append(raw, cursor, openMatch.range.first)
+                val body = unwrapOuterCodeFence(raw.substring(contentStart, closeMatch!!.range.first))
+                if (fname.isNotEmpty()) {
+                    files.add(ExtractedFileBlock(fname, body))
+                    replacement?.let { sb.append(it(fname)) }
+                }
+                var nextPos = closeMatch.range.last + 1
+                if (nextPos < raw.length && raw[nextPos] == '\r') nextPos++
+                if (nextPos < raw.length && raw[nextPos] == '\n') nextPos++
+                cursor = nextPos
+            } else if (allowUnclosed) {
+                val endPos = nextOpen?.range?.first ?: raw.length
+                val body = unwrapOuterCodeFence(raw.substring(contentStart, endPos))
+                sb.append(raw, cursor, openMatch.range.first)
+                if (fname.isNotEmpty() && body.isNotBlank()) {
+                    files.add(ExtractedFileBlock(fname, body))
+                    replacement?.let { sb.append(it(fname)) }
+                }
+                cursor = endPos
+            } else {
+                break
+            }
+        }
+
+        if (cursor < raw.length) {
+            sb.append(raw, cursor, raw.length)
+        }
+        return files to sb.toString()
+    }
     private val GEN_IMAGE_REGEX = Regex("""\[\[\s*GEN_IMAGE\s*:\s*([^\]]+)\s*\]\s*[^\w\s\]]{0,2}\s*\]""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
     private val MEMORY_UPDATE_REGEX = Regex("""\[\[\s*MEMORY\s*:\s*([^\]]+)\s*\]\s*[^\w\s\]]{0,2}\s*\]""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
     private val WEB_SEARCH_REGEX = Regex("""\[\[\s*WEB_SEARCH\s*:\s*([^\]]+)\s*\]\s*[^\w\s\]]{0,2}\s*\]""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
@@ -80,14 +141,14 @@ object GeminiChatClient {
     private fun sanitizeStreamingReply(raw: String): String {
         val bm = CloudRevealController.BREATHE_MARK_STR
         val dm = CloudRevealController.DOTS_MARK_STR
-        var s = raw
-            .replace(FILE_BLOCK_REGEX) { m -> "Файл: ${m.groupValues[1].trim()}" }
+        val (_, withClosedFiles) = extractFileBlocks(raw, allowUnclosed = false) { fname -> "Файл: $fname\n" }
+        var s = withClosedFiles
             .replace(GEN_IMAGE_REGEX, dm)
             .replace(WEB_SEARCH_REGEX, "${bm}Ищу в интернете…")
             .replace(MEMORY_UPDATE_REGEX, "")
-        val openFileIdx = s.indexOf("[[FILE:", ignoreCase = true)
-        if (openFileIdx >= 0) {
-            val prefix = s.substring(0, openFileIdx).trimEnd()
+        val openFileMatch = FILE_OPEN_STREAM_REGEX.find(s)
+        if (openFileMatch != null) {
+            val prefix = s.substring(0, openFileMatch.range.first).trimEnd()
             s = if (prefix.isEmpty()) dm else "$prefix\n\n$dm"
         }
         val openSearchIdx = s.indexOf("[[WEB_SEARCH", ignoreCase = true)
@@ -398,6 +459,7 @@ object GeminiChatClient {
             appendLine("полное содержимое файла")
             appendLine("[[/FILE]]")
             appendLine("- При редактировании прикреплённого файла возвращай полную обновлённую версию внутри [[FILE:...]][[/FILE]] и кратко поясни, что изменено.")
+            appendLine("- Теги [[FILE:имя_файла.ext]] и [[/FILE]] всегда ставь с новой строки, не оборачивай содержимое внутри них в тройные кавычки ``` и не упоминай синтаксис тега в пояснительном тексте.")
             appendLine("ГЕНЕРАЦИЯ И РЕДАКТИРОВАНИЕ КАРТИНОК:")
             appendLine("- Если пользователь просит нарисовать, сгенерировать или отредактировать изображение/фото — добавь в конце ответа маркер:")
             appendLine("[[GEN_IMAGE: подробное описание желаемого изображения или правок на английском языке]]")
@@ -477,16 +539,14 @@ object GeminiChatClient {
             isFallback: Boolean = false
         ): DirectChatResult {
             val genAtts = mutableListOf<ChatAttachment>()
-            var processedRaw = rawFinal
-            for (m in FILE_BLOCK_REGEX.findAll(rawFinal)) {
-                val fname = m.groupValues[1].trim()
-                val fcontent = m.groupValues[2]
-                AttachmentManager.createGeneratedTextFile(context, fname, fcontent)?.let { att ->
+            val (extractedFiles, withoutFilesRaw) = extractFileBlocks(rawFinal, allowUnclosed = true)
+            for (ef in extractedFiles) {
+                AttachmentManager.createGeneratedTextFile(context, ef.name, ef.content)?.let { att ->
                     genAtts.add(att)
                     log("[CHAT-FILE] создан файл: ${att.name} (${AttachmentManager.formatSize(att.sizeBytes)})")
                 }
             }
-            processedRaw = processedRaw.replace(FILE_BLOCK_REGEX, "").trim()
+            var processedRaw = withoutFilesRaw.replace(Regex("\n{3,}"), "\n\n").trim()
 
             val memAppliedList = mutableListOf<String>()
             for (mm in MEMORY_UPDATE_REGEX.findAll(processedRaw)) {

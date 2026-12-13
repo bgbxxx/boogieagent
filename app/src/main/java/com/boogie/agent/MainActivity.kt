@@ -825,6 +825,7 @@ class MainActivity : AppCompatActivity() {
         drawerLayout.addView(contentRoot)
         drawerLayout.addView(drawerController.buildDrawerView(formatActiveModelLabel(withArrow = false)))
         setContentView(drawerLayout)
+        attachDrawerKeyboardHider()
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
@@ -1058,6 +1059,44 @@ class MainActivity : AppCompatActivity() {
             .setDuration(240L)
             .setInterpolator(OvershootInterpolator(2.0f))
             .start()
+    }
+
+    private fun hideKeyboardForDrawer() {
+        try {
+            val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager ?: return
+            val target = currentFocus ?: (if (::goalInput.isInitialized) goalInput else window.decorView)
+            if (::goalInput.isInitialized && goalInput.hasFocus()) {
+                goalInput.clearFocus()
+            } else {
+                target.clearFocus()
+            }
+            val token = target.windowToken ?: window.decorView.windowToken
+            imm.hideSoftInputFromWindow(token, 0)
+        } catch (_: Throwable) {}
+    }
+
+    private fun attachDrawerKeyboardHider() {
+        if (!::drawerLayout.isInitialized) return
+        drawerLayout.addDrawerListener(object : DrawerLayout.SimpleDrawerListener() {
+            private var lastOffset = 0f
+
+            override fun onDrawerSlide(drawerView: View, slideOffset: Float) {
+                if (lastOffset == 0f && slideOffset > 0f) {
+                    hideKeyboardForDrawer()
+                }
+                lastOffset = slideOffset
+            }
+
+            override fun onDrawerOpened(drawerView: View) {
+                if (::goalInput.isInitialized && goalInput.hasFocus()) {
+                    hideKeyboardForDrawer()
+                }
+            }
+
+            override fun onDrawerClosed(drawerView: View) {
+                lastOffset = 0f
+            }
+        })
     }
 
     private fun updateModeUi() {
