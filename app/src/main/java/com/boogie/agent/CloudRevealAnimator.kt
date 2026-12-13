@@ -64,6 +64,7 @@ class CloudRevealController(
     @Volatile var streamCompleted: Boolean = false
     @Volatile var wasCanceled: Boolean = false
     private var job: Job? = null
+    private val clipExpandPx: Float = 10f * density
 
     private val bucketStyles: Array<BucketStyle> = Array(BUCKETS) { b ->
         val t = (b + 0.5f) / BUCKETS
@@ -132,6 +133,7 @@ class CloudRevealController(
 
     fun start(): CloudRevealController {
         job?.cancel()
+        bodyTv.setShadowLayer(clipExpandPx, 0f, 0f, Color.TRANSPARENT)
         job = scope.launch {
             val activeChars = ArrayDeque<CharAnim>()
             var shown = 0
@@ -264,6 +266,14 @@ class CloudRevealController(
                 }
 
                 delay(FRAME_DELAY_MS)
+            }
+        }
+        val currentJob = job
+        currentJob?.invokeOnCompletion {
+            bodyTv.post {
+                if (job === currentJob || job == null) {
+                    bodyTv.setShadowLayer(0f, 0f, 0f, 0)
+                }
             }
         }
         return this

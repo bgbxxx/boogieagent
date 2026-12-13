@@ -3158,8 +3158,8 @@ class MainActivity : AppCompatActivity() {
             setLineSpacing(dp(2).toFloat(), 1.05f)
             setTextColor(pal.onSurface)
             setTextIsSelectable(false)
-            val bx = dp(6)
-            val by = dp(5)
+            val bx = dp(10)
+            val by = dp(8)
             setPadding(bx, by, bx, by)
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
