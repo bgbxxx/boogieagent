@@ -128,9 +128,8 @@ object BootstrapKeyVault {
             preferredModel.trim().ifEmpty { "gemini-flash-lite-latest" },
             "gemini-flash-lite-latest",
             "gemini-3.5-flash-lite",
-            "gemini-2.5-flash-lite",
-            "gemini-2.5-flash"
-        ).distinct()
+            "gemini-flash-latest"
+        ).filter { !it.equals("gemini-2.5-flash-lite", ignoreCase = true) }.distinct()
 
         // 1. Всегда сначала пробуем основной AI Studio эндпоинт (он принимает и AIza, и AQ.)
         var tryVertexFallback = false

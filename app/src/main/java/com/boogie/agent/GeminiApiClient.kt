@@ -21,6 +21,7 @@ class GeminiApiClient(private val prefs: PrefsManager) {
         private val cachedDiscoveredModels = java.util.concurrent.CopyOnWriteArrayList<String>()
         internal val overloadedUntilMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
         internal const val OVERLOAD_COOLDOWN_MS = 300_000L
+        internal const val TIMEOUT_COOLDOWN_MS = 90_000L
         internal const val MODEL_429_COOLDOWN_MS = 300_000L
         internal val keyRateLimitedUntilMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
         internal const val KEY_429_COOLDOWN_MS = 65_000L
@@ -33,15 +34,15 @@ class GeminiApiClient(private val prefs: PrefsManager) {
     }
 
     private val client = OkHttpClient.Builder()
-        .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(14, TimeUnit.SECONDS)
-        .writeTimeout(18, TimeUnit.SECONDS)
-        .callTimeout(30, TimeUnit.SECONDS)
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(24, TimeUnit.SECONDS)
+        .writeTimeout(22, TimeUnit.SECONDS)
+        .callTimeout(36, TimeUnit.SECONDS)
         .build()
 
     private val thinkingClient = client.newBuilder()
-        .readTimeout(18, TimeUnit.SECONDS)
-        .callTimeout(24, TimeUnit.SECONDS)
+        .readTimeout(34, TimeUnit.SECONDS)
+        .callTimeout(45, TimeUnit.SECONDS)
         .build()
 
     @Volatile private var cancelRequested: Boolean = false
@@ -293,8 +294,11 @@ $chatStyleRule
             val keys = prefs.getProviderKeysList(AiProvider.GEMINI)
             if (keys.isEmpty()) continue
             val nowMs = System.currentTimeMillis()
-            val hasVertexKeys = keys.any { GeminiKeyValidator.isVertexOnlyKey(it) }
-            val scanned = prefs.getScannedModelsList(AiProvider.GEMINI).filter { !it.contains("image", ignoreCase = true) }
+            val hasOnlyVertexKeys = keys.all { GeminiKeyValidator.isVertexOnlyKey(it) }
+            val scanned = prefs.getScannedModelsList(AiProvider.GEMINI).filter {
+                !it.contains("image", ignoreCase = true) &&
+                    (hasOnlyVertexKeys || (!it.equals("gemini-2.5-flash-lite", ignoreCase = true) && !it.startsWith("gemini-2.0", ignoreCase = true)))
+            }
             val primaryGeminiModel = prefs.getProviderModel(AiProvider.GEMINI)
             val baseModels = if (prefs.modelSelectionMode == "auto" && scanned.isNotEmpty()) {
                 (scanned + listOf(primaryGeminiModel, "gemini-flash-latest", "gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-flash-lite-latest")).toMutableList()
@@ -302,13 +306,16 @@ $chatStyleRule
                 (listOf(primaryGeminiModel) + scanned + listOf("gemini-flash-latest", "gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-flash-lite-latest")).toMutableList()
             }
             baseModels.addAll(cachedDiscoveredModels)
-            if (hasVertexKeys) {
+            if (hasOnlyVertexKeys) {
                 baseModels.add("gemini-2.5-flash-lite")
                 baseModels.add("gemini-2.5-flash")
             }
             val rawModels = baseModels
                 .map { it.trim() }
-                .filter { it.isNotEmpty() }
+                .filter {
+                    it.isNotEmpty() &&
+                        (hasOnlyVertexKeys || !it.equals("gemini-2.5-flash-lite", ignoreCase = true))
+                }
                 .distinct()
             val unblockedModels = rawModels.filter { (modelBlockedUntilMs["gemini|$it"] ?: 0L) <= nowMs }
             val healthyModels = unblockedModels.filter { (overloadedUntilMs[it] ?: 0L) <= nowMs }
@@ -338,6 +345,7 @@ $chatStyleRule
             var modelZeroLimit = false
             var notFoundErrors = 0
             var overloadErrors = 0
+            var timedOutModel = false
             var rateLimitErrors = 0
             val allVertexKeys = keys.all { GeminiKeyValidator.isVertexOnlyKey(it) }
 
@@ -571,12 +579,12 @@ $chatStyleRule
                     } else {
                         e
                     }
-                    overloadErrors++
                     AgentState.addDetailedOnly("[API] EXC (${durMs}ms) ; $model ; ${e.javaClass.simpleName}: ${e.message}")
-                    if ((e is java.net.SocketTimeoutException || e is java.io.InterruptedIOException)) {
-                        overloadedUntilMs[model] = System.currentTimeMillis() + OVERLOAD_COOLDOWN_MS
+                    if (e is java.net.SocketTimeoutException || e is java.io.InterruptedIOException) {
+                        timedOutModel = true
                         break
                     }
+                    overloadErrors++
                 } finally {
                     cancelHandle?.dispose()
                 }
@@ -589,6 +597,10 @@ $chatStyleRule
                 } while (true)
                 if (geminiGeoBlocked || geminiDnsError) break
                 if (modelZeroLimit) break
+                if (timedOutModel) {
+                    overloadedUntilMs[model] = System.currentTimeMillis() + TIMEOUT_COOLDOWN_MS
+                    break
+                }
                 if (overloadErrors >= 1) {
                     overloadedUntilMs[model] = System.currentTimeMillis() + OVERLOAD_COOLDOWN_MS
                     break

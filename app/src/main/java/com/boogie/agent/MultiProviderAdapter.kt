@@ -39,9 +39,9 @@ object MultiProviderAdapter {
 
     private val agentClient = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(24, TimeUnit.SECONDS)
-        .writeTimeout(20, TimeUnit.SECONDS)
-        .callTimeout(40, TimeUnit.SECONDS)
+        .readTimeout(32, TimeUnit.SECONDS)
+        .writeTimeout(22, TimeUnit.SECONDS)
+        .callTimeout(48, TimeUnit.SECONDS)
         .build()
 
     fun cancelActiveAgentRequests() {

@@ -787,11 +787,13 @@ object GeminiChatClient {
             } else {
                 (listOf(primaryModel) + scanned + defaults).toMutableList()
             }
-            if (hasVertexKeys) {
+            if (allVertexKeys) {
                 baseModels.add("gemini-2.5-flash-lite")
                 baseModels.add("gemini-2.5-flash")
             }
-            val rawModels = baseModels.filter { it.isNotEmpty() }.distinct()
+            val rawModels = baseModels
+                .filter { it.isNotEmpty() && (allVertexKeys || !it.equals("gemini-2.5-flash-lite", ignoreCase = true)) }
+                .distinct()
             val unblockedModels = rawModels.filter { (GeminiApiClient.modelBlockedUntilMs["gemini|$it"] ?: 0L) <= nowMs }
             val healthyModels = unblockedModels.filter { (modelOverloadedUntilMs[it] ?: 0L) <= nowMs }
             val coolingModels = unblockedModels

@@ -54,12 +54,37 @@ class AgentAccessibilityService : AccessibilityService() {
     private var agentTargetPackage: String = ""
     @Volatile private var lastMiniWindowBounds: Rect = Rect()
     @Volatile private var pendingMiniWindowApply: Boolean = false
+    private data class VisualSampleGrid(
+        val cols: Int,
+        val rows: Int,
+        val samples: IntArray,
+        val srcL: Int,
+        val srcT: Int,
+        val srcW: Int,
+        val srcH: Int,
+        val minYFrac: Float,
+        val maxYFrac: Float
+    )
+
+    private data class VisualDiffReport(
+        val globalChanged: Int,
+        val maxTileChanged: Int,
+        val roiChanged: Int,
+        val totalSamples: Int
+    )
+
     @Volatile private var goalEditedWhilePaused: Boolean = false
+    @Volatile private var apiCanceledByPause: Boolean = false
     @Volatile private var activeApiJob: Job? = null
     @Volatile private var forceNextVision: Boolean = false
     @Volatile private var prevStepUiJson: String = ""
-    private var prevVisualSamples: IntArray? = null
-    private var lastCapturedVisualSamples: IntArray? = null
+    private var prevVisualSamples: VisualSampleGrid? = null
+    private var lastCapturedVisualSamples: VisualSampleGrid? = null
+    private var visualNoiseFloor: Float = 0f
+    private var lastVisualDiffPkg: String = ""
+    private var lastActionTargetX: Int = -1
+    private var lastActionTargetY: Int = -1
+    private val recentFailedCoords = LinkedHashSet<String>()
     private var consecutiveNoEffectSteps: Int = 0
     private var consecutiveGameWaits: Int = 0
     private var lastBatchSig: String = ""
@@ -1458,10 +1483,16 @@ class AgentAccessibilityService : AccessibilityService() {
             hasSentMessageInTask = false
             blockedPrematureDoneCount = 0
             goalEditedWhilePaused = false
+            apiCanceledByPause = false
             forceNextVision = false
             prevStepUiJson = ""
             prevVisualSamples = null
             lastCapturedVisualSamples = null
+            visualNoiseFloor = 0f
+            lastVisualDiffPkg = ""
+            lastActionTargetX = -1
+            lastActionTargetY = -1
+            recentFailedCoords.clear()
             consecutiveNoEffectSteps = 0
             consecutiveGameWaits = 0
             lastBatchSig = ""
@@ -1552,11 +1583,20 @@ class AgentAccessibilityService : AccessibilityService() {
         }
     }
 
+    private fun cancelActiveApiForPause() {
+        if (activeApiJob != null) {
+            apiCanceledByPause = true
+            if (::gemini.isInitialized) gemini.cancelActiveRequest()
+            activeApiJob?.cancel()
+        }
+    }
+
     fun togglePause() {
         when (AgentState.status.value) {
             Status.RUNNING -> {
-                AgentState.addLog("Пауза: выполнение приостановлено пользователем")
                 AgentState.setStatus(Status.PAUSED, "На паузе (шаг ${AgentState.stepCount})")
+                cancelActiveApiForPause()
+                AgentState.addLog("Пауза: выполнение приостановлено пользователем")
             }
             Status.PROVISIONING_KEY -> {
                 AgentState.addDetailedOnly("[KEYBOT] Пауза пользователем")
@@ -1567,6 +1607,7 @@ class AgentAccessibilityService : AccessibilityService() {
                     AgentState.addDetailedOnly("[KEYBOT] Продолжаю автополучение")
                     AgentState.setStatus(Status.PROVISIONING_KEY, "Продолжаю автополучение ключа...")
                 } else {
+                    apiCanceledByPause = false
                     refreshDiffBaselineAfterPause()
                     AgentState.addLog("Продолжаю выполнение с шага ${AgentState.stepCount}")
                     AgentState.setStatus(Status.RUNNING, "Продолжаю работу...")
@@ -1579,8 +1620,9 @@ class AgentAccessibilityService : AccessibilityService() {
     fun pauseAgent() {
         when (AgentState.status.value) {
             Status.RUNNING -> {
-                AgentState.addLog("Пауза: выполнение приостановлено пользователем")
                 AgentState.setStatus(Status.PAUSED, "На паузе (шаг ${AgentState.stepCount})")
+                cancelActiveApiForPause()
+                AgentState.addLog("Пауза: выполнение приостановлено пользователем")
             }
             Status.PROVISIONING_KEY -> {
                 AgentState.addDetailedOnly("[KEYBOT] Пауза пользователем")
@@ -1743,6 +1785,12 @@ class AgentAccessibilityService : AccessibilityService() {
         sameUiStreak = 0
         prevVisualSamples = null
         lastCapturedVisualSamples = null
+        apiCanceledByPause = false
+        visualNoiseFloor = 0f
+        lastVisualDiffPkg = ""
+        lastActionTargetX = -1
+        lastActionTargetY = -1
+        recentFailedCoords.clear()
         val (realW, realH) = getRealScreenSize()
         while (currentCoroutineContext().isActive && AgentState.stepCount < MAX_STEPS) {
             var wasPaused = false
@@ -1802,12 +1850,36 @@ class AgentAccessibilityService : AccessibilityService() {
                 screenshotB64 = captureScreenshotBase64(cropCandidate)
                 shotMs = System.currentTimeMillis() - t0
             }
-            val diffPts = if (screenshotB64 != null) countVisualDiffPoints(prevVisualSamples, lastCapturedVisualSamples) else -1
-            val visualChanged = diffPts < 0 || diffPts >= 3
+            if (activePkg != lastVisualDiffPkg) {
+                lastVisualDiffPkg = activePkg
+                visualNoiseFloor = 0f
+                recentFailedCoords.clear()
+            }
+            val diffRep = if (screenshotB64 != null) {
+                analyzeVisualDiff(prevVisualSamples, lastCapturedVisualSamples, lastActionTargetX, lastActionTargetY)
+            } else {
+                VisualDiffReport(-1, -1, -1, 0)
+            }
+            val diffPts = diffRep.globalChanged
             if (lastCapturedVisualSamples != null) {
                 prevVisualSamples = lastCapturedVisualSamples
             }
-            if (lastStepWasBlocked) {
+            val adaptiveGlobalThr = kotlin.math.ceil(visualNoiseFloor * 1.65f + 4f).toInt().coerceIn(4, 36)
+            val avgTileNoise = visualNoiseFloor / 54f
+            val adaptiveTileThr = kotlin.math.ceil(avgTileNoise * 2.5f + 3f).toInt().coerceIn(3, 8)
+            val adaptiveRoiThr = kotlin.math.ceil(avgTileNoise * 2.0f + 2f).toInt().coerceIn(2, 6)
+            val hasLocalReaction = (diffRep.maxTileChanged >= adaptiveTileThr) ||
+                (diffRep.roiChanged >= adaptiveRoiThr && diffRep.maxTileChanged >= 2)
+            val visualChanged = diffPts < 0 || diffPts >= adaptiveGlobalThr || hasLocalReaction
+
+            if (lastStepWasBlocked || wasPaused) {
+                if (diffPts >= 0) {
+                    visualNoiseFloor = if (visualNoiseFloor <= 0.1f) {
+                        diffPts.toFloat()
+                    } else {
+                        (visualNoiseFloor * 0.55f + diffPts * 0.45f).coerceIn(0f, 30f)
+                    }
+                }
                 lastStepWasBlocked = false
             } else if (AgentState.stepCount > 1 && !lastStepWasPassiveWait) {
                 val screenChanged = if (isCanvasGame && screenshotB64 != null && diffPts >= 0) {
@@ -1816,35 +1888,59 @@ class AgentAccessibilityService : AccessibilityService() {
                     !uiUnchanged || (screenshotB64 != null && visualChanged)
                 }
                 if (!screenChanged) {
+                    if (diffPts >= 0) {
+                        visualNoiseFloor = (visualNoiseFloor * 0.75f + diffPts * 0.25f).coerceIn(0f, 30f)
+                    }
+                    if (lastActionTargetX >= 0 && lastActionTargetY >= 0) {
+                        if (recentFailedCoords.size >= 6) recentFailedCoords.iterator().let { it.next(); it.remove() }
+                        recentFailedCoords.add("($lastActionTargetX,$lastActionTargetY)")
+                    }
                     consecutiveNoEffectSteps++
+                    val avoidHint = if (recentFailedCoords.isNotEmpty()) {
+                        " Не повторяй безрезультатные координаты: ${recentFailedCoords.joinToString(", ")}."
+                    } else ""
                     lastStepFeedback = if (isCanvasGame && !uiUnchanged) {
-                        "Прошлый шаг [$lastExecutedSummary] НЕ изменил доску/экран (visDiff=$diffPts; поменялась только мелкая цифра оценки или таймера)."
+                        "Прошлый шаг [$lastExecutedSummary] НЕ изменил доску/экран (visDiff=$diffPts/thr=$adaptiveGlobalThr, tile=${diffRep.maxTileChanged}, roi=${diffRep.roiChanged}).$avoidHint"
                     } else {
-                        "Прошлый шаг [$lastExecutedSummary] НЕ изменил экран (uiUnchanged=true, visDiff=$diffPts)."
+                        "Прошлый шаг [$lastExecutedSummary] НЕ изменил экран (uiUnchanged=true, visDiff=$diffPts/thr=$adaptiveGlobalThr, tile=${diffRep.maxTileChanged}, roi=${diffRep.roiChanged}).$avoidHint"
                     }
                 } else {
+                    if (diffPts >= adaptiveGlobalThr) {
+                        visualNoiseFloor = (visualNoiseFloor * 0.85f).coerceAtLeast(0f)
+                    }
+                    if (!uiUnchanged || diffPts >= adaptiveGlobalThr * 2) {
+                        recentFailedCoords.clear()
+                    }
                     consecutiveNoEffectSteps = 0
                     lastStepFeedback = ""
                 }
             } else if (!uiUnchanged || (screenshotB64 != null && visualChanged)) {
                 consecutiveGameWaits = 0
             }
-            if (isCanvasGame && uiUnchanged && !lastStepWasPassiveWait) {
+            if (isCanvasGame && uiUnchanged && !lastStepWasPassiveWait && !wasPaused) {
                 sameUiStreak++
                 if (sameUiStreak >= 4 && consecutiveNoEffectSteps == 0) {
                     consecutiveNoEffectSteps = 2
-                    lastStepFeedback = "Уже $sameUiStreak шагов подряд в игре не зафиксирован ни один ход (только выделение или сброс фигуры). Не кликай по чужим/заблокированным фигурам — выбери другую свою фигуру ОДНИМ кликом и посмотри серые круги."
+                    val avoidHint = if (recentFailedCoords.isNotEmpty()) " Избегай уже проверенных точек: ${recentFailedCoords.joinToString(", ")}." else ""
+                    lastStepFeedback = "Уже $sameUiStreak шагов подряд в игре не зафиксирован ни один ход (только выделение или сброс фигуры). Проверь, не под шахом ли король и не заблокирована ли фигура — выбери ДРУГУЮ свою фигуру ОДНИМ кликом.$avoidHint"
                 }
             } else if (!uiUnchanged && (!isCanvasGame || visualChanged)) {
                 sameUiStreak = 0
+                recentFailedCoords.clear()
             }
             lastStepWasPassiveWait = false
+
+            if (AgentState.status.value == Status.PAUSED) {
+                AgentState.stepCount = (AgentState.stepCount - 1).coerceAtLeast(0)
+                forceNextVision = true
+                continue
+            }
 
             val historyText = AgentState.getActionLogSnapshot().takeLast(12).joinToString("\n")
             AgentState.setStatus(Status.RUNNING, "Шаг ${AgentState.stepCount}: думаю...")
 
             AgentState.addDetailedOnly(
-                "[STEP #${AgentState.stepCount}] pkg=$activePkg | rect=${activeRect.left},${activeRect.top}-${activeRect.right},${activeRect.bottom} | nodes=$nodeCount | blind=$hasBlindListRows | json=${uiJson.length}ch | vision=${screenshotB64 != null}(${screenshotB64?.length ?: 0}ch, ${shotMs}ms) | visDiff=$diffPts | noEff=$consecutiveNoEffectSteps"
+                "[STEP #${AgentState.stepCount}] pkg=$activePkg | rect=${activeRect.left},${activeRect.top}-${activeRect.right},${activeRect.bottom} | nodes=$nodeCount | blind=$hasBlindListRows | json=${uiJson.length}ch | vision=${screenshotB64 != null}(${screenshotB64?.length ?: 0}ch, ${shotMs}ms) | visDiff=$diffPts(thr=$adaptiveGlobalThr,tile=${diffRep.maxTileChanged},roi=${diffRep.roiChanged},noise=${visualNoiseFloor.toInt()}) | noEff=$consecutiveNoEffectSteps"
             )
             val uiPreview = Regex("\"[td]\":\"([^\"]{1,36})\"")
                 .findAll(uiJson)
@@ -1887,8 +1983,14 @@ class AgentAccessibilityService : AccessibilityService() {
                 }
             } catch (ce: kotlinx.coroutines.CancellationException) {
                 if (!currentCoroutineContext().isActive) throw ce
-                if (goalEditedWhilePaused) {
-                    AgentState.addDetailedOnly("[GOAL] Прервал устаревший API-запрос — пересчитываю с обновлённой задачей")
+                if (goalEditedWhilePaused || apiCanceledByPause || AgentState.status.value == Status.PAUSED) {
+                    val cancelMsg = if (goalEditedWhilePaused) {
+                        "[GOAL] Прервал устаревший API-запрос — пересчитываю с обновлённой задачей"
+                    } else {
+                        "[PAUSE] Прервал активный API-запрос на паузе — пересчитаю после продолжения"
+                    }
+                    apiCanceledByPause = false
+                    AgentState.addDetailedOnly(cancelMsg)
                     AgentState.stepCount = (AgentState.stepCount - 1).coerceAtLeast(0)
                     forceNextVision = true
                     continue
@@ -1896,6 +1998,12 @@ class AgentAccessibilityService : AccessibilityService() {
                 throw ce
             }
             replyContext = null
+            if (AgentState.status.value == Status.PAUSED) {
+                AgentState.addDetailedOnly("[PAUSE] Ответ API пришёл уже на паузе — отбрасываю и пересчитаю после продолжения")
+                AgentState.stepCount = (AgentState.stepCount - 1).coerceAtLeast(0)
+                forceNextVision = true
+                continue
+            }
 
             val actionsBatch = result.getOrElse { err ->
                 stopAgent("Ошибка API: ${err.message}")
@@ -1936,8 +2044,25 @@ class AgentAccessibilityService : AccessibilityService() {
                 if (batchRepeatCount >= 2 || (batchRepeatCount >= 1 && consecutiveNoEffectSteps >= 1)) {
                     forceNextVision = true
                     consecutiveNoEffectSteps = maxOf(consecutiveNoEffectSteps, 2)
-                    lastStepFeedback = "Заблокирован повтор пакета [$batchSig] без эффекта. Выбери другой элемент/фигуру или сделай ОДИН клик."
-                    AgentState.addLog("СИСТЕМА: Пакет действий повторялся без эффекта и заблокирован — смени стратегию или сделай один клик.")
+                    val blockedHuman = actionsBatch.joinToString(" -> ") { a ->
+                        when (a.action) {
+                            "click" -> {
+                                if (recentFailedCoords.size >= 6) recentFailedCoords.iterator().let { it.next(); it.remove() }
+                                recentFailedCoords.add("(${a.x},${a.y})")
+                                "click(${a.x},${a.y})"
+                            }
+                            "swipe" -> "swipe(${a.x},${a.y}->${a.x2},${a.y2})"
+                            else -> "${a.action}(${a.nodeId.ifEmpty { a.text.take(16) }})"
+                        }
+                    }
+                    val badPts = if (recentFailedCoords.isNotEmpty()) " Не кликай снова по: ${recentFailedCoords.joinToString(", ")}." else ""
+                    if (actionsBatch.size == 1) {
+                        lastStepFeedback = "Заблокирован повтор одиночного действия [$blockedHuman] без эффекта.$badPts Выбери ДРУГОЙ элемент или координаты на экране."
+                        AgentState.addLog("СИСТЕМА: Действие $blockedHuman повторялось без эффекта и заблокировано — выбери другие координаты.")
+                    } else {
+                        lastStepFeedback = "Заблокирован повтор пакета [$blockedHuman] без эффекта.$badPts Смени цель или сделай ОДИН пробный клик по другому элементу."
+                        AgentState.addLog("СИСТЕМА: Пакет $blockedHuman повторялся без эффекта и заблокирован — смени стратегию.")
+                    }
                     batchRepeatCount = 1
                     lastStepWasBlocked = true
                     continue
@@ -1945,7 +2070,13 @@ class AgentAccessibilityService : AccessibilityService() {
             }
 
             val executedDescs = mutableListOf<String>()
+            lastActionTargetX = -1
+            lastActionTargetY = -1
             for ((idx, action) in actionsBatch.withIndex()) {
+                when (action.action) {
+                    "click" -> { lastActionTargetX = action.x; lastActionTargetY = action.y }
+                    "swipe" -> { lastActionTargetX = action.x2; lastActionTargetY = action.y2 }
+                }
                 if (!currentCoroutineContext().isActive) return
 
                 if (action.thought.isNotEmpty()) {
@@ -2691,46 +2822,91 @@ while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMi
 
     private fun sampleVisualGrid(
         bmp: Bitmap,
-        originX: Int,
-        originY: Int,
-        spanOrigW: Int,
-        spanOrigH: Int
-    ): IntArray {
+        srcL: Int,
+        srcT: Int,
+        srcW: Int,
+        srcH: Int
+    ): VisualSampleGrid {
         val cols = 24
         val rows = 36
+        val bw = bmp.width.coerceAtLeast(1)
+        val bh = bmp.height.coerceAtLeast(1)
+        val isFullScreen = srcT == 0 && srcH >= 1000
+        val minYFrac = if (isFullScreen) 0.055f else 0.03f
+        val maxYFrac = if (isFullScreen) 0.975f else 0.97f
+        val minXFrac = 0.03f
+        val maxXFrac = 0.97f
         val out = IntArray(cols * rows)
-        val w = bmp.width.coerceAtLeast(1)
-        val h = bmp.height.coerceAtLeast(1)
-        val yStart = (h * 0.06f).toInt()
-        val yEnd = (h * 0.96f).toInt().coerceAtLeast(yStart + 1)
-        val spanY = (yEnd - yStart).coerceAtLeast(1)
-        val overlay = OverlayService.instance
-        var idx = 0
-        for (r in 0 until rows) {
-            val py = (yStart + ((r + 0.5f) * spanY / rows).toInt()).coerceIn(0, h - 1)
-            val realY = originY + ((py.toFloat() / h) * spanOrigH).toInt()
-            for (c in 0 until cols) {
-                val px = (((c + 0.5f) * w) / cols).toInt().coerceIn(0, w - 1)
-                val realX = originX + ((px.toFloat() / w) * spanOrigW).toInt()
-                out[idx++] = if (overlay?.intersectsPoint(realX, realY) == true) 0 else bmp.getPixel(px, py)
+        for (ry in 0 until rows) {
+            val fy = minYFrac + (maxYFrac - minYFrac) * ((ry + 0.5f) / rows)
+            val py = (fy * (bh - 1)).toInt().coerceIn(0, bh - 1)
+            val rowOff = ry * cols
+            for (rx in 0 until cols) {
+                val fx = minXFrac + (maxXFrac - minXFrac) * ((rx + 0.5f) / cols)
+                val px = (fx * (bw - 1)).toInt().coerceIn(0, bw - 1)
+                out[rowOff + rx] = bmp.getPixel(px, py)
             }
         }
-        return out
+        return VisualSampleGrid(cols, rows, out, srcL, srcT, srcW, srcH, minYFrac, maxYFrac)
     }
 
-    private fun countVisualDiffPoints(a: IntArray?, b: IntArray?): Int {
-        if (a == null || b == null || a.size != b.size) return -1
-        var changed = 0
-        for (i in a.indices) {
-            val c1 = a[i]
-            val c2 = b[i]
-            if (c1 == 0 || c2 == 0) continue
-            val dr = kotlin.math.abs(((c1 shr 16) and 0xFF) - ((c2 shr 16) and 0xFF))
-            val dg = kotlin.math.abs(((c1 shr 8) and 0xFF) - ((c2 shr 8) and 0xFF))
-            val db = kotlin.math.abs((c1 and 0xFF) - (c2 and 0xFF))
-            if (dr + dg + db > 36) changed++
+    private fun analyzeVisualDiff(
+        a: VisualSampleGrid?,
+        b: VisualSampleGrid?,
+        targetX: Int,
+        targetY: Int
+    ): VisualDiffReport {
+        if (a == null || b == null || a.cols != b.cols || a.rows != b.rows || a.samples.size != b.samples.size) {
+            return VisualDiffReport(-1, -1, -1, 0)
         }
-        return changed
+        val cols = b.cols
+        val rows = b.rows
+        val tileW = 4
+        val tileH = 4
+        val tileCols = (cols + tileW - 1) / tileW
+        val tileRows = (rows + tileH - 1) / tileH
+        val tileCounts = IntArray(tileCols * tileRows)
+
+        var targetGx = -1
+        var targetGy = -1
+        if (targetX >= 0 && targetY >= 0 && b.srcW > 0 && b.srcH > 0) {
+            val normX = (targetX - b.srcL).toFloat() / b.srcW.toFloat()
+            val normY = (targetY - b.srcT).toFloat() / b.srcH.toFloat()
+            val spanX = 0.94f
+            val spanY = (b.maxYFrac - b.minYFrac).coerceAtLeast(0.1f)
+            if (normX in 0f..1f && normY in 0f..1f) {
+                targetGx = (((normX - 0.03f) / spanX) * cols).toInt().coerceIn(0, cols - 1)
+                targetGy = (((normY - b.minYFrac) / spanY) * rows).toInt().coerceIn(0, rows - 1)
+            }
+        }
+
+        var globalChanged = 0
+        var roiChanged = 0
+        for (ry in 0 until rows) {
+            val rowOff = ry * cols
+            val ty = ry / tileH
+            for (rx in 0 until cols) {
+                val idx = rowOff + rx
+                val c1 = a.samples[idx]
+                val c2 = b.samples[idx]
+                if (c1 == 0 || c2 == 0) continue
+                val dr = kotlin.math.abs(((c1 shr 16) and 0xFF) - ((c2 shr 16) and 0xFF))
+                val dg = kotlin.math.abs(((c1 shr 8) and 0xFF) - ((c2 shr 8) and 0xFF))
+                val db = kotlin.math.abs((c1 and 0xFF) - (c2 and 0xFF))
+                if (dr + dg + db > 32) {
+                    globalChanged++
+                    tileCounts[ty * tileCols + (rx / tileW)]++
+                    if (targetGx >= 0 && kotlin.math.abs(rx - targetGx) <= 2 && kotlin.math.abs(ry - targetGy) <= 2) {
+                        roiChanged++
+                    }
+                }
+            }
+        }
+        var maxTile = 0
+        for (c in tileCounts) {
+            if (c > maxTile) maxTile = c
+        }
+        return VisualDiffReport(globalChanged, maxTile, roiChanged, b.samples.size)
     }
 
     private fun launchAppSmart(query: String): Boolean {
