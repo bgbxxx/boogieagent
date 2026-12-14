@@ -1419,6 +1419,19 @@ class MainActivity : AppCompatActivity() {
         return x >= loc[0] && x <= loc[0] + view.width && y >= loc[1] && y <= loc[1] + view.height
     }
 
+    private fun isPointInHorizontallyScrollableView(view: View, rawX: Float, rawY: Float): Boolean {
+        if (view.visibility != View.VISIBLE || !isPointInsideView(view, rawX, rawY)) return false
+        if (view is HorizontalScrollView && (view.canScrollHorizontally(-1) || view.canScrollHorizontally(1))) {
+            return true
+        }
+        if (view is android.view.ViewGroup) {
+            for (i in view.childCount - 1 downTo 0) {
+                if (isPointInHorizontallyScrollableView(view.getChildAt(i), rawX, rawY)) return true
+            }
+        }
+        return false
+    }
+
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
         if (::drawerLayout.isInitialized &&
             !drawerLayout.isDrawerOpen(GravityCompat.START) &&
@@ -1429,7 +1442,8 @@ class MainActivity : AppCompatActivity() {
                 MotionEvent.ACTION_DOWN -> {
                     val inBottom = ::bottomOverlay.isInitialized && isPointInsideView(bottomOverlay, ev.rawX, ev.rawY)
                     val hasSelection = (currentFocus as? TextView)?.hasSelection() == true
-                    swipeTracking = !inBottom && !hasSelection
+                    val inHScroll = isPointInHorizontallyScrollableView(drawerLayout, ev.rawX, ev.rawY)
+                    swipeTracking = !inBottom && !hasSelection && !inHScroll
                     swipeStartX = ev.rawX
                     swipeStartY = ev.rawY
                 }

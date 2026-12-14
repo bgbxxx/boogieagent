@@ -2557,19 +2557,37 @@ while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMi
                 }
                 val curRootDone = getActiveRootWindow()
                 val curPkgDone = (curRootDone?.packageName?.toString() ?: "").lowercase()
-                if (curPkgDone.contains("chess") && blockedPrematureDoneCount < 3) {
+                if (curPkgDone.contains("chess")) {
                     val screenTxt = extractScreenTextItems(curRootDone).joinToString(" ") { it.first }.lowercase()
-                    val hasGameOver = listOf(
-                        "мат", "checkmate", "побед", "выиграл", "проиграл", "won", "winner",
-                        "ничья", "пат", "draw", "stalemate", "реванш", "rematch",
-                        "новая партия", "new game", "game review", "обзор партии"
-                    ).any { screenTxt.contains(it) }
-                    if (!hasGameOver) {
-                        blockedPrematureDoneCount++
-                        forceNextVision = true
-                        AgentState.addDetailedOnly("[GUARD] Заблокирован преждевременный done в шахматах ($blockedPrematureDoneCount/3)")
-                        AgentState.addLog("СИСТЕМА: Партия ещё НЕ закончена (на экране нет мата/победы/ничьей)! Продолжай играть до реального окна окончания партии.")
-                        return true
+                    val isChessPuzzle = listOf("задач", "puzzle", "головолом", "тактик").any { goalL.contains(it) }
+                    if (isChessPuzzle) {
+                        val hasPuzzleDone = listOf(
+                            "решено", "solved", "выполнено", "верно", "correct",
+                            "следующая задача", "next puzzle", "задача решена", "puzzle solved", "отлично"
+                        ).any { screenTxt.contains(it) }
+                        if (!hasPuzzleDone && blockedPrematureDoneCount < 2) {
+                            blockedPrematureDoneCount++
+                            forceNextVision = true
+                            AgentState.addDetailedOnly("[GUARD] Заблокирован преждевременный done в задаче дня ($blockedPrematureDoneCount/2)")
+                            AgentState.addLog("СИСТЕМА: Задача дня ещё не решена (нет статуса «Решено»/«Solved»)! Сделай ход или открой задачу дня.")
+                            return true
+                        }
+                    } else {
+                        val hasGameOver = listOf(
+                            "мат", "checkmate", "побед", "выиграл", "проиграл", "won", "winner",
+                            "ничья", "пат", "draw", "stalemate", "реванш", "rematch",
+                            "новая партия", "new game", "game review", "обзор партии",
+                            "сдался", "resigned", "время вышло", "time out"
+                        ).any { screenTxt.contains(it) }
+                        val hasActiveControls = listOf("сдаться", "прервать", "resign", "abort").any { screenTxt.contains(it) }
+                        val maxBlocks = if (hasActiveControls) 6 else 3
+                        if (!hasGameOver && blockedPrematureDoneCount < maxBlocks) {
+                            blockedPrematureDoneCount++
+                            forceNextVision = true
+                            AgentState.addDetailedOnly("[GUARD] Заблокирован преждевременный done в шахматах ($blockedPrematureDoneCount/$maxBlocks, activeCtrl=$hasActiveControls)")
+                            AgentState.addLog("СИСТЕМА: Партия ещё НЕ закончена (на экране нет мата/победы/ничьей)! Игнорируй реплики бота и продолжай играть.")
+                            return true
+                        }
                     }
                 }
                 val continuousMode = goalL.contains("пока не остановлю") ||

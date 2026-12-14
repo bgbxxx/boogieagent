@@ -30,6 +30,8 @@ data class ProviderStreamResult(
 
 object MultiProviderAdapter {
 
+    private val noTemperatureModels = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
     private val chatClient = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(35, TimeUnit.SECONDS)
@@ -527,14 +529,16 @@ object MultiProviderAdapter {
                     continue
                 }
 
+                var useTemp = model.lowercase() !in noTemperatureModels
+                var retriedWithoutTemp = false
                 var retriedWithoutJsonMode = false
                 do {
                     val payload = when (provider.protocol) {
                         ApiProtocol.OPENAI -> buildOpenAiAgentPayload(
-                            provider, model, systemPrompt, userMessage, screenshotBase64, refMedia, canVision, useJsonMode
+                            provider, model, systemPrompt, userMessage, screenshotBase64, refMedia, canVision, useJsonMode, useTemp
                         )
                         ApiProtocol.ANTHROPIC -> buildAnthropicAgentPayload(
-                            model, systemPrompt, userMessage, screenshotBase64, refMedia
+                            model, systemPrompt, userMessage, screenshotBase64, refMedia, useTemp
                         )
                         ApiProtocol.GEMINI -> ""
                     }
@@ -581,6 +585,18 @@ object MultiProviderAdapter {
                                 AgentState.addDetailedOnly("[API] $provLabel HTTP 403 (геоблок/VPN) — пропускаю провайдер")
                                 lastError = Exception("Доступ к ${provider.displayName} заблокирован (HTTP 403)")
                                 geoBlocked = true
+                                return@use
+                            }
+                            if (resp.code == 400 && useTemp && !retriedWithoutTemp && low.contains("temperature")) {
+                                noTemperatureModels.add(model.lowercase())
+                                useTemp = false
+                                retriedWithoutTemp = true
+                                if (useJsonMode && (low.contains("response_format") || low.contains("json_object"))) {
+                                    useJsonMode = false
+                                    retriedWithoutJsonMode = true
+                                }
+                                shouldRetryJson = true
+                                AgentState.addDetailedOnly("[API] $provLabel/$model не поддерживает temperature — повторяю без него")
                                 return@use
                             }
                             if (resp.code == 400 && useJsonMode && !retriedWithoutJsonMode &&
@@ -797,7 +813,7 @@ object MultiProviderAdapter {
             put("stream", true)
             if (!isReasoning) {
                 put("max_tokens", 8192)
-                put("temperature", 0.7)
+                if (low !in noTemperatureModels) put("temperature", 0.7)
             }
         }.toString()
     }
@@ -939,7 +955,7 @@ object MultiProviderAdapter {
         return JSONObject().apply {
             put("model", model)
             put("max_tokens", 8192)
-            put("temperature", 0.7)
+            if (model.lowercase() !in noTemperatureModels) put("temperature", 0.7)
             put("system", systemPrompt)
             put("messages", msgsArr)
             put("stream", true)
@@ -954,7 +970,8 @@ object MultiProviderAdapter {
         screenshotBase64: String?,
         refMedia: List<Pair<String, String>>,
         canVision: Boolean,
-        useJsonMode: Boolean
+        useJsonMode: Boolean,
+        includeTemperature: Boolean = true
     ): String {
         val messages = JSONArray()
         messages.put(JSONObject().put("role", "system").put("content", systemPrompt))
@@ -1001,7 +1018,7 @@ object MultiProviderAdapter {
                 put("max_completion_tokens", 1600)
             } else {
                 put("max_tokens", 1400)
-                if (!isReasoning) put("temperature", 0.1)
+                if (!isReasoning && includeTemperature) put("temperature", 0.1)
             }
             if (useJsonMode && !isReasoning) {
                 put("response_format", JSONObject().put("type", "json_object"))
@@ -1014,7 +1031,8 @@ object MultiProviderAdapter {
         systemPrompt: String,
         userMessage: String,
         screenshotBase64: String?,
-        refMedia: List<Pair<String, String>>
+        refMedia: List<Pair<String, String>>,
+        includeTemperature: Boolean = true
     ): String {
         val parts = JSONArray()
         parts.put(JSONObject().put("type", "text").put("text", userMessage))
@@ -1048,7 +1066,7 @@ object MultiProviderAdapter {
         return JSONObject().apply {
             put("model", model)
             put("max_tokens", 1600)
-            put("temperature", 0.1)
+            if (includeTemperature) put("temperature", 0.1)
             put("system", systemPrompt)
             put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", parts)))
         }.toString()

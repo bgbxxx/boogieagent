@@ -451,7 +451,7 @@ object MarkdownRenderer {
         })
         card.addView(topBar)
 
-        val hScroll = HorizontalScrollView(ctx).apply {
+        val hScroll = makeHorizontalScroll(ctx).apply {
             isHorizontalScrollBarEnabled = false
             setPadding(dp(11), dp(9), dp(11), dp(10))
         }
@@ -465,6 +465,36 @@ object MarkdownRenderer {
         })
         card.addView(hScroll)
         return card
+    }
+
+    private fun makeHorizontalScroll(ctx: Context): HorizontalScrollView {
+        val touchSlop = ViewConfiguration.get(ctx).scaledTouchSlop
+        return object : HorizontalScrollView(ctx) {
+            private var startX = 0f
+            private var startY = 0f
+            override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+                if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
+                    startX = ev.x; startY = ev.y
+                } else if (ev.actionMasked == MotionEvent.ACTION_MOVE) {
+                    val dx = kotlin.math.abs(ev.x - startX)
+                    val dy = kotlin.math.abs(ev.y - startY)
+                    if (dx > touchSlop && dx > dy && (canScrollHorizontally(-1) || canScrollHorizontally(1))) {
+                        parent?.requestDisallowInterceptTouchEvent(true)
+                    }
+                }
+                return super.onInterceptTouchEvent(ev)
+            }
+            override fun onTouchEvent(ev: MotionEvent): Boolean {
+                if (ev.actionMasked == MotionEvent.ACTION_MOVE) {
+                    val dx = kotlin.math.abs(ev.x - startX)
+                    val dy = kotlin.math.abs(ev.y - startY)
+                    if (dx > touchSlop && dx > dy && (canScrollHorizontally(-1) || canScrollHorizontally(1))) {
+                        parent?.requestDisallowInterceptTouchEvent(true)
+                    }
+                }
+                return super.onTouchEvent(ev)
+            }
+        }
     }
 
     private fun buildTableCard(
@@ -496,7 +526,7 @@ object MarkdownRenderer {
             }
         }
 
-        val hScroll = HorizontalScrollView(ctx).apply {
+        val hScroll = makeHorizontalScroll(ctx).apply {
             isHorizontalScrollBarEnabled = false
             isFillViewport = true
             layoutParams = LinearLayout.LayoutParams(
