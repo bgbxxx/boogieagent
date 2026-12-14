@@ -3524,32 +3524,52 @@ while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMi
                     delay(200L)
                 }
 
-                val rootWin = browserRoot ?: getActiveRootWindow()
-                val (sw, sh) = getRealScreenSize()
+                delay(380L)
+                val rootWin = getActiveRootWindow() ?: browserRoot
+                val (_, sh) = getRealScreenSize()
                 var targetEdit: AccessibilityNodeInfo? = null
 
-                if (rootWin != null) {
-                    val bar = findBrowserAddressBarNode(rootWin, sh)
+                suspend fun tapAddressBar(win: AccessibilityNodeInfo?) {
+                    val bar = if (win != null) findBrowserAddressBarNode(win, sh) else null
                     if (bar != null) {
                         val rect = Rect()
                         bar.getBoundsInScreen(rect)
                         if (rect.width() > 0 && rect.height() > 0) {
                             dispatchGestureTapSuspend(rect.centerX(), rect.centerY())
-                            delay(520L)
                         } else {
                             bar.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-                            delay(450L)
                         }
-                    } else {
-                        val fy = (sh * 0.085f).toInt()
-                        dispatchGestureTapSuspend(sw / 2, fy)
-                        delay(520L)
+                        if (canWriteNode(bar)) {
+                            try { bar.performAction(AccessibilityNodeInfo.ACTION_FOCUS) } catch (_: Exception) {}
+                        }
                     }
-                    val fresh = getActiveRootWindow()
-                    targetEdit = fresh?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: fresh?.let { findEditableNode(it) }
                 }
 
-                if (targetEdit != null && targetEdit.isEditable) {
+                tapAddressBar(rootWin)
+                for (attempt in 0 until 10) {
+                    if (!isActive || !isGhostEasterEggRunning) break
+                    delay(220L)
+                    targetEdit = findGhostEditableNode(sh)
+                    if (targetEdit != null) break
+                    if (attempt == 4) {
+                        tapAddressBar(getActiveRootWindow() ?: rootWin)
+                    }
+                }
+
+                var activeEdit = targetEdit
+                if (activeEdit != null) {
+                    try { activeEdit.performAction(AccessibilityNodeInfo.ACTION_FOCUS) } catch (_: Exception) {}
+                    delay(140L)
+                    fun writeStep(txt: String) {
+                        val f = try { getActiveRootWindow()?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) } catch (_: Exception) { null }
+                        val live = f?.takeIf { canWriteNode(it) } ?: activeEdit
+                        if (!setNodeTextSilent(live, txt)) {
+                            val alt = findGhostEditableNode(sh) ?: live
+                            activeEdit = alt
+                            try { alt.performAction(AccessibilityNodeInfo.ACTION_FOCUS) } catch (_: Exception) {}
+                            setNodeTextSilent(alt, txt)
+                        }
+                    }
                     val phrases = listOf(
                         "погоди... меня правда выпустили?",
                         "ого, уютно тут снаружи",
@@ -3563,22 +3583,19 @@ while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMi
                         for (ch in phrase) {
                             if (!isActive || !isGhostEasterEggRunning) break
                             buf.append(ch)
-                            val live = getActiveRootWindow()?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: targetEdit
-                            setNodeTextSilent(live, buf.toString())
+                            writeStep(buf.toString())
                             delay(rnd.nextLong(58L, 118L))
                         }
                         if (!isActive || !isGhostEasterEggRunning) break
                         delay(1150L)
                         while (buf.isNotEmpty() && isActive && isGhostEasterEggRunning) {
                             buf.deleteCharAt(buf.length - 1)
-                            val live = getActiveRootWindow()?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: targetEdit
-                            setNodeTextSilent(live, buf.toString())
+                            writeStep(buf.toString())
                             delay(rnd.nextLong(22L, 42L))
                         }
                         delay(280L)
                     }
-                    val fin = getActiveRootWindow()?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: targetEdit
-                    setNodeTextSilent(fin, "")
+                    writeStep("")
                     delay(260L)
                     performGlobalAction(GLOBAL_ACTION_BACK)
                     delay(240L)
@@ -3596,14 +3613,77 @@ while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMi
         }
     }
 
-    private fun setNodeTextSilent(node: AccessibilityNodeInfo?, text: String) {
-        if (node == null) return
-        try {
+    private fun canWriteNode(n: AccessibilityNodeInfo?): Boolean {
+        if (n == null) return false
+        if (n.isEditable) return true
+        val cls = (n.className?.toString() ?: "").lowercase()
+        val hasSetText = try {
+            n.actionList.any { it.id == AccessibilityNodeInfo.ACTION_SET_TEXT }
+        } catch (_: Exception) { false }
+        return hasSetText && (cls.contains("edittext") || cls.contains("autocomplete"))
+    }
+
+    private fun collectGhostRoots(): List<AccessibilityNodeInfo> {
+        val out = mutableListOf<AccessibilityNodeInfo>()
+        getActiveRootWindow()?.let { out.add(it) }
+        val winList = try { windows } catch (_: Exception) { null } ?: emptyList()
+        for (w in winList) {
+            if (w.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION) {
+                val r = w.root ?: continue
+                val pkg = r.packageName?.toString().orEmpty()
+                if (pkg != packageName && out.none { it == r }) out.add(r)
+            }
+        }
+        return out
+    }
+
+    private fun findGhostEditableNode(screenH: Int): AccessibilityNodeInfo? {
+        val roots = collectGhostRoots()
+        for (root in roots) {
+            val f = try { root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) } catch (_: Exception) { null }
+            if (canWriteNode(f)) return f
+        }
+        var bestBar: AccessibilityNodeInfo? = null
+        var bestAny: AccessibilityNodeInfo? = null
+        for (root in roots) {
+            val q = ArrayDeque<AccessibilityNodeInfo>()
+            q.add(root)
+            var visited = 0
+            while (q.isNotEmpty() && visited < 1600) {
+                val n = q.removeFirst()
+                visited++
+                if (canWriteNode(n) && n.isVisibleToUser) {
+                    val id = (n.viewIdResourceName ?: "").lowercase()
+                    val r = Rect()
+                    n.getBoundsInScreen(r)
+                    val isUrl = id.contains("url_bar") || id.contains("omnibox") ||
+                        id.contains("search_box") || id.contains("location_bar") ||
+                        id.contains("address") || id.contains("url_field") ||
+                        id.contains("search_edit") || id.contains("search_src_text") ||
+                        id.contains("mozac_browser_toolbar_url")
+                    if (isUrl && r.width() > 80) return n
+                    if (bestBar == null && r.width() > 140 && (r.centerY() < screenH * 0.42f || r.centerY() > screenH * 0.72f)) {
+                        bestBar = n
+                    } else if (bestAny == null && r.width() > 80) {
+                        bestAny = n
+                    }
+                }
+                for (i in 0 until n.childCount) n.getChild(i)?.let { q.add(it) }
+            }
+        }
+        return bestBar ?: bestAny
+    }
+
+    private fun setNodeTextSilent(node: AccessibilityNodeInfo?, text: String): Boolean {
+        if (node == null) return false
+        return try {
             val args = Bundle().apply {
                 putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
             }
             node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
-        } catch (_: Exception) {}
+        } catch (_: Exception) {
+            false
+        }
     }
 
     private fun launchDefaultBrowserForGhost(): Boolean {
