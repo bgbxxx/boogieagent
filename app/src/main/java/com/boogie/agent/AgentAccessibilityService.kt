@@ -3566,7 +3566,7 @@ while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMi
                         if (!setNodeTextSilent(live, txt)) {
                             val alt = findGhostEditableNode(sh) ?: live
                             activeEdit = alt
-                            try { alt.performAction(AccessibilityNodeInfo.ACTION_FOCUS) } catch (_: Exception) {}
+                            try { alt?.performAction(AccessibilityNodeInfo.ACTION_FOCUS) } catch (_: Exception) {}
                             setNodeTextSilent(alt, txt)
                         }
                     }
