@@ -14,11 +14,14 @@ import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.OvershootInterpolator
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlin.math.*
@@ -28,7 +31,7 @@ class EasterEggActivity : AppCompatActivity() {
 
     enum class TileToken { DARK, LIGHT, ANY }
 
-    data class EasterEggCombo(val id: String, val steps: List<TileToken>)
+    data class EasterEggCombo(val id: String, val steps: List<TileToken>, val maxTimeMs: Long = 0L, val instantTrigger: Boolean = false)
 
     companion object {
         val COMBOS = listOf(
@@ -42,6 +45,19 @@ class EasterEggActivity : AppCompatActivity() {
                     TileToken.DARK,
                     TileToken.LIGHT
                 )
+            ),
+            EasterEggCombo(
+                id = "flash_vault",
+                steps = listOf(
+                    TileToken.LIGHT,
+                    TileToken.DARK,
+                    TileToken.DARK,
+                    TileToken.LIGHT,
+                    TileToken.ANY,
+                    TileToken.LIGHT
+                ),
+                maxTimeMs = 5000L,
+                instantTrigger = true
             )
         )
     }
@@ -50,6 +66,9 @@ class EasterEggActivity : AppCompatActivity() {
     private var sandboxJob: Job? = null
     private var sandboxBar: FrameLayout? = null
     private var sandboxTextTv: TextView? = null
+    private var slideshowJob: Job? = null
+    private var slideshowIv: ImageView? = null
+    private var tooSlowView: TooSlowOverlayView? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -74,7 +93,7 @@ class EasterEggActivity : AppCompatActivity() {
 
         val root = FrameLayout(this).apply { setBackgroundColor(Color.parseColor("#08060A")) }
 
-        mosaicView = MosaicCanvasView(this) { comboId -> onEasterEggPlayClicked(comboId) }
+        mosaicView = MosaicCanvasView(this, { comboId -> onEasterEggPlayClicked(comboId) }) { comboId, tooSlow -> onInstantComboTriggered(comboId, tooSlow) }
         root.addView(
             mosaicView,
             FrameLayout.LayoutParams(
@@ -117,7 +136,69 @@ class EasterEggActivity : AppCompatActivity() {
         sandboxBar = bar
         sandboxTextTv = tv
         root.addView(bar)
+        val ssIv = ImageView(this).apply {
+            setBackgroundColor(Color.BLACK)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            visibility = View.GONE
+            isClickable = true
+        }
+        slideshowIv = ssIv
+        root.addView(ssIv, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        val tsView = TooSlowOverlayView(this).apply { visibility = View.GONE }
+        tooSlowView = tsView
+        root.addView(tsView, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         setContentView(root)
+    }
+
+    private fun onInstantComboTriggered(comboId: String, tooSlow: Boolean) {
+        if (comboId != "flash_vault") return
+        if (tooSlow) {
+            runTooSlowEffect()
+        } else {
+            runFlashSlideshow()
+        }
+    }
+
+    private fun captureMosaicSnapshot(): Bitmap? {
+        val w = mosaicView.width; val h = mosaicView.height
+        if (w <= 0 || h <= 0) return null
+        return try {
+            val sc = 0.35f
+            val bmp = Bitmap.createBitmap((w * sc).toInt().coerceAtLeast(1), (h * sc).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+            Canvas(bmp).apply { scale(sc, sc); mosaicView.draw(this) }
+            bmp
+        } catch (_: Exception) { null }
+    }
+
+    private fun runTooSlowEffect() {
+        slideshowJob?.cancel()
+        slideshowIv?.visibility = View.GONE
+        tooSlowView?.start(captureMosaicSnapshot()) {}
+    }
+
+    private fun runFlashSlideshow() {
+        tooSlowView?.stop()
+        slideshowJob?.cancel()
+        val iv = slideshowIv ?: return
+        val steps = COMBOS.firstOrNull { it.id == "flash_vault" }?.steps ?: return
+        val rw = resources.displayMetrics.widthPixels
+        val rh = resources.displayMetrics.heightPixels
+        slideshowJob = lifecycleScope.launch {
+            val frames = withContext(Dispatchers.IO) { EasterEggVault.loadShuffledFrames(this@EasterEggActivity, steps, rw, rh) }
+            if (frames.isEmpty()) return@launch
+            try {
+                iv.visibility = View.VISIBLE
+                for (bmp in frames) {
+                    if (!isActive) break
+                    iv.setImageBitmap(bmp)
+                    delay(Random.nextLong(50L, 201L))
+                }
+            } finally {
+                iv.setImageDrawable(null)
+                iv.visibility = View.GONE
+                frames.forEach { if (!it.isRecycled) it.recycle() }
+            }
+        }
     }
 
     private fun onEasterEggPlayClicked(comboId: String) {
@@ -195,6 +276,14 @@ class EasterEggActivity : AppCompatActivity() {
 
     @Suppress("DEPRECATION")
     override fun onBackPressed() {
+        if (slideshowJob?.isActive == true) {
+            slideshowJob?.cancel()
+            return
+        }
+        if (tooSlowView?.isRunning() == true) {
+            tooSlowView?.stop()
+            return
+        }
         if (sandboxJob?.isActive == true) {
             sandboxJob?.cancel()
             sandboxBar?.visibility = View.GONE
@@ -206,12 +295,15 @@ class EasterEggActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         sandboxJob?.cancel()
+        slideshowJob?.cancel()
+        tooSlowView?.stop()
         super.onDestroy()
     }
 
     private class MosaicCanvasView(
         ctx: Context,
-        private val onPlayClick: (String) -> Unit
+        private val onPlayClick: (String) -> Unit,
+        private val onInstantCombo: (String, Boolean) -> Unit
     ) : View(ctx) {
 
         private data class Tile(
@@ -244,6 +336,7 @@ class EasterEggActivity : AppCompatActivity() {
         private var lastLightIdx = -1
 
         private val comboProgress = IntArray(COMBOS.size)
+        private val comboStartMs = LongArray(COMBOS.size)
         private var unlockedComboId: String? = null
         private var unlockStartMs = 0L
 
@@ -443,25 +536,38 @@ class EasterEggActivity : AppCompatActivity() {
             val now = SystemClock.uptimeMillis()
             tapped.popStartMs = now
             var maxMatchedStep = 0
-            var solvedId: String? = null
+            var solvedIdx = -1
 
             for (i in COMBOS.indices) {
                 val combo = COMBOS[i]
                 val curStep = comboProgress[i]
                 if (matchesToken(combo.steps[curStep], tapped.isDark, tapped.isLight)) {
                     val nextStep = curStep + 1
+                    if (curStep == 0) comboStartMs[i] = now
                     comboProgress[i] = nextStep
                     if (nextStep > maxMatchedStep) maxMatchedStep = nextStep
-                    if (nextStep >= combo.steps.size) solvedId = combo.id
+                    if (nextStep >= combo.steps.size) solvedIdx = i
                 } else {
-                    val restart = if (curStep <= 1 && matchesToken(combo.steps[0], tapped.isDark, tapped.isLight)) 1 else 0
+                    val restart = if (matchesToken(combo.steps[0], tapped.isDark, tapped.isLight)) 1 else 0
                     comboProgress[i] = restart
+                    comboStartMs[i] = if (restart == 1) now else 0L
                     if (restart > maxMatchedStep) maxMatchedStep = restart
                 }
             }
 
-            if (solvedId != null) {
-                unlockedComboId = solvedId
+            if (solvedIdx >= 0) {
+                val solved = COMBOS[solvedIdx]
+                val elapsed = if (comboStartMs[solvedIdx] > 0L) now - comboStartMs[solvedIdx] else Long.MAX_VALUE
+                comboProgress.fill(0)
+                comboStartMs.fill(0L)
+                if (solved.instantTrigger) {
+                    val isTooSlow = solved.maxTimeMs > 0L && elapsed > solved.maxTimeMs
+                    performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                    shuffleColors(tapped.col, tapped.row, instant = false)
+                    onInstantCombo(solved.id, isTooSlow)
+                    return
+                }
+                unlockedComboId = solved.id
                 unlockStartMs = now
                 flashStartMs = now
                 flashDurationMs = 5200L
