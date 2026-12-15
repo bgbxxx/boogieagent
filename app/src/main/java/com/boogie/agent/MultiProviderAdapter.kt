@@ -33,10 +33,10 @@ object MultiProviderAdapter {
     private val noTemperatureModels = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     private val chatClient = OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(35, TimeUnit.SECONDS)
-        .writeTimeout(25, TimeUnit.SECONDS)
-        .callTimeout(120, TimeUnit.SECONDS)
+        .connectTimeout(7, TimeUnit.SECONDS)
+        .readTimeout(22, TimeUnit.SECONDS)
+        .writeTimeout(18, TimeUnit.SECONDS)
+        .callTimeout(95, TimeUnit.SECONDS)
         .build()
 
     private val agentClient = OkHttpClient.Builder()
@@ -190,11 +190,6 @@ object MultiProviderAdapter {
             if (!isActive) throw CancellationException("Chat stream canceled")
             val modelSlot = modelCacheKey(provScope, model)
             val canVision = provider.supportsVisionModel(model)
-            val payload = when (provider.protocol) {
-                ApiProtocol.OPENAI -> buildOpenAiChatPayload(model, systemPrompt, recentHistory, userPrompt, attachments, canVision)
-                ApiProtocol.ANTHROPIC -> buildAnthropicChatPayload(model, systemPrompt, recentHistory, userPrompt, attachments)
-                ApiProtocol.GEMINI -> return@withContext ProviderStreamResult(error = "Неверный протокол")
-            }
 
             var overloadErrors = 0
             var rateLimitErrors = 0
@@ -216,6 +211,14 @@ object MultiProviderAdapter {
                     continue
                 }
 
+                var retriedTemp = false
+                do {
+                var shouldRetryTemp = false
+                val payload = when (provider.protocol) {
+                    ApiProtocol.OPENAI -> buildOpenAiChatPayload(model, systemPrompt, recentHistory, userPrompt, attachments, canVision)
+                    ApiProtocol.ANTHROPIC -> buildAnthropicChatPayload(model, systemPrompt, recentHistory, userPrompt, attachments)
+                    ApiProtocol.GEMINI -> return@withContext ProviderStreamResult(error = "Неверный протокол")
+                }
                 val url = when (provider.protocol) {
                     ApiProtocol.OPENAI -> "$baseUrl/chat/completions"
                     ApiProtocol.ANTHROPIC -> "$baseUrl/messages"
@@ -258,6 +261,13 @@ object MultiProviderAdapter {
                             val low = errBody.lowercase()
                             if (code == 403 && (low.contains("<html") || low.contains("<!doctype html") || low.contains("unsupported_country") || low.contains("country"))) {
                                 geoBlocked = true
+                                return@use
+                            }
+                            if (code == 400 && !retriedTemp && low.contains("temperature")) {
+                                noTemperatureModels.add(model.lowercase())
+                                retriedTemp = true
+                                shouldRetryTemp = true
+                                log("[CHAT-API] $provLabel/$model не поддерживает temperature — повторяю без него")
                                 return@use
                             }
                             when (code) {
@@ -425,6 +435,8 @@ object MultiProviderAdapter {
                 } finally {
                     cancelHandle?.dispose()
                 }
+                if (!shouldRetryTemp) break
+                } while (true)
 
                 if (geoBlocked) {
                     return@withContext ProviderStreamResult(error = "Доступ к ${provider.displayName} ограничен по региону (HTTP 403)")
@@ -806,7 +818,7 @@ object MultiProviderAdapter {
 
         val messages = mergeOpenAiConsecutiveMessages(rawMsgs)
         val low = model.lowercase()
-        val isReasoning = low.contains("reasoner") || low.startsWith("o1") || low.startsWith("o3") || low.startsWith("o4") || low.startsWith("gpt-5")
+        val isReasoning = low.contains("reasoner") || low.startsWith("o1") || low.startsWith("o3") || low.startsWith("o4") || low.startsWith("gpt-5") || low.startsWith("gpt-6") || low.contains("thinking") || low.contains("hydrogen") || low.contains("-r1")
         return JSONObject().apply {
             put("model", model)
             put("messages", messages)
@@ -1010,14 +1022,14 @@ object MultiProviderAdapter {
         }
 
         val low = model.lowercase()
-        val isReasoning = low.contains("reasoner") || low.startsWith("o1") || low.startsWith("o3") || low.startsWith("o4") || low.startsWith("gpt-5")
+        val isReasoning = low.contains("reasoner") || low.startsWith("o1") || low.startsWith("o3") || low.startsWith("o4") || low.startsWith("gpt-5") || low.startsWith("gpt-6") || low.contains("thinking") || low.contains("hydrogen") || low.contains("-r1")
         return JSONObject().apply {
             put("model", model)
             put("messages", messages)
             if (isReasoning && provider == AiProvider.OPENAI) {
-                put("max_completion_tokens", 1600)
+                put("max_completion_tokens", 2400)
             } else {
-                put("max_tokens", 1400)
+                put("max_tokens", if (isReasoning || provider == AiProvider.CUSTOM) 4096 else 1400)
                 if (!isReasoning && includeTemperature) put("temperature", 0.1)
             }
             if (useJsonMode && !isReasoning) {

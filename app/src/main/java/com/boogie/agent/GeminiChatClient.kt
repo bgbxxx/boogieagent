@@ -50,7 +50,7 @@ object GeminiChatClient {
     private const val MODEL_429_COOLDOWN_MS = 300_000L
 
     private val searchDisabledUntilMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
-    private const val SEARCH_COOLDOWN_MS = 900_000L
+    private const val SEARCH_COOLDOWN_MS = 1_800_000L
     private val SWITCH_AGENT_REGEX = Regex("""\[\[\s*SWITCH_TO_AGENT(?:\s*:\s*([^\]]*))?\s*\]\s*[^\w\s\]]{0,2}\s*\]""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
     private val FILE_OPEN_LINE_REGEX = Regex("""^[ \t]*\[\[\s*FILE\s*:\s*([^\]\r\n]+?)\s*\]\][ \t]*(?:\r?\n|$)""", setOf(RegexOption.IGNORE_CASE, RegexOption.MULTILINE))
     private val FILE_OPEN_STREAM_REGEX = Regex("""^[ \t]*\[\[\s*FILE\s*:[^\r\n]*$""", setOf(RegexOption.IGNORE_CASE, RegexOption.MULTILINE))
@@ -123,10 +123,10 @@ object GeminiChatClient {
     )
 
     private val client = OkHttpClient.Builder()
-        .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(38, TimeUnit.SECONDS)
-        .writeTimeout(24, TimeUnit.SECONDS)
-        .callTimeout(90, TimeUnit.SECONDS)
+        .connectTimeout(7, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .writeTimeout(18, TimeUnit.SECONDS)
+        .callTimeout(85, TimeUnit.SECONDS)
         .build()
 
     fun cancelActiveChatRequests() {
@@ -812,10 +812,13 @@ object GeminiChatClient {
             var geminiGeoBlocked = false
             var geminiDnsError = false
             var searchFailedThisRequest = false
-            val skipSearchForMedia = !allowClientWebSearch || (attachments.isNotEmpty() && !Regex(
-                "(поищи|загугл|найди в (сети|интернете|гугл)|курс|погод|новост|актуальн)",
-                RegexOption.IGNORE_CASE
-            ).containsMatchIn(userPrompt))
+            val webHintRe = Regex("(поищи|загугл|найди|курс|погод|новост|актуальн|цен[аеуы]|стои[тм]|сколько|когда|где|кто так|выш(ел|ла|ли)|202[5-9]|сегодня|вчера|завтра|матч|сч[её]т|сайт|ссылк|дискограф|трек|релиз|расписан)", RegexOption.IGNORE_CASE)
+            val selfTopicRe = Regex("(ниоби|niobi|пасхалк|easter)", RegexOption.IGNORE_CASE)
+            val pTrim = userPrompt.trim()
+            val skipSearchForMedia = !allowClientWebSearch ||
+                (attachments.isNotEmpty() && !webHintRe.containsMatchIn(pTrim)) ||
+                (pTrim.length <= 48 && !webHintRe.containsMatchIn(pTrim)) ||
+                (selfTopicRe.containsMatchIn(pTrim) && !webHintRe.containsMatchIn(pTrim))
 
             for (model in modelsToTry) {
             var rateLimitErrors = 0
@@ -838,7 +841,7 @@ object GeminiChatClient {
 
                 val isVertex = GeminiKeyValidator.isVertexOnlyKey(apiKey)
                 val effModel = if (isVertex) GeminiKeyValidator.mapModelForVertex(model) else model
-                val searchBucket = if (isVertex) "vertex|$effModel" else "aistudio|$effModel|${apiKey.takeLast(8)}"
+                val searchBucket = if (isVertex) "vertex|$effModel" else "aistudio|$effModel"
                 val url = GeminiKeyValidator.buildGenerateUrl(model, apiKey, stream = true)
                 val tag = if (isVertex) " [vertex]" else ""
 
@@ -898,7 +901,7 @@ object GeminiChatClient {
                                     if (code == 429) {
                                         searchDisabledUntilMs[searchBucket] = maxOf(
                                             searchDisabledUntilMs[searchBucket] ?: 0L,
-                                            System.currentTimeMillis() + 180_000L
+                                            System.currentTimeMillis() + SEARCH_COOLDOWN_MS
                                         )
                                     }
                                     searchFailedThisRequest = true
@@ -933,7 +936,7 @@ object GeminiChatClient {
 
                             if (fellBackFromSearch) {
                                 searchDisabledUntilMs[searchBucket] = System.currentTimeMillis() + SEARCH_COOLDOWN_MS
-                                log("[CHAT-SEARCH] Без поиска ответ прошёл — отключаю google_search ($searchBucket) на 15 мин")
+                                log("[CHAT-SEARCH] Без поиска ответ прошёл — отключаю google_search ($searchBucket) на 30 мин")
                             }
 
                             modelOverloadedUntilMs.remove(model)
@@ -948,8 +951,10 @@ object GeminiChatClient {
                             val searchSources = LinkedHashSet<String>()
                             var gotSse = false
                             var lastFinishReason = ""
+                            var streamBroken = false
                             val reader = BufferedReader(InputStreamReader(body.byteStream(), Charsets.UTF_8))
 
+                            try {
                             while (isActive) {
                                 val line = reader.readLine() ?: break
                                 if (line.startsWith("data:")) {
@@ -969,6 +974,15 @@ object GeminiChatClient {
                                     rawFallback.append(line)
                                 }
                             }
+                            } catch (readEx: Exception) {
+                                if (readEx is CancellationException || !isActive) throw CancellationException("Chat canceled")
+                                if (acc.isNotEmpty()) {
+                                    streamBroken = true
+                                    log("[CHAT-WARN] Обрыв SSE $effModel после ${acc.length} симв. (${readEx.javaClass.simpleName}) — дописываю")
+                                } else {
+                                    throw readEx
+                                }
+                            }
 
                             if (!gotSse && rawFallback.isNotEmpty()) {
                                 val rawStr = rawFallback.toString()
@@ -985,7 +999,8 @@ object GeminiChatClient {
 
                             var combinedRaw = acc.toString().trim()
                             var contAttempt = 0
-                            while (isActive && combinedRaw.isNotEmpty() && contAttempt < 2 && looksTruncatedReply(combinedRaw, lastFinishReason)) {
+                            while (isActive && combinedRaw.isNotEmpty() && contAttempt < 2 && looksTruncatedReply(combinedRaw, lastFinishReason, streamBroken)) {
+                                streamBroken = false
                                 contAttempt++
                                 log("[CHAT-CONT] $effModel оборвал ответ (finishReason=${lastFinishReason.ifEmpty { "TRUNCATED" }}, ${combinedRaw.length} симв.) — дописываю часть ${contAttempt + 1}/3...")
                                 val contContents = JSONArray()
