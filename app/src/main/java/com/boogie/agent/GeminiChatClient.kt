@@ -434,6 +434,7 @@ object GeminiChatClient {
         fun buildSysPrompt(useSearch: Boolean): String = buildString {
             appendLine("Ты — Niobi, персональный ИИ-ассистент на смартфоне Android. Сейчас включён режим прямого диалога (без управления экраном).")
             appendLine("Текущие дата и время: $nowStr.")
+            appendLine(NiobiSelfKnowledge.buildChatKnowledge(prefs))
             if (useSearch) {
                 appendLine("У тебя подключён поиск Google (google_search): используй его, чтобы проверять факты, дискографии, новости и любые детали, в которых не уверен на 100%. Никогда не выдумывай несуществующие названия или факты.")
             } else {
