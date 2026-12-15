@@ -425,11 +425,6 @@ class AgentAccessibilityService : AccessibilityService() {
 
         if (mode == WindowMode.GESTURE) {
             val (realW, realH) = getRealScreenSize()
-        val taskStartMs = System.currentTimeMillis()
-        val seenDownloadFiles = HashSet<String>()
-        var prevBrowserTabCount = -1
-        var lastStepClickedDownload = false
-        var lastStepActionName = ""
             val rom = RomAdapter.current
             val spec = rom.buildFloatingGesture(realW, realH)
             if (spec == null) {
@@ -1504,31 +1499,6 @@ class AgentAccessibilityService : AccessibilityService() {
             batchRepeatCount = 0
             lastExecutedSummary = ""
             lastStepFeedback = ""
-            val goalWantsDl = AgentState.currentGoal.contains("скач", true) || AgentState.currentGoal.contains("download", true)
-            val newDlLabels = mutableListOf<String>()
-            if (isBrowser || goalWantsDl) {
-                val curDls = scanRecentDownloads(taskStartMs - 1000L)
-                for ((fname, label) in curDls) {
-                    if (seenDownloadFiles.add(fname)) newDlLabels.add(label)
-                }
-                if (newDlLabels.isNotEmpty()) {
-                    AgentState.addDetailedOnly("[DL] Новые файлы в Download: ${newDlLabels.joinToString(", ")}")
-                    lastStepFeedback = listOf(lastStepFeedback, "СИСТЕМА [DOWNLOAD]: в папке Download появились новые файлы: ${newDlLabels.joinToString(", ")}.").filter { it.isNotBlank() }.joinToString(" ")
-                }
-            }
-            if (isBrowser) {
-                val curTabs = parseBrowserTabCount(uiJson)
-                if (lastStepActionName == "click" && prevBrowserTabCount > 0 && curTabs > prevBrowserTabCount) {
-                    AgentState.addDetailedOnly("[BROWSER] Новая вкладка после клика ($prevBrowserTabCount -> $curTabs)")
-                    lastStepFeedback = listOf(lastStepFeedback, "ВНИМАНИЕ [БРАУЗЕР]: после клика открылась новая вкладка ($prevBrowserTabCount -> $curTabs)! На сайтах загрузки это часто попандер/реклама или дубль — если загрузка не пошла, сразу нажми back.").filter { it.isNotBlank() }.joinToString(" ")
-                }
-                if (goalWantsDl && !lastStepClickedDownload && lastStepActionName != "wait" && newDlLabels.isEmpty() &&
-                    (uiJson.contains("Скачивание ", true) || uiJson.contains("Ожидание скачивания", true))
-                ) {
-                    lastStepFeedback = listOf(lastStepFeedback, "ВНИМАНИЕ [БРАУЗЕР]: плашка «Скачивание…» внизу могла остаться от ПРОШЛОГО файла — не отмечай текущий трек как [OK], пока реально не нажмёшь кнопку скачивания на этой странице.").filter { it.isNotBlank() }.joinToString(" ")
-                }
-                if (curTabs > 0) prevBrowserTabCount = curTabs
-            }
             lastStepWasPassiveWait = false
         lastStepWasBlocked = false
         sameUiStreak = 0
@@ -1894,6 +1864,11 @@ class AgentAccessibilityService : AccessibilityService() {
         lastActionTargetY = -1
         recentFailedCoords.clear()
         val (realW, realH) = getRealScreenSize()
+        val taskStartMs = System.currentTimeMillis()
+        val seenDownloadFiles = HashSet<String>()
+        var prevBrowserTabCount = -1
+        var lastStepClickedDownload = false
+        var lastStepActionName = ""
         while (currentCoroutineContext().isActive && AgentState.stepCount < MAX_STEPS) {
             var wasPaused = false
             while (currentCoroutineContext().isActive && AgentState.status.value == Status.PAUSED) {
@@ -2054,6 +2029,31 @@ class AgentAccessibilityService : AccessibilityService() {
             } else if (!uiUnchanged && (!isCanvasGame || visualChanged)) {
                 sameUiStreak = 0
                 recentFailedCoords.clear()
+            }
+            val goalWantsDl = AgentState.currentGoal.contains("скач", true) || AgentState.currentGoal.contains("download", true)
+            val newDlLabels = mutableListOf<String>()
+            if (isBrowser || goalWantsDl) {
+                val curDls = scanRecentDownloads(taskStartMs - 1000L)
+                for ((fname, label) in curDls) {
+                    if (seenDownloadFiles.add(fname)) newDlLabels.add(label)
+                }
+                if (newDlLabels.isNotEmpty()) {
+                    AgentState.addDetailedOnly("[DL] Новые файлы в Download: ${newDlLabels.joinToString(", ")}")
+                    lastStepFeedback = listOf(lastStepFeedback, "СИСТЕМА [DOWNLOAD]: в папке Download появились новые файлы: ${newDlLabels.joinToString(", ")}.").filter { it.isNotBlank() }.joinToString(" ")
+                }
+            }
+            if (isBrowser) {
+                val curTabs = parseBrowserTabCount(uiJson)
+                if (lastStepActionName == "click" && prevBrowserTabCount > 0 && curTabs > prevBrowserTabCount) {
+                    AgentState.addDetailedOnly("[BROWSER] Новая вкладка после клика ($prevBrowserTabCount -> $curTabs)")
+                    lastStepFeedback = listOf(lastStepFeedback, "ВНИМАНИЕ [БРАУЗЕР]: после клика открылась новая вкладка ($prevBrowserTabCount -> $curTabs)! На сайтах загрузки это часто попандер/реклама или дубль — если загрузка не пошла, сразу нажми back.").filter { it.isNotBlank() }.joinToString(" ")
+                }
+                if (goalWantsDl && !lastStepClickedDownload && lastStepActionName != "wait" && newDlLabels.isEmpty() &&
+                    (uiJson.contains("Скачивание ", true) || uiJson.contains("Ожидание скачивания", true))
+                ) {
+                    lastStepFeedback = listOf(lastStepFeedback, "ВНИМАНИЕ [БРАУЗЕР]: плашка «Скачивание…» внизу могла остаться от ПРОШЛОГО файла — не отмечай текущий трек как [OK], пока реально не нажмёшь кнопку скачивания на этой странице.").filter { it.isNotBlank() }.joinToString(" ")
+                }
+                if (curTabs > 0) prevBrowserTabCount = curTabs
             }
             lastStepWasPassiveWait = false
 
