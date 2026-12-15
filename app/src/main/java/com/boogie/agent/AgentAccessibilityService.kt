@@ -425,6 +425,11 @@ class AgentAccessibilityService : AccessibilityService() {
 
         if (mode == WindowMode.GESTURE) {
             val (realW, realH) = getRealScreenSize()
+        val taskStartMs = System.currentTimeMillis()
+        val seenDownloadFiles = HashSet<String>()
+        var prevBrowserTabCount = -1
+        var lastStepClickedDownload = false
+        var lastStepActionName = ""
             val rom = RomAdapter.current
             val spec = rom.buildFloatingGesture(realW, realH)
             if (spec == null) {
@@ -1499,6 +1504,31 @@ class AgentAccessibilityService : AccessibilityService() {
             batchRepeatCount = 0
             lastExecutedSummary = ""
             lastStepFeedback = ""
+            val goalWantsDl = AgentState.currentGoal.contains("скач", true) || AgentState.currentGoal.contains("download", true)
+            val newDlLabels = mutableListOf<String>()
+            if (isBrowser || goalWantsDl) {
+                val curDls = scanRecentDownloads(taskStartMs - 1000L)
+                for ((fname, label) in curDls) {
+                    if (seenDownloadFiles.add(fname)) newDlLabels.add(label)
+                }
+                if (newDlLabels.isNotEmpty()) {
+                    AgentState.addDetailedOnly("[DL] Новые файлы в Download: ${newDlLabels.joinToString(", ")}")
+                    lastStepFeedback = listOf(lastStepFeedback, "СИСТЕМА [DOWNLOAD]: в папке Download появились новые файлы: ${newDlLabels.joinToString(", ")}.").filter { it.isNotBlank() }.joinToString(" ")
+                }
+            }
+            if (isBrowser) {
+                val curTabs = parseBrowserTabCount(uiJson)
+                if (lastStepActionName == "click" && prevBrowserTabCount > 0 && curTabs > prevBrowserTabCount) {
+                    AgentState.addDetailedOnly("[BROWSER] Новая вкладка после клика ($prevBrowserTabCount -> $curTabs)")
+                    lastStepFeedback = listOf(lastStepFeedback, "ВНИМАНИЕ [БРАУЗЕР]: после клика открылась новая вкладка ($prevBrowserTabCount -> $curTabs)! На сайтах загрузки это часто попандер/реклама или дубль — если загрузка не пошла, сразу нажми back.").filter { it.isNotBlank() }.joinToString(" ")
+                }
+                if (goalWantsDl && !lastStepClickedDownload && lastStepActionName != "wait" && newDlLabels.isEmpty() &&
+                    (uiJson.contains("Скачивание ", true) || uiJson.contains("Ожидание скачивания", true))
+                ) {
+                    lastStepFeedback = listOf(lastStepFeedback, "ВНИМАНИЕ [БРАУЗЕР]: плашка «Скачивание…» внизу могла остаться от ПРОШЛОГО файла — не отмечай текущий трек как [OK], пока реально не нажмёшь кнопку скачивания на этой странице.").filter { it.isNotBlank() }.joinToString(" ")
+                }
+                if (curTabs > 0) prevBrowserTabCount = curTabs
+            }
             lastStepWasPassiveWait = false
         lastStepWasBlocked = false
         sameUiStreak = 0
@@ -1771,6 +1801,78 @@ class AgentAccessibilityService : AccessibilityService() {
         AgentState.finishTask(report, aborted = true)
     }
 
+    private fun extractNodeSnippet(uiJson: String, nodeId: String): String {
+        val idx = uiJson.indexOf("\"i\":\"$nodeId\"")
+        if (idx < 0) return ""
+        val start = uiJson.lastIndexOf('{', idx).coerceAtLeast(0)
+        val end = uiJson.indexOf('}', idx).let { if (it < 0) (idx + 180).coerceAtMost(uiJson.length) else it + 1 }
+        return uiJson.substring(start, end)
+    }
+
+    private fun parseBrowserTabCount(uiJson: String): Int {
+        val m = Regex(
+            """(?:Посмотреть\s+(\d+)\s+вклад|(\d+)\s+(?:открыт\w*\s+)?вклад|(\d+)\s+open\s+tab|(\d+)\s+tabs?)""",
+            RegexOption.IGNORE_CASE
+        ).find(uiJson) ?: return -1
+        for (g in 1..4) {
+            val n = m.groupValues.getOrNull(g)?.toIntOrNull()
+            if (n != null && n > 0) return n
+        }
+        return -1
+    }
+
+    private fun scanRecentDownloads(sinceMs: Long): Map<String, String> {
+        val found = LinkedHashMap<String, String>()
+        fun fmtSize(bytes: Long): String = if (bytes >= 1024L * 1024L) {
+            String.format(java.util.Locale.US, "%.1fМБ", bytes / 1048576f)
+        } else {
+            "${(bytes / 1024L).coerceAtLeast(1L)}КБ"
+        }
+        fun isTemp(n: String) = n.endsWith(".crdownload", true) || n.endsWith(".tmp", true) || n.startsWith(".pending-", true)
+        fun queryUri(uri: android.net.Uri) {
+            try {
+                val cols = arrayOf(
+                    android.provider.MediaStore.MediaColumns.DISPLAY_NAME,
+                    android.provider.MediaStore.MediaColumns.SIZE,
+                    android.provider.MediaStore.MediaColumns.DATE_MODIFIED,
+                    android.provider.MediaStore.MediaColumns.DATE_ADDED
+                )
+                val sec = (sinceMs / 1000L).toString()
+                contentResolver.query(
+                    uri, cols,
+                    "${android.provider.MediaStore.MediaColumns.DATE_MODIFIED} >= ? OR ${android.provider.MediaStore.MediaColumns.DATE_ADDED} >= ?",
+                    arrayOf(sec, sec),
+                    "${android.provider.MediaStore.MediaColumns.DATE_MODIFIED} DESC"
+                )?.use { c ->
+                    val iN = c.getColumnIndex(android.provider.MediaStore.MediaColumns.DISPLAY_NAME)
+                    val iS = c.getColumnIndex(android.provider.MediaStore.MediaColumns.SIZE)
+                    var cnt = 0
+                    while (c.moveToNext() && cnt < 15) {
+                        val name = if (iN >= 0) c.getString(iN)?.trim().orEmpty() else ""
+                        val sz = if (iS >= 0) c.getLong(iS) else 0L
+                        if (name.isNotEmpty() && sz > 0L && !isTemp(name) && !found.containsKey(name)) {
+                            found[name] = "$name (${fmtSize(sz)})"
+                            cnt++
+                        }
+                    }
+                }
+            } catch (_: Exception) {}
+        }
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+            queryUri(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI)
+        }
+        queryUri(android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI)
+        try {
+            val dir = android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS)
+            dir?.listFiles()?.forEach { f ->
+                if (f.isFile && f.lastModified() >= sinceMs && f.length() > 0L && !isTemp(f.name) && !found.containsKey(f.name)) {
+                    found[f.name] = "${f.name} (${fmtSize(f.length())})"
+                }
+            }
+        } catch (_: Exception) {}
+        return found
+    }
+
     private suspend fun runLoop(initialReply: String?) {
         var replyContext = initialReply
         lastActionSig = ""
@@ -1837,6 +1939,13 @@ class AgentAccessibilityService : AccessibilityService() {
                 val redump = dumpScreenUi()
                 uiJson = redump.first
                 nodeCount = redump.second
+                lastScreenDumpMs = System.currentTimeMillis()
+            }
+            if (isBrowser && lastStepClickedDownload && uiJson.isNotEmpty() && uiJson == prevStepUiJson) {
+                delay(1600L)
+                val redumpDl = dumpScreenUi()
+                uiJson = redumpDl.first
+                nodeCount = redumpDl.second
                 lastScreenDumpMs = System.currentTimeMillis()
             }
 
@@ -2090,9 +2199,21 @@ class AgentAccessibilityService : AccessibilityService() {
             val executedDescs = mutableListOf<String>()
             lastActionTargetX = -1
             lastActionTargetY = -1
+            lastStepClickedDownload = false
+            lastStepActionName = ""
             for ((idx, action) in actionsBatch.withIndex()) {
+                lastStepActionName = action.action
                 when (action.action) {
-                    "click" -> { lastActionTargetX = action.x; lastActionTargetY = action.y }
+                    "click" -> {
+                        lastActionTargetX = action.x; lastActionTargetY = action.y
+                        if (isBrowser) {
+                            val dlRe = Regex("(скачат|download|dwn=|\\.mp3|\\.wav|загрузит)", RegexOption.IGNORE_CASE)
+                            val nodeCtx = if (action.nodeId.isNotEmpty()) extractNodeSnippet(uiJson, action.nodeId) else ""
+                            if (dlRe.containsMatchIn(action.thought) || dlRe.containsMatchIn(nodeCtx)) {
+                                lastStepClickedDownload = true
+                            }
+                        }
+                    }
                     "swipe" -> { lastActionTargetX = action.x2; lastActionTargetY = action.y2 }
                 }
                 if (!currentCoroutineContext().isActive) return
