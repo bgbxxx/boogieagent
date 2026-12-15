@@ -2698,43 +2698,80 @@ class MainActivity : AppCompatActivity() {
                 val fileAtts = attachments.filter { !it.isImage }
 
                 if (imgAtts.isNotEmpty()) {
-                    val imgScroll = HorizontalScrollView(this@MainActivity).apply {
-                        isHorizontalScrollBarEnabled = false
-                        layoutParams = LinearLayout.LayoutParams(
-                            LinearLayout.LayoutParams.WRAP_CONTENT,
-                            LinearLayout.LayoutParams.WRAP_CONTENT
-                        ).apply {
-                            if (fileAtts.isNotEmpty() || promptText.isNotBlank()) bottomMargin = dp(8)
-                        }
-                    }
-                    val imgRow = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL }
-                    val thumbSize = if (imgAtts.size == 1) dp(180) else dp(116)
-                    imgAtts.forEachIndexed { i, att ->
+                    if (imgAtts.size == 1) {
+                        val att = imgAtts[0]
                         val holder = FrameLayout(this@MainActivity).apply {
+                            background = GradientDrawable().apply {
+                                setColor(Color.argb(26, 0, 0, 0))
+                                cornerRadius = dp(16).toFloat()
+                            }
                             clipToOutline = true
                             outlineProvider = object : android.view.ViewOutlineProvider() {
                                 override fun getOutline(view: View, outline: android.graphics.Outline) {
-                                    outline.setRoundRect(0, 0, view.width, view.height, dp(14).toFloat())
+                                    outline.setRoundRect(0, 0, view.width, view.height, dp(16).toFloat())
                                 }
                             }
-                            layoutParams = LinearLayout.LayoutParams(thumbSize, thumbSize).apply {
-                                if (i < imgAtts.lastIndex) marginEnd = dp(6)
+                            layoutParams = LinearLayout.LayoutParams(
+                                LinearLayout.LayoutParams.MATCH_PARENT,
+                                LinearLayout.LayoutParams.WRAP_CONTENT
+                            ).apply {
+                                if (fileAtts.isNotEmpty() || promptText.isNotBlank()) bottomMargin = dp(8)
                             }
                             setOnClickListener { AttachmentManager.openAttachment(this@MainActivity, att, pal) }
                         }
                         val iv = ImageView(this@MainActivity).apply {
-                            scaleType = ImageView.ScaleType.CENTER_CROP
+                            adjustViewBounds = true
+                            scaleType = ImageView.ScaleType.FIT_CENTER
+                            maxWidth = maxBubbleW - dp(24)
+                            maxHeight = dp(280)
                             layoutParams = FrameLayout.LayoutParams(
                                 FrameLayout.LayoutParams.MATCH_PARENT,
-                                FrameLayout.LayoutParams.MATCH_PARENT
+                                FrameLayout.LayoutParams.WRAP_CONTENT,
+                                Gravity.CENTER
                             )
                         }
-                        loadThumbAsync(iv, att.localPath, 420, pal.surfaceContainer)
+                        loadThumbAsync(iv, att.localPath, 720)
                         holder.addView(iv)
-                        imgRow.addView(holder)
+                        addView(holder)
+                    } else {
+                        val imgScroll = HorizontalScrollView(this@MainActivity).apply {
+                            isHorizontalScrollBarEnabled = false
+                            layoutParams = LinearLayout.LayoutParams(
+                                LinearLayout.LayoutParams.WRAP_CONTENT,
+                                LinearLayout.LayoutParams.WRAP_CONTENT
+                            ).apply {
+                                if (fileAtts.isNotEmpty() || promptText.isNotBlank()) bottomMargin = dp(8)
+                            }
+                        }
+                        val imgRow = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL }
+                        val thumbSize = dp(116)
+                        imgAtts.forEachIndexed { idx, att ->
+                            val holder = FrameLayout(this@MainActivity).apply {
+                                clipToOutline = true
+                                outlineProvider = object : android.view.ViewOutlineProvider() {
+                                    override fun getOutline(view: View, outline: android.graphics.Outline) {
+                                        outline.setRoundRect(0, 0, view.width, view.height, dp(16).toFloat())
+                                    }
+                                }
+                                layoutParams = LinearLayout.LayoutParams(thumbSize, thumbSize).apply {
+                                    if (idx < imgAtts.lastIndex) marginEnd = dp(8)
+                                }
+                                setOnClickListener { AttachmentManager.openAttachment(this@MainActivity, att, pal) }
+                            }
+                            val iv = ImageView(this@MainActivity).apply {
+                                scaleType = ImageView.ScaleType.CENTER_CROP
+                                layoutParams = FrameLayout.LayoutParams(
+                                    FrameLayout.LayoutParams.MATCH_PARENT,
+                                    FrameLayout.LayoutParams.MATCH_PARENT
+                                )
+                            }
+                            loadThumbAsync(iv, att.localPath, 320)
+                            holder.addView(iv)
+                            imgRow.addView(holder)
+                        }
+                        imgScroll.addView(imgRow)
+                        addView(imgScroll)
                     }
-                    imgScroll.addView(imgRow)
-                    addView(imgScroll)
                 }
 
                 fileAtts.forEachIndexed { idx, att ->
