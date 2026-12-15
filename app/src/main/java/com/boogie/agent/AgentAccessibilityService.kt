@@ -1805,9 +1805,27 @@ class AgentAccessibilityService : AccessibilityService() {
                 AgentState.addDetailedOnly("[GOAL] Продолжаю с обновлёнными условиями задачи")
             }
             AgentState.stepCount++
-            val activeRoot = getActiveRootWindow()
+            var settledRoot = getActiveRootWindow()
+            val settledRect = Rect().also { settledRoot?.getBoundsInScreen(it) }
+            if (!isWindowFloating(lastMiniWindowBounds)) {
+                var animWait = 0
+                while (animWait < 3 && currentCoroutineContext().isActive &&
+                    settledRect.width() > 0 && settledRect.height() > 0 &&
+                    (settledRect.left < -24 || settledRect.right > realW + 24 || settledRect.top < -24)
+                ) {
+                    if (animWait == 0) {
+                        AgentState.addDetailedOnly("[ANIM] Окно в анимации (${settledRect.left},${settledRect.top}-${settledRect.right},${settledRect.bottom}) — жду стабилизации")
+                    }
+                    delay(180L)
+                    animWait++
+                    settledRoot = getActiveRootWindow()
+                    settledRect.setEmpty()
+                    settledRoot?.getBoundsInScreen(settledRect)
+                }
+            }
+            val activeRoot = settledRoot
             val activePkg = activeRoot?.packageName?.toString() ?: "null"
-            val activeRect = Rect().also { activeRoot?.getBoundsInScreen(it) }
+            val activeRect = settledRect
             var (uiJson, nodeCount) = dumpScreenUi()
             lastScreenDumpMs = System.currentTimeMillis()
             var screenshotB64: String? = null
