@@ -140,7 +140,7 @@ class AssistLassoView(
     private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
-        strokeJoin = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
         color = pal.primary
         strokeWidth = dp(11f)
         alpha = 115
@@ -148,7 +148,7 @@ class AssistLassoView(
     private val corePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
-        strokeJoin = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
         color = Color.WHITE
         strokeWidth = dp(3.4f)
         alpha = 240
