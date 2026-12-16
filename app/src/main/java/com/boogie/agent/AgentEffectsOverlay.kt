@@ -351,11 +351,17 @@ class AgentEffectsOverlay(private val context: Context) {
             lastFrameMs = now
 
             val target = if (glowTarget) 1f else 0f
-            glowAlpha = if (glowAlpha < target) min(target, glowAlpha + dtSec * 3.2f) else max(target, glowAlpha - dtSec * 2.6f)
+            glowAlpha = if (glowAlpha < target) min(target, glowAlpha + dtSec * 2.6f) else max(target, glowAlpha - dtSec * 2.4f)
             if (actionBoost > 0f) actionBoost = max(0f, actionBoost - dtSec * 2.4f)
             if (tapKick > 0f) tapKick = max(0f, tapKick - dtSec * 4.5f)
 
             if (glowAlpha > 0.005f) {
+                val edgeEase = if (glowTarget) {
+                    val inv = 1f - glowAlpha
+                    1f - inv * inv * inv
+                } else {
+                    glowAlpha * glowAlpha * (3f - 2f * glowAlpha)
+                }
                 val angle = ((now % 6400L) / 6400f) * 360f
                 val pulse = 0.5f + 0.5f * sin((now / 1000.0) * (2.0 * PI / 2.2)).toFloat()
                 val breathe = 0.74f + 0.26f * pulse + 0.22f * actionBoost
@@ -365,22 +371,26 @@ class AgentEffectsOverlay(private val context: Context) {
                 borderPaint.shader = sweepShader
 
                 val maxSpread = dp(17f) * (0.86f + 0.18f * pulse + 0.14f * actionBoost)
+                val slideOutDist = maxSpread * 1.18f + dp(10f)
+                val slideOffset = -(1f - edgeEase) * slideOutDist
+                val edgeVis = (edgeEase * 1.35f).coerceIn(0f, 1f)
                 for (i in 5 downTo 1) {
                     val frac = i / 5f
                     val strokeW = maxSpread * frac
-                    val alphaF = (1f - frac * 0.78f) * 0.44f * glowAlpha * breathe
+                    val alphaF = (1f - frac * 0.78f) * 0.44f * edgeVis * breathe
                     borderPaint.strokeWidth = strokeW
                     borderPaint.alpha = (alphaF * 255f).toInt().coerceIn(0, 255)
-                    val inset = strokeW * 0.36f
+                    val inset = strokeW * 0.36f + slideOffset
                     rectF.set(inset, inset, w - inset, h - inset)
                     val r = (cornerRadiusPx - inset * 0.5f).coerceAtLeast(dp(12f))
                     canvas.drawRoundRect(rectF, r, r, borderPaint)
                 }
                 borderPaint.strokeWidth = dp(2.4f) * (0.9f + 0.25f * pulse)
-                borderPaint.alpha = (glowAlpha * (195 + 50 * pulse + 30 * actionBoost)).toInt().coerceIn(0, 255)
-                val edgeInset = dp(1.2f)
+                borderPaint.alpha = (edgeVis * (195 + 50 * pulse + 30 * actionBoost)).toInt().coerceIn(0, 255)
+                val edgeInset = dp(1.2f) + slideOffset
                 rectF.set(edgeInset, edgeInset, w - edgeInset, h - edgeInset)
-                canvas.drawRoundRect(rectF, cornerRadiusPx, cornerRadiusPx, borderPaint)
+                val edgeR = (cornerRadiusPx - slideOffset * 0.5f).coerceAtLeast(dp(12f))
+                canvas.drawRoundRect(rectF, edgeR, edgeR, borderPaint)
             }
 
             val primaryBright = hslToColor(baseHue, (baseSat + 0.12f).coerceAtMost(1f), (baseLight + 0.14f).coerceAtMost(0.95f))

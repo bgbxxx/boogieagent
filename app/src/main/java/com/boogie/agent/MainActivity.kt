@@ -50,6 +50,7 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         const val EXTRA_LAUNCH_VOICE = "launch_voice"
+        const val EXTRA_OPEN_SESSION_ID = "open_session_id"
     }
 
     private data class MessageMeta(
@@ -1478,6 +1479,11 @@ class MainActivity : AppCompatActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handleShareIntent(intent)
+        val openSid = intent.getStringExtra(EXTRA_OPEN_SESSION_ID)
+        if (!openSid.isNullOrBlank()) {
+            intent.removeExtra(EXTRA_OPEN_SESSION_ID)
+            window.decorView.post { selectSession(openSid) }
+        }
         if (intent.getBooleanExtra(EXTRA_LAUNCH_VOICE, false)) {
             intent.removeExtra(EXTRA_LAUNCH_VOICE)
             window.decorView.post { launchVoiceDictation() }
@@ -3397,6 +3403,25 @@ class MainActivity : AppCompatActivity() {
         (Settings.Secure.getString(contentResolver, "enabled_notification_listeners") ?: "").contains(packageName)
     } catch (_: Exception) { false }
 
+    private fun isDefaultAssistant(): Boolean = try {
+        val cur = Settings.Secure.getString(contentResolver, "assistant")
+            ?: Settings.Secure.getString(contentResolver, "voice_interaction_service")
+            ?: ""
+        cur.contains(packageName)
+    } catch (_: Exception) { false }
+
+    private fun openAssistantSettings() {
+        try {
+            startActivity(Intent(Settings.ACTION_VOICE_INPUT_SETTINGS))
+        } catch (_: Exception) {
+            try {
+                startActivity(Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS))
+            } catch (_: Exception) {
+                Toast.makeText(this, "Открой Настройки → Приложения по умолчанию → Цифровой помощник", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
     private fun showPermissionsDialog() {
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -3474,6 +3499,9 @@ class MainActivity : AppCompatActivity() {
             container.addView(row)
         }
 
+        addPermRow("Ассистент по умолчанию", "Зажатие полоски навигации («Обвести и найти»)", isDefaultAssistant()) {
+            openAssistantSettings()
+        }
         addPermRow("Спец. возможности", "Чтение экрана и нажатия в приложениях", AgentAccessibilityService.instance != null) {
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
         }

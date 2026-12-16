@@ -2813,6 +2813,57 @@ while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMi
         }
     }
 
+    suspend fun captureRawScreenshot(): Bitmap? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+        val hidEffects = effectsOverlay?.isShowing() == true
+        if (hidEffects) {
+            effectsOverlay?.setScreenshotHidden(true)
+            delay(35L)
+        }
+        val overlay = OverlayService.instance
+        overlay?.setHiddenForCapture(true)
+        return try {
+            withTimeoutOrNull(2200L) {
+                suspendCancellableCoroutine { cont ->
+                    try {
+                        takeScreenshot(
+                            Display.DEFAULT_DISPLAY,
+                            agentExecutor,
+                            object : TakeScreenshotCallback {
+                                override fun onSuccess(screenshot: ScreenshotResult) {
+                                    try {
+                                        val hwBmp = Bitmap.wrapHardwareBuffer(
+                                            screenshot.hardwareBuffer,
+                                            screenshot.colorSpace
+                                        )
+                                        screenshot.hardwareBuffer.close()
+                                        if (hwBmp == null) {
+                                            if (cont.isActive) cont.resume(null)
+                                            return
+                                        }
+                                        val softBmp = hwBmp.copy(Bitmap.Config.ARGB_8888, false)
+                                        hwBmp.recycle()
+                                        if (cont.isActive) cont.resume(softBmp)
+                                    } catch (_: Exception) {
+                                        if (cont.isActive) cont.resume(null)
+                                    }
+                                }
+                                override fun onFailure(errorCode: Int) {
+                                    if (cont.isActive) cont.resume(null)
+                                }
+                            }
+                        )
+                    } catch (_: Exception) {
+                        if (cont.isActive) cont.resume(null)
+                    }
+                }
+            }
+        } finally {
+            overlay?.setHiddenForCapture(false)
+            if (hidEffects) effectsOverlay?.setScreenshotHidden(false)
+        }
+    }
+
     private suspend fun captureScreenshotBase64(cropRect: Rect? = null): String? {
         val hidEffects = effectsOverlay?.isShowing() == true
         if (hidEffects) {

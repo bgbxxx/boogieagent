@@ -721,9 +721,17 @@ class EasterEggActivity : AppCompatActivity() {
             val dtSec = if (localLastFrameMs == 0L) 0.016f else ((now - localLastFrameMs).coerceIn(1L, 80L) / 1000f)
             localLastFrameMs = now
             val targetG = if (localGlowOn) 1f else 0f
-            localGlowAlpha = if (localGlowAlpha < targetG) min(targetG, localGlowAlpha + dtSec * 3f) else max(targetG, localGlowAlpha - dtSec * 2.5f)
+            localGlowAlpha = if (localGlowAlpha < targetG) min(targetG, localGlowAlpha + dtSec * 2.6f) else max(targetG, localGlowAlpha - dtSec * 2.4f)
             if (localGlowAlpha > 0.01f && localSweep != null) {
                 needNextFrame = true
+                val easeG = if (localGlowOn) {
+                    val inv = 1f - localGlowAlpha
+                    1f - inv * inv * inv
+                } else {
+                    localGlowAlpha * localGlowAlpha * (3f - 2f * localGlowAlpha)
+                }
+                val slideOff = -(1f - easeG) * dp(26f)
+                val visG = (easeG * 1.35f).coerceIn(0f, 1f)
                 val ang = ((now % 6000L) / 6000f) * 360f
                 val p = 0.5f + 0.5f * sin((now / 1000.0) * (2.0 * PI / 2.1)).toFloat()
                 localMatrix.reset()
@@ -734,8 +742,8 @@ class EasterEggActivity : AppCompatActivity() {
                     val f = i / 4f
                     val sw = dp(15f) * f
                     borderPaint.strokeWidth = sw
-                    borderPaint.alpha = ((1f - f * 0.72f) * 0.5f * localGlowAlpha * (0.78f + 0.22f * p) * 255f).toInt().coerceIn(0, 255)
-                    val ins = sw * 0.35f
+                    borderPaint.alpha = ((1f - f * 0.72f) * 0.5f * visG * (0.78f + 0.22f * p) * 255f).toInt().coerceIn(0, 255)
+                    val ins = sw * 0.35f + slideOff
                     rectF.set(ins, ins, w - ins, h - ins)
                     canvas.drawRoundRect(rectF, dp(24f), dp(24f), borderPaint)
                 }
