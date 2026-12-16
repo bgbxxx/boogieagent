@@ -53,6 +53,92 @@ object WebSearchEngine {
     private val NUM_ENTITY_REGEX = Regex("""&#(\d+);""")
     private val HEX_ENTITY_REGEX = Regex("""&#x([0-9a-fA-F]+);""")
     private val MULTI_WS_REGEX = Regex("""\s+""")
+    private val WEATHER_QUERY_REGEX = Regex("""(погод|weather|температур|прогноз\s+погод)""", RegexOption.IGNORE_CASE)
+
+    private fun extractWeatherCity(query: String): String {
+        val afterIn = Regex("""(?:^|\s)(?:в|во|по|in)\s+([А-Яа-яЁёA-Za-z][А-Яа-яЁёA-Za-z\-]{2,30})""", RegexOption.IGNORE_CASE)
+            .find(query)?.groupValues?.getOrNull(1)?.trim()
+        if (!afterIn.isNullOrBlank()) return afterIn
+        val stop = setOf("погода", "погоду", "погоде", "сейчас", "сегодня", "завтра", "прогноз", "температура", "ощущается", "осадки", "ветер", "weather", "now", "today", "forecast", "декабря", "января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября")
+        return query.split(Regex("""[\s,?!.;:]+"""))
+            .firstOrNull { w -> w.length >= 4 && w.none { it.isDigit() } && w.lowercase() !in stop }
+            .orEmpty()
+    }
+
+    private fun fetchLiveWeatherHit(query: String): WebSearchHit? {
+        val rawCity = extractWeatherCity(query)
+        if (rawCity.isBlank()) return null
+        val candidates = LinkedHashSet<String>().apply {
+            add(rawCity)
+            val low = rawCity.lowercase()
+            if (rawCity.length > 4 && (low.endsWith("е") || low.endsWith("у") || low.endsWith("а") || low.endsWith("и"))) {
+                val stem = rawCity.dropLast(1)
+                add(stem); add(stem + "а"); add(stem + "ь")
+            }
+            if (rawCity.length > 5 && (low.endsWith("ой") || low.endsWith("ом") || low.endsWith("ам"))) {
+                add(rawCity.dropLast(2) + "а"); add(rawCity.dropLast(2))
+            }
+        }
+        var place: JSONObject? = null
+        for (cand in candidates) {
+            try {
+                val geoUrl = "https://geocoding-api.open-meteo.com/v1/search?name=${URLEncoder.encode(cand, "UTF-8")}&count=1&language=ru&format=json"
+                client.newCall(Request.Builder().url(geoUrl).header("User-Agent", UA).build()).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use
+                    val arr = JSONObject(resp.body?.string().orEmpty()).optJSONArray("results")
+                    if (arr != null && arr.length() > 0) place = arr.getJSONObject(0)
+                }
+            } catch (_: Exception) {}
+            if (place != null) break
+        }
+        val pObj = place ?: return null
+        val lat = pObj.optDouble("latitude", Double.NaN)
+        val lon = pObj.optDouble("longitude", Double.NaN)
+        if (lat.isNaN() || lon.isNaN()) return null
+        val cityName = pObj.optString("name", rawCity)
+        val admin = pObj.optString("admin1", "")
+        return try {
+            val fUrl = "https://api.open-meteo.com/v1/forecast?latitude=$lat&longitude=$lon&current=temperature_2m,apparent_temperature,relative_humidity_2m,precipitation,weather_code,wind_speed_10m,surface_pressure&daily=temperature_2m_max,temperature_2m_min,precipitation_sum&timezone=auto&forecast_days=2"
+            client.newCall(Request.Builder().url(fUrl).header("User-Agent", UA).build()).execute().use { resp ->
+                if (!resp.isSuccessful) return null
+                val root = JSONObject(resp.body?.string().orEmpty())
+                val cur = root.optJSONObject("current") ?: return null
+                val daily = root.optJSONObject("daily")
+                val temp = cur.optDouble("temperature_2m")
+                val feels = cur.optDouble("apparent_temperature")
+                val hum = cur.optInt("relative_humidity_2m")
+                val windMs = cur.optDouble("wind_speed_10m") / 3.6
+                val precip = cur.optDouble("precipitation")
+                val pressMm = (cur.optDouble("surface_pressure") * 0.750062).toInt()
+                val wDesc = when (cur.optInt("weather_code", -1)) {
+                    0 -> "ясно"
+                    1, 2 -> "переменная облачность"
+                    3 -> "пасмурно"
+                    45, 48 -> "туман"
+                    51, 53, 55, 56, 57 -> "морось"
+                    61, 63, 65, 66, 67, 80, 81, 82 -> "дождь"
+                    71, 73, 75, 77, 85, 86 -> "снег"
+                    95, 96, 99 -> "гроза"
+                    else -> "переменные условия"
+                }
+                val tMin = daily?.optJSONArray("temperature_2m_min")?.optDouble(0)
+                val tMax = daily?.optJSONArray("temperature_2m_max")?.optDouble(0)
+                val rangeStr = if (tMin != null && tMax != null && !tMin.isNaN() && !tMax.isNaN()) {
+                    " | Сегодня: от %.1f°C до %.1f°C".format(java.util.Locale.US, tMin, tMax)
+                } else ""
+                val locLabel = if (admin.isNotBlank() && !admin.equals(cityName, true)) "$cityName ($admin)" else cityName
+                val snippet = "Сейчас в $locLabel: %.1f°C (ощущается как %.1f°C), $wDesc, ветер %.1f м/с, влажность $hum%%, осадки %.1f мм, давление $pressMm мм рт. ст.$rangeStr"
+                    .format(java.util.Locale.US, temp, feels, windMs, precip)
+                WebSearchHit(
+                    title = "Актуальная погода в $locLabel (Open-Meteo)",
+                    snippet = snippet,
+                    url = "https://open-meteo.com/",
+                    engine = "OpenMeteo",
+                    date = cur.optString("time", "")
+                )
+            }
+        } catch (_: Exception) { null }
+    }
 
     suspend fun search(
         query: String,
@@ -67,6 +153,14 @@ object WebSearchEngine {
         val startMs = System.currentTimeMillis()
         val combined = mutableListOf<WebSearchHit>()
         val engines = LinkedHashSet<String>()
+
+        val liveWeather = if (WEATHER_QUERY_REGEX.containsMatchIn(cleanQuery)) {
+            withTimeoutOrNull(3200L) { fetchLiveWeatherHit(cleanQuery) }
+        } else null
+        if (liveWeather != null) {
+            combined.add(liveWeather)
+            engines.add("OpenMeteo")
+        }
 
         coroutineScope {
             val bingWebDef = async { withTimeoutOrNull(4500L) { fetchRss(buildBingWebRssUrl(cleanQuery), "Bing") } ?: emptyList() }

@@ -8,7 +8,6 @@ import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.os.SystemClock
 import android.speech.RecognizerIntent
 import android.text.Editable
 import android.text.TextUtils
@@ -21,6 +20,7 @@ import android.widget.*
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsAnimationCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
@@ -47,15 +47,14 @@ class AssistOverlayActivity : AppCompatActivity() {
     private lateinit var lassoView: AssistLassoView
     private lateinit var lassoHintPill: TextView
     private lateinit var bottomColumn: LinearLayout
-    private lateinit var answerCard: LinearLayout
-    private lateinit var answerHeaderTv: TextView
-    private lateinit var answerScroll: ScrollView
-    private lateinit var answerContentBox: LinearLayout
-    private lateinit var answerStreamTv: TextView
-    private lateinit var switchAgentBtn: TextView
+    private lateinit var feedCard: LinearLayout
+    private lateinit var feedHeaderTv: TextView
+    private lateinit var feedScroll: ScrollView
+    private lateinit var feedList: LinearLayout
     private lateinit var attachScroll: HorizontalScrollView
     private lateinit var attachRow: LinearLayout
     private lateinit var modeChipTv: TextView
+    private lateinit var historyChipTv: TextView
     private lateinit var lassoBtn: FrameLayout
     private lateinit var lassoIcon: ImageView
     private lateinit var inputEt: EditText
@@ -66,10 +65,16 @@ class AssistOverlayActivity : AppCompatActivity() {
     private var isAgentMode = false
     private var isLassoActive = false
     private var isDismissing = false
+    private var hasEntered = false
+    private var isImeAnimating = false
+    private var topInsetPx = 0
+    private var navBottomPx = 0
+    private var currentImeLiftPx = 0
+    private var feedMaxHeightPx = 0
+
     private var activeChatJob: Job? = null
+    private var activeReveal: CloudRevealController? = null
     private var overlaySessionId: String? = null
-    private var suggestedGoalText: String = ""
-    private var baseBottomInsetPx = 0
 
     private val density get() = resources.displayMetrics.density
     private fun dp(v: Int): Int = (v * density).toInt()
@@ -103,6 +108,7 @@ class AssistOverlayActivity : AppCompatActivity() {
 
         prefs = PrefsManager(this)
         pal = DynamicTheme.getPalette(this)
+        feedMaxHeightPx = (resources.displayMetrics.heightPixels * 0.52f).toInt()
 
         window.statusBarColor = Color.TRANSPARENT
         window.navigationBarColor = Color.TRANSPARENT
@@ -124,18 +130,8 @@ class AssistOverlayActivity : AppCompatActivity() {
 
         buildUi()
         setContentView(rootFrame)
+        setupSmoothInsets()
 
-        ViewCompat.setOnApplyWindowInsetsListener(rootFrame) { _, insets ->
-            val sys = insets.getInsets(WindowInsetsCompat.Type.systemBars())
-            val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
-            baseBottomInsetPx = max(sys.bottom, ime.bottom)
-            bottomColumn.setPadding(dp(12), dp(8), dp(12), baseBottomInsetPx + dp(12))
-            (lassoHintPill.layoutParams as? FrameLayout.LayoutParams)?.topMargin = sys.top + dp(14)
-            lassoHintPill.requestLayout()
-            insets
-        }
-
-        // Плавный выезд обводки из-за краёв и пульта снизу
         bottomColumn.visibility = View.INVISIBLE
         bottomColumn.post {
             val startY = (bottomColumn.height.takeIf { it > 0 } ?: dp(140)) + dp(56)
@@ -144,48 +140,104 @@ class AssistOverlayActivity : AppCompatActivity() {
             edgeGlowView.setVisibleTarget(true)
             scrimView.animate().alpha(1f).setDuration(240L).start()
             bottomColumn.animate()
-                .translationY(0f)
+                .translationY(-currentImeLiftPx.toFloat())
                 .setDuration(290L)
                 .setInterpolator(DecelerateInterpolator(2.3f))
+                .withEndAction { hasEntered = true }
                 .start()
         }
     }
 
-    private fun buildUi() {
-        rootFrame = FrameLayout(this).apply {
-            setBackgroundColor(Color.TRANSPARENT)
+    private fun setupSmoothInsets() {
+        ViewCompat.setOnApplyWindowInsetsListener(rootFrame) { _, insets ->
+            val sys = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+            topInsetPx = sys.top
+            navBottomPx = sys.bottom
+            bottomColumn.setPadding(dp(12), dp(8), dp(12), navBottomPx + dp(12))
+            (lassoHintPill.layoutParams as? FrameLayout.LayoutParams)?.topMargin = topInsetPx + dp(14)
+            lassoHintPill.requestLayout()
+            if (!isImeAnimating && !isDismissing && hasEntered) {
+                val lift = (ime.bottom - navBottomPx).coerceAtLeast(0)
+                currentImeLiftPx = lift
+                bottomColumn.translationY = -lift.toFloat()
+                updateFeedMaxHeight()
+            }
+            insets
         }
 
+        ViewCompat.setWindowInsetsAnimationCallback(
+            rootFrame,
+            object : WindowInsetsAnimationCompat.Callback(DISPATCH_MODE_STOP) {
+                override fun onPrepare(animation: WindowInsetsAnimationCompat) {
+                    if ((animation.typeMask and WindowInsetsCompat.Type.ime()) != 0) {
+                        isImeAnimating = true
+                    }
+                }
+
+                override fun onProgress(
+                    insets: WindowInsetsCompat,
+                    runningAnimations: MutableList<WindowInsetsAnimationCompat>
+                ): WindowInsetsCompat {
+                    if (!isDismissing) {
+                        val imeB = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
+                        val navB = insets.getInsets(WindowInsetsCompat.Type.systemBars()).bottom
+                        val lift = (imeB - navB).coerceAtLeast(0)
+                        currentImeLiftPx = lift
+                        bottomColumn.animate().cancel()
+                        bottomColumn.translationY = -lift.toFloat()
+                        updateFeedMaxHeight()
+                    }
+                    return insets
+                }
+
+                override fun onEnd(animation: WindowInsetsAnimationCompat) {
+                    if ((animation.typeMask and WindowInsetsCompat.Type.ime()) != 0) {
+                        isImeAnimating = false
+                        if (currentImeLiftPx > 0 && feedCard.visibility == View.VISIBLE) {
+                            scrollFeedToBottom()
+                        }
+                    }
+                }
+            }
+        )
+    }
+
+    private fun updateFeedMaxHeight() {
+        val screenH = resources.displayMetrics.heightPixels
+        val avail = screenH - topInsetPx - navBottomPx - currentImeLiftPx - dp(152)
+        val cap = (screenH * 0.56f).toInt()
+        val next = avail.coerceIn(dp(120), cap)
+        if (abs(next - feedMaxHeightPx) >= dp(4)) {
+            feedMaxHeightPx = next
+            feedScroll.requestLayout()
+        }
+    }
+
+    private fun buildUi() {
+        rootFrame = FrameLayout(this).apply { setBackgroundColor(Color.TRANSPARENT) }
+
         scrimView = View(this).apply {
-            setBackgroundColor(Color.argb(64, 0, 0, 0))
+            setBackgroundColor(Color.argb(66, 0, 0, 0))
             alpha = 0f
             setOnClickListener {
-                if (isLassoActive) {
-                    setLassoMode(false)
-                } else {
-                    dismissSmoothly()
-                }
+                if (isLassoActive) setLassoMode(false) else dismissSmoothly()
             }
         }
         rootFrame.addView(scrimView, FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.MATCH_PARENT,
-            FrameLayout.LayoutParams.MATCH_PARENT
+            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
         ))
 
-        lassoView = AssistLassoView(this, pal) { rectF ->
-            handleLassoSelection(rectF)
-        }.apply {
+        lassoView = AssistLassoView(this, pal) { rectF -> handleLassoSelection(rectF) }.apply {
             visibility = View.GONE
         }
         rootFrame.addView(lassoView, FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.MATCH_PARENT,
-            FrameLayout.LayoutParams.MATCH_PARENT
+            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
         ))
 
         edgeGlowView = AssistEdgeGlowView(this)
         rootFrame.addView(edgeGlowView, FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.MATCH_PARENT,
-            FrameLayout.LayoutParams.MATCH_PARENT
+            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
         ))
 
         lassoHintPill = TextView(this).apply {
@@ -195,7 +247,7 @@ class AssistOverlayActivity : AppCompatActivity() {
             setTextColor(pal.onSurface)
             setPadding(dp(16), dp(9), dp(16), dp(9))
             background = GradientDrawable().apply {
-                setColor(Color.argb(232, Color.red(pal.surfaceContainerHigh), Color.green(pal.surfaceContainerHigh), Color.blue(pal.surfaceContainerHigh)))
+                setColor(Color.argb(236, Color.red(pal.surfaceContainerHigh), Color.green(pal.surfaceContainerHigh), Color.blue(pal.surfaceContainerHigh)))
                 cornerRadius = dp(20).toFloat()
                 setStroke(dp(1), pal.primary)
             }
@@ -203,8 +255,7 @@ class AssistOverlayActivity : AppCompatActivity() {
             visibility = View.GONE
             alpha = 0f
             layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
                 Gravity.TOP or Gravity.CENTER_HORIZONTAL
             ).apply { topMargin = dp(42) }
         }
@@ -215,35 +266,33 @@ class AssistOverlayActivity : AppCompatActivity() {
             gravity = Gravity.BOTTOM
             setPadding(dp(12), dp(8), dp(12), dp(20))
             layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT,
                 Gravity.BOTTOM
             )
             isClickable = true
         }
 
-        // Карточка ответа чата (выезжает над полем ввода при запросе)
-        answerCard = LinearLayout(this).apply {
+        // Прокручиваемая лента сообщений (как в чате)
+        feedCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
-            setPadding(dp(16), dp(12), dp(16), dp(12))
+            setPadding(dp(10), dp(10), dp(10), dp(10))
             background = GradientDrawable().apply {
-                setColor(Color.argb(246, Color.red(pal.bgSurface), Color.green(pal.bgSurface), Color.blue(pal.bgSurface)))
+                setColor(Color.argb(242, Color.red(pal.bgSurface), Color.green(pal.bgSurface), Color.blue(pal.bgSurface)))
                 cornerRadius = dp(26).toFloat()
                 setStroke(dp(1), pal.outlineVariant)
             }
             elevation = dp(10).toFloat()
             layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = dp(8) }
         }
-        val ansTop = LinearLayout(this).apply {
+        val feedTop = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, 0, 0, dp(6))
+            setPadding(dp(6), 0, dp(2), dp(6))
         }
-        answerHeaderTv = TextView(this).apply {
+        feedHeaderTv = TextView(this).apply {
             text = "Niobi"
             textSize = 13.5f
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
@@ -263,111 +312,96 @@ class AssistOverlayActivity : AppCompatActivity() {
                 cornerRadius = dp(14).toFloat()
             }
             layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { marginEnd = dp(8) }
             setOnClickListener { openCurrentSessionInMain() }
         }
-        val closeAnsBtn = ImageView(this).apply {
+        val closeFeedBtn = ImageView(this).apply {
             setImageResource(R.drawable.ic_close)
             setColorFilter(pal.onSurfaceVariant)
             setPadding(dp(4), dp(4), dp(4), dp(4))
             layoutParams = LinearLayout.LayoutParams(dp(26), dp(26))
             setOnClickListener {
                 activeChatJob?.cancel()
-                answerCard.visibility = View.GONE
+                activeReveal?.cancel()
+                feedCard.animate().alpha(0f).translationY(dpF(18f)).setDuration(180L)
+                    .withEndAction { feedCard.visibility = View.GONE }.start()
+                refreshHistoryChip()
             }
         }
-        ansTop.addView(answerHeaderTv)
-        ansTop.addView(openInChatBtn)
-        ansTop.addView(closeAnsBtn)
-        answerCard.addView(ansTop)
+        feedTop.addView(feedHeaderTv)
+        feedTop.addView(openInChatBtn)
+        feedTop.addView(closeFeedBtn)
+        feedCard.addView(feedTop)
 
-        val maxCardH = (resources.displayMetrics.heightPixels * 0.44f).toInt()
-        answerScroll = object : ScrollView(this) {
+        feedScroll = object : ScrollView(this) {
             override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-                val capped = MeasureSpec.makeMeasureSpec(maxCardH, MeasureSpec.AT_MOST)
+                val capped = MeasureSpec.makeMeasureSpec(feedMaxHeightPx.coerceAtLeast(dp(120)), MeasureSpec.AT_MOST)
                 super.onMeasure(widthMeasureSpec, capped)
             }
         }.apply {
             isVerticalScrollBarEnabled = true
+            overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
         }
-        answerContentBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        answerStreamTv = TextView(this).apply {
-            textSize = 14.5f
-            setTextColor(pal.onSurface)
-            setLineSpacing(dpF(2f), 1.08f)
-            setTextIsSelectable(true)
+        feedList = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(2), dp(2), dp(2), dp(4))
         }
-        answerContentBox.addView(answerStreamTv)
-        answerScroll.addView(answerContentBox)
-        answerCard.addView(answerScroll)
+        feedScroll.addView(feedList)
+        feedCard.addView(feedScroll)
+        bottomColumn.addView(feedCard)
 
-        switchAgentBtn = TextView(this).apply {
-            text = "Запустить задачу в Агенте →"
-            textSize = 12.5f
-            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            setTextColor(pal.onPrimary)
-            gravity = Gravity.CENTER
-            visibility = View.GONE
-            setPadding(dp(14), dp(9), dp(14), dp(9))
-            background = GradientDrawable().apply {
-                setColor(pal.primary)
-                cornerRadius = dp(16).toFloat()
-            }
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(8) }
-            setOnClickListener {
-                val goal = suggestedGoalText.ifBlank { inputEt.text?.toString()?.trim().orEmpty() }
-                if (goal.isNotEmpty()) launchAgentAndDismiss(goal, pendingAttachments.toList())
-            }
-        }
-        answerCard.addView(switchAgentBtn)
-        bottomColumn.addView(answerCard)
-
-        // Верхняя компактная строка над полем ввода: режим Чат/Агент + лента вложений
         val topChipRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = dp(6) }
         }
         modeChipTv = TextView(this).apply {
-            text = "Чат • сменить"
             textSize = 11.5f
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            setTextColor(pal.onSecondaryContainer)
             setPadding(dp(11), dp(5), dp(11), dp(5))
             background = GradientDrawable().apply {
-                setColor(Color.argb(236, Color.red(pal.secondaryContainer), Color.green(pal.secondaryContainer), Color.blue(pal.secondaryContainer)))
                 cornerRadius = dp(14).toFloat()
                 setStroke(dp(1), pal.outlineVariant)
             }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = dp(6) }
             setOnClickListener {
                 isAgentMode = !isAgentMode
                 updateModeChip()
             }
         }
+        historyChipTv = TextView(this).apply {
+            textSize = 11.5f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setTextColor(pal.onSurface)
+            setPadding(dp(11), dp(5), dp(11), dp(5))
+            background = GradientDrawable().apply {
+                setColor(Color.argb(232, Color.red(pal.surfaceContainerHigh), Color.green(pal.surfaceContainerHigh), Color.blue(pal.surfaceContainerHigh)))
+                cornerRadius = dp(14).toFloat()
+                setStroke(dp(1), pal.outlineVariant)
+            }
+            visibility = View.GONE
+            setOnClickListener { openLastSessionHistoryInFeed() }
+        }
         topChipRow.addView(modeChipTv)
+        topChipRow.addView(historyChipTv)
         bottomColumn.addView(topChipRow)
 
         attachScroll = HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
             visibility = View.GONE
             layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = dp(6) }
         }
         attachRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         attachScroll.addView(attachRow)
         bottomColumn.addView(attachScroll)
 
-        // Главная капсула ввода: [Лассо] [Скрепка] [Поле ввода] [Микрофон] [Отправка]
         val dock = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -379,8 +413,7 @@ class AssistOverlayActivity : AppCompatActivity() {
             }
             elevation = dp(12).toFloat()
             layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
             )
         }
 
@@ -390,10 +423,7 @@ class AssistOverlayActivity : AppCompatActivity() {
             layoutParams = FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER)
         }
         lassoBtn = FrameLayout(this).apply {
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(pal.surfaceContainerHigh)
-            }
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(pal.surfaceContainerHigh) }
             layoutParams = LinearLayout.LayoutParams(dp(38), dp(38)).apply { marginEnd = dp(4) }
             contentDescription = "Обвести область экрана"
             addView(lassoIcon)
@@ -401,10 +431,7 @@ class AssistOverlayActivity : AppCompatActivity() {
         }
 
         val clipBtn = FrameLayout(this).apply {
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(pal.surfaceContainerHigh)
-            }
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(pal.surfaceContainerHigh) }
             layoutParams = LinearLayout.LayoutParams(dp(38), dp(38)).apply { marginEnd = dp(6) }
             contentDescription = "Прикрепить медиа или файл"
             addView(ImageView(this@AssistOverlayActivity).apply {
@@ -436,10 +463,7 @@ class AssistOverlayActivity : AppCompatActivity() {
                 override fun afterTextChanged(s: Editable?) {}
             })
             setOnEditorActionListener { _, actionId, _ ->
-                if (actionId == EditorInfo.IME_ACTION_SEND) {
-                    submitInput()
-                    true
-                } else false
+                if (actionId == EditorInfo.IME_ACTION_SEND) { submitInput(); true } else false
             }
         }
 
@@ -460,10 +484,7 @@ class AssistOverlayActivity : AppCompatActivity() {
             layoutParams = FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER)
         }
         sendBtn = FrameLayout(this).apply {
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(pal.surfaceContainerHigh)
-            }
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(pal.surfaceContainerHigh) }
             layoutParams = LinearLayout.LayoutParams(dp(38), dp(38)).apply { marginStart = dp(4) }
             contentDescription = "Отправить"
             addView(sendIcon)
@@ -480,6 +501,167 @@ class AssistOverlayActivity : AppCompatActivity() {
 
         updateModeChip()
         updateSendState()
+        refreshHistoryChip()
+    }
+
+    private fun refreshHistoryChip() {
+        val lastSid = overlaySessionId ?: prefs.lastSessionId
+        val session = lastSid.takeIf { it.isNotBlank() }?.let { ChatHistoryStore.getSession(this, it) }
+        val cnt = session?.messages?.size ?: 0
+        if (cnt > 0 && feedCard.visibility != View.VISIBLE) {
+            historyChipTv.text = "История ($cnt) ↑"
+            historyChipTv.visibility = View.VISIBLE
+        } else {
+            historyChipTv.visibility = View.GONE
+        }
+    }
+
+    private fun openLastSessionHistoryInFeed() {
+        val sid = overlaySessionId ?: prefs.lastSessionId
+        val session = sid.takeIf { it.isNotBlank() }?.let { ChatHistoryStore.getSession(this, it) } ?: return
+        overlaySessionId = session.id
+        feedList.removeAllViews()
+        feedHeaderTv.text = session.title.ifBlank { "Niobi" }
+        for (msg in session.messages) {
+            if (msg.role == "user") {
+                appendUserBubbleToFeed(msg.body, msg.attachments, animate = false)
+            } else {
+                val card = appendAiCardToFeed(msg.header.ifBlank { "Niobi" }, animate = false)
+                MarkdownRenderer.renderInto(this, card.second, msg.body, pal, isSelectable = true)
+            }
+        }
+        showFeedCard()
+        scrollFeedToBottom()
+    }
+
+    private fun showFeedCard() {
+        historyChipTv.visibility = View.GONE
+        updateFeedMaxHeight()
+        if (feedCard.visibility != View.VISIBLE) {
+            feedCard.visibility = View.VISIBLE
+            feedCard.alpha = 0f
+            feedCard.translationY = dpF(20f)
+            feedCard.animate().alpha(1f).translationY(0f).setDuration(240L)
+                .setInterpolator(DecelerateInterpolator(2f)).start()
+        }
+    }
+
+    private fun scrollFeedToBottom() {
+        feedScroll.post { feedScroll.fullScroll(View.FOCUS_DOWN) }
+    }
+
+    private fun animateBubbleEntry(v: View) {
+        v.alpha = 0f
+        v.translationY = dpF(16f)
+        v.scaleX = 0.96f
+        v.scaleY = 0.96f
+        v.animate().alpha(1f).translationY(0f).scaleX(1f).scaleY(1f)
+            .setDuration(240L).setInterpolator(DecelerateInterpolator(2.2f)).start()
+    }
+
+    private fun appendUserBubbleToFeed(text: String, atts: List<ChatAttachment>, animate: Boolean = true) {
+        val row = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(8) }
+        }
+        val maxW = (resources.displayMetrics.widthPixels * 0.72f).toInt()
+        val bubbleBg = GradientDrawable().apply {
+            setColor(pal.primary)
+            cornerRadii = floatArrayOf(
+                dpF(20f), dpF(20f), dpF(20f), dpF(20f),
+                dpF(6f), dpF(6f), dpF(20f), dpF(20f)
+            )
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(9), dp(12), dp(9))
+            background = bubbleBg
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.END
+            )
+        }
+        val imgs = atts.filter { it.isImage }
+        if (imgs.isNotEmpty()) {
+            val imgRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { if (text.isNotBlank()) bottomMargin = dp(6) }
+            }
+            imgs.take(3).forEachIndexed { i, att ->
+                val iv = ImageView(this).apply {
+                    scaleType = ImageView.ScaleType.CENTER_CROP
+                    clipToOutline = true
+                    outlineProvider = object : ViewOutlineProvider() {
+                        override fun getOutline(view: View, outline: Outline) {
+                            outline.setRoundRect(0, 0, view.width, view.height, dpF(12f))
+                        }
+                    }
+                    layoutParams = LinearLayout.LayoutParams(dp(96), dp(96)).apply {
+                        if (i < imgs.lastIndex) marginEnd = dp(6)
+                    }
+                    setOnClickListener { AttachmentManager.openAttachment(this@AssistOverlayActivity, att, pal) }
+                }
+                lifecycleScope.launch {
+                    val b = withContext(Dispatchers.IO) { AttachmentManager.loadThumbnail(att.localPath, 280) }
+                    if (b != null && !isFinishing) iv.setImageBitmap(b)
+                }
+                imgRow.addView(iv)
+            }
+            box.addView(imgRow)
+        }
+        if (text.isNotBlank()) {
+            box.addView(TextView(this).apply {
+                this.text = text
+                textSize = 14.5f
+                setTextColor(pal.onPrimary)
+                maxWidth = maxW
+            })
+        }
+        row.addView(box)
+        feedList.addView(row)
+        if (animate) animateBubbleEntry(row)
+        scrollFeedToBottom()
+    }
+
+    private fun appendAiCardToFeed(header: String, animate: Boolean = true): Triple<TextView, LinearLayout, TextView> {
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(9), dp(12), dp(10))
+            background = GradientDrawable().apply {
+                setColor(pal.surfaceContainer)
+                cornerRadii = floatArrayOf(
+                    dpF(20f), dpF(20f), dpF(20f), dpF(20f),
+                    dpF(20f), dpF(20f), dpF(6f), dpF(6f)
+                )
+                setStroke(dp(1), pal.outlineVariant)
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(8); marginEnd = dp(18) }
+        }
+        val hTv = TextView(this).apply {
+            text = header
+            textSize = 12f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setTextColor(pal.primary)
+            setPadding(0, 0, 0, dp(4))
+        }
+        val contentBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val streamTv = TextView(this).apply {
+            textSize = 14.5f
+            setTextColor(pal.onSurface)
+            setLineSpacing(dpF(2f), 1.08f)
+            setTextIsSelectable(true)
+        }
+        contentBox.addView(streamTv)
+        card.addView(hTv)
+        card.addView(contentBox)
+        feedList.addView(card)
+        if (animate) animateBubbleEntry(card)
+        scrollFeedToBottom()
+        return Triple(hTv, contentBox, streamTv)
     }
 
     private fun updateModeChip() {
@@ -510,10 +692,7 @@ class AssistOverlayActivity : AppCompatActivity() {
     }
 
     private fun toggleLassoMode() {
-        if (isLassoActive) {
-            setLassoMode(false)
-            return
-        }
+        if (isLassoActive) { setLassoMode(false); return }
         hideKeyboard()
         lifecycleScope.launch {
             var bmp = AssistScreenshotHolder.getFresh()
@@ -534,7 +713,7 @@ class AssistOverlayActivity : AppCompatActivity() {
             if (bmp == null) {
                 Toast.makeText(
                     this@AssistOverlayActivity,
-                    "Нет снимка экрана — включи Спец. возможности или выбери Niobi ассистентом",
+                    "Нет снимка экрана — включи «Использовать скриншот» в Цифровом помощнике",
                     Toast.LENGTH_LONG
                 ).show()
                 return@launch
@@ -565,10 +744,7 @@ class AssistOverlayActivity : AppCompatActivity() {
         val bmp = AssistScreenshotHolder.getFresh(maxAgeMs = 120_000L)
         val vw = lassoView.width.toFloat().coerceAtLeast(1f)
         val vh = lassoView.height.toFloat().coerceAtLeast(1f)
-        if (bmp == null || bmp.isRecycled) {
-            setLassoMode(false)
-            return
-        }
+        if (bmp == null || bmp.isRecycled) { setLassoMode(false); return }
         lifecycleScope.launch {
             val att = withContext(Dispatchers.IO) {
                 try {
@@ -584,11 +760,9 @@ class AssistOverlayActivity : AppCompatActivity() {
                     tmp.outputStream().use { out -> crop.compress(Bitmap.CompressFormat.JPEG, 90, out) }
                     crop.recycle()
                     AttachmentManager.importCameraFile(this@AssistOverlayActivity, tmp)
-                } catch (_: Exception) {
-                    null
-                }
+                } catch (_: Exception) { null }
             }
-            delay(220L)
+            delay(200L)
             setLassoMode(false)
             if (att != null) {
                 if (pendingAttachments.size >= 6) pendingAttachments.removeAt(0)
@@ -623,8 +797,7 @@ class AssistOverlayActivity : AppCompatActivity() {
         for (att in pendingAttachments) {
             val wrap = FrameLayout(this).apply {
                 layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
+                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
                 ).apply { marginEnd = dp(8) }
             }
             if (att.isImage) {
@@ -646,8 +819,7 @@ class AssistOverlayActivity : AppCompatActivity() {
                 val iv = ImageView(this).apply {
                     scaleType = ImageView.ScaleType.CENTER_CROP
                     layoutParams = FrameLayout.LayoutParams(
-                        FrameLayout.LayoutParams.MATCH_PARENT,
-                        FrameLayout.LayoutParams.MATCH_PARENT
+                        FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
                     )
                 }
                 lifecycleScope.launch {
@@ -657,7 +829,7 @@ class AssistOverlayActivity : AppCompatActivity() {
                 box.addView(iv)
                 wrap.addView(box)
             } else {
-                val chip = TextView(this).apply {
+                wrap.addView(TextView(this).apply {
                     text = att.name
                     textSize = 12f
                     maxLines = 1
@@ -670,10 +842,9 @@ class AssistOverlayActivity : AppCompatActivity() {
                         cornerRadius = dp(14).toFloat()
                         setStroke(dp(1), pal.outlineVariant)
                     }
-                }
-                wrap.addView(chip)
+                })
             }
-            val rm = ImageView(this).apply {
+            wrap.addView(ImageView(this).apply {
                 setImageResource(R.drawable.ic_close)
                 setColorFilter(pal.onPrimary)
                 setPadding(dp(3), dp(3), dp(3), dp(3))
@@ -684,12 +855,8 @@ class AssistOverlayActivity : AppCompatActivity() {
                 layoutParams = FrameLayout.LayoutParams(dp(18), dp(18), Gravity.TOP or Gravity.END).apply {
                     topMargin = dp(2); marginEnd = dp(2)
                 }
-                setOnClickListener {
-                    pendingAttachments.remove(att)
-                    refreshAttachmentsUi()
-                }
-            }
-            wrap.addView(rm)
+                setOnClickListener { pendingAttachments.remove(att); refreshAttachmentsUi() }
+            })
             attachRow.addView(wrap)
         }
         updateSendState()
@@ -731,46 +898,71 @@ class AssistOverlayActivity : AppCompatActivity() {
 
     private fun runOverlayChat(prompt: String, atts: List<ChatAttachment>) {
         activeChatJob?.cancel()
+        activeReveal?.cancel()
         val sid = overlaySessionId ?: ChatHistoryStore.createNewSession(this).id.also { overlaySessionId = it }
         val prior = ChatHistoryStore.getSession(this, sid)?.messages?.toList().orEmpty()
         ChatHistoryStore.appendUserMessage(this, sid, prompt, atts)
 
-        switchAgentBtn.visibility = View.GONE
-        answerHeaderTv.text = "Niobi • думаю..."
-        answerContentBox.removeAllViews()
-        answerStreamTv.text = "..."
-        answerContentBox.addView(answerStreamTv)
-        if (answerCard.visibility != View.VISIBLE) {
-            answerCard.visibility = View.VISIBLE
-            answerCard.alpha = 0f
-            answerCard.translationY = dpF(24f)
-            answerCard.animate().alpha(1f).translationY(0f).setDuration(230L).start()
+        showFeedCard()
+        appendUserBubbleToFeed(prompt, atts, animate = true)
+        val (hTv, contentBox, streamTv) = appendAiCardToFeed("Niobi • думаю...", animate = true)
+
+        val reveal = CloudRevealController(
+            scope = lifecycleScope,
+            bodyTv = streamTv,
+            baseTextColor = pal.onSurface,
+            cloudTintColor = pal.primary,
+            density = density,
+            waitingIndicator = true,
+            onContentGrew = { scrollFeedToBottom() }
+        ).start()
+        activeReveal = reveal
+
+        val assistCtx = AssistContextHolder.getFresh(maxAgeMs = 90_000L)
+        val promptForModel = if (assistCtx != null && assistCtx.packageName != packageName) {
+            "${assistCtx.formatForPrompt()}\n\nЗапрос пользователя: $prompt"
+        } else {
+            prompt
         }
 
         activeChatJob = lifecycleScope.launch {
-            val sb = StringBuilder()
+            var lastSnap = ""
             val res = GeminiChatClient.streamReply(
                 context = this@AssistOverlayActivity,
                 prefs = prefs,
                 history = prior,
-                userPrompt = prompt,
+                userPrompt = promptForModel,
                 attachments = atts
-            ) { delta ->
-                sb.append(delta)
-                runOnUiThread {
-                    answerStreamTv.text = sb.toString()
-                    answerScroll.post { answerScroll.fullScroll(View.FOCUS_DOWN) }
-                }
+            ) { snapshot ->
+                lastSnap = snapshot
+                runOnUiThread { reveal.updateTarget(snapshot) }
             }
+            reveal.cancel()
             if (isFinishing || isDestroyed) return@launch
             val header = if (res.modelUsed.isNotBlank()) "${res.providerName} • ${res.modelUsed}" else res.providerName
-            answerHeaderTv.text = header
-            val finalReply = res.reply.ifBlank { sb.toString() }
-            MarkdownRenderer.renderInto(this@AssistOverlayActivity, answerContentBox, finalReply, pal, isSelectable = true)
+            hTv.text = header
+            val finalReply = res.reply.ifBlank { lastSnap }
+            MarkdownRenderer.renderInto(this@AssistOverlayActivity, contentBox, finalReply, pal, isSelectable = true)
             if (res.suggestSwitchToAgent) {
-                suggestedGoalText = res.suggestedAgentGoal.ifBlank { prompt }
-                switchAgentBtn.visibility = View.VISIBLE
+                val goalToRun = res.suggestedAgentGoal.ifBlank { prompt }
+                contentBox.addView(TextView(this@AssistOverlayActivity).apply {
+                    text = "Запустить задачу в Агенте →"
+                    textSize = 12.5f
+                    typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                    setTextColor(pal.onPrimary)
+                    gravity = Gravity.CENTER
+                    setPadding(dp(12), dp(8), dp(12), dp(8))
+                    background = GradientDrawable().apply {
+                        setColor(pal.primary)
+                        cornerRadius = dp(14).toFloat()
+                    }
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { topMargin = dp(8) }
+                    setOnClickListener { launchAgentAndDismiss(goalToRun, atts) }
+                })
             }
+            scrollFeedToBottom()
             ChatHistoryStore.appendAgentReport(
                 context = this@AssistOverlayActivity,
                 sessionId = sid,
@@ -792,9 +984,7 @@ class AssistOverlayActivity : AppCompatActivity() {
             Toast.makeText(this, "Сначала включи Спец. возможности для Агента", Toast.LENGTH_LONG).show()
             return
         }
-        dismissSmoothly {
-            svc.startGoal(goal, attachments = atts)
-        }
+        dismissSmoothly { svc.startGoal(goal, attachments = atts) }
     }
 
     private fun openCurrentSessionInMain() {
@@ -814,14 +1004,15 @@ class AssistOverlayActivity : AppCompatActivity() {
         isDismissing = true
         hideKeyboard()
         activeChatJob?.cancel()
+        activeReveal?.cancel()
         if (isLassoActive) setLassoMode(false)
         edgeGlowView.setVisibleTarget(false)
         scrimView.animate().alpha(0f).setDuration(240L).start()
-        val endY = (bottomColumn.height.takeIf { it > 0 } ?: dp(180)) + dp(64)
+        val endY = (bottomColumn.height.takeIf { it > 0 } ?: dp(220)) + dp(64)
         bottomColumn.animate()
             .translationY(endY.toFloat())
-            .setDuration(250L)
-            .setInterpolator(DecelerateInterpolator(1.6f))
+            .setDuration(260L)
+            .setInterpolator(DecelerateInterpolator(1.7f))
             .withEndAction {
                 afterDismiss?.invoke()
                 finish()
@@ -833,245 +1024,13 @@ class AssistOverlayActivity : AppCompatActivity() {
 
     @Suppress("DEPRECATION")
     override fun onBackPressed() {
-        if (isLassoActive) {
-            setLassoMode(false)
-            return
-        }
+        if (isLassoActive) { setLassoMode(false); return }
         dismissSmoothly()
     }
 
     override fun onDestroy() {
         activeChatJob?.cancel()
+        activeReveal?.cancel()
         super.onDestroy()
-    }
-
-    private class AssistEdgeGlowView(ctx: Context) : View(ctx) {
-        private val d = ctx.resources.displayMetrics.density
-        private fun dp(v: Float) = v * d
-
-        private var sweepShader: SweepGradient? = null
-        private var sweepColors = IntArray(6)
-        private val shaderMatrix = Matrix()
-        private var lastW = 0
-        private var lastH = 0
-        private var cornerRadiusPx = dp(28f)
-
-        private var targetOn = false
-        private var progress = 0f
-        private var lastFrameMs = 0L
-
-        private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
-        private val rectF = RectF()
-
-        init {
-            val pal = DynamicTheme.getPalette(ctx)
-            val hsl = AgentEffectsOverlay.colorToHsl(pal.primary)
-            val h = hsl[0]
-            val s = hsl[1].coerceIn(0.35f, 0.92f)
-            val l = hsl[2].coerceIn(0.50f, 0.85f)
-            val c1 = AgentEffectsOverlay.hslToColor((h - 18f + 360f) % 360f, (s + 0.14f).coerceAtMost(1f), (l + 0.12f).coerceAtMost(0.94f))
-            val c2 = AgentEffectsOverlay.hslToColor(h, (s + 0.08f).coerceAtMost(1f), l)
-            val c3 = AgentEffectsOverlay.hslToColor((h + 20f) % 360f, (s + 0.18f).coerceAtMost(1f), (l - 0.10f).coerceAtLeast(0.38f))
-            val c4 = AgentEffectsOverlay.hslToColor((h + 6f) % 360f, (s * 0.78f).coerceAtLeast(0.28f), (l + 0.16f).coerceAtMost(0.96f))
-            val c5 = AgentEffectsOverlay.hslToColor((h - 10f + 360f) % 360f, (s + 0.12f).coerceAtMost(1f), (l - 0.06f).coerceAtLeast(0.42f))
-            sweepColors = intArrayOf(c1, c2, c3, c4, c5, c1)
-            isClickable = false
-            isFocusable = false
-        }
-
-        fun setVisibleTarget(on: Boolean) {
-            targetOn = on
-            postInvalidateOnAnimation()
-        }
-
-        override fun onAttachedToWindow() {
-            super.onAttachedToWindow()
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                try {
-                    val rc = rootWindowInsets?.getRoundedCorner(RoundedCorner.POSITION_TOP_LEFT)
-                    if (rc != null && rc.radius > 0) cornerRadiusPx = rc.radius.toFloat()
-                } catch (_: Exception) {}
-            }
-        }
-
-        override fun onDraw(canvas: Canvas) {
-            val w = width
-            val h = height
-            if (w <= 0 || h <= 0) return
-            if (w != lastW || h != lastH || sweepShader == null) {
-                lastW = w
-                lastH = h
-                sweepShader = SweepGradient(w * 0.5f, h * 0.5f, sweepColors, null)
-            }
-            val now = SystemClock.uptimeMillis()
-            val dtSec = if (lastFrameMs == 0L) 0.016f else ((now - lastFrameMs).coerceIn(1L, 80L) / 1000f)
-            lastFrameMs = now
-
-            val target = if (targetOn) 1f else 0f
-            progress = if (progress < target) min(target, progress + dtSec * 3.2f) else max(target, progress - dtSec * 3.4f)
-
-            if (progress > 0.005f) {
-                val ease = if (targetOn) {
-                    val inv = 1f - progress
-                    1f - inv * inv * inv
-                } else {
-                    progress * progress * (3f - 2f * progress)
-                }
-                val angle = ((now % 6400L) / 6400f) * 360f
-                val pulse = 0.5f + 0.5f * sin((now / 1000.0) * (2.0 * PI / 2.2)).toFloat()
-                val breathe = 0.78f + 0.22f * pulse
-                shaderMatrix.reset()
-                shaderMatrix.setRotate(angle, w * 0.5f, h * 0.5f)
-                sweepShader?.setLocalMatrix(shaderMatrix)
-                borderPaint.shader = sweepShader
-
-                val maxSpread = dp(17f) * (0.88f + 0.16f * pulse)
-                val slideOutDist = maxSpread * 1.18f + dp(10f)
-                val slideOffset = -(1f - ease) * slideOutDist
-                val vis = (ease * 1.35f).coerceIn(0f, 1f)
-
-                for (i in 5 downTo 1) {
-                    val frac = i / 5f
-                    val strokeW = maxSpread * frac
-                    borderPaint.strokeWidth = strokeW
-                    borderPaint.alpha = ((1f - frac * 0.78f) * 0.44f * vis * breathe * 255f).toInt().coerceIn(0, 255)
-                    val inset = strokeW * 0.36f + slideOffset
-                    rectF.set(inset, inset, w - inset, h - inset)
-                    val r = (cornerRadiusPx - inset * 0.5f).coerceAtLeast(dp(12f))
-                    canvas.drawRoundRect(rectF, r, r, borderPaint)
-                }
-                borderPaint.strokeWidth = dp(2.4f) * (0.9f + 0.22f * pulse)
-                borderPaint.alpha = (vis * (195 + 50 * pulse)).toInt().coerceIn(0, 255)
-                val edgeInset = dp(1.2f) + slideOffset
-                rectF.set(edgeInset, edgeInset, w - edgeInset, h - edgeInset)
-                val edgeR = (cornerRadiusPx - slideOffset * 0.5f).coerceAtLeast(dp(12f))
-                canvas.drawRoundRect(rectF, edgeR, edgeR, borderPaint)
-            }
-            if (targetOn || progress > 0.005f) {
-                postInvalidateOnAnimation()
-            } else {
-                lastFrameMs = 0L
-            }
-        }
-    }
-
-    private class AssistLassoView(
-        ctx: Context,
-        pal: ExpressivePalette,
-        private val onSelected: (RectF) -> Unit
-    ) : View(ctx) {
-        private val d = ctx.resources.displayMetrics.density
-        private fun dp(v: Float) = v * d
-
-        private val drawPath = Path()
-        private var minX = Float.MAX_VALUE
-        private var minY = Float.MAX_VALUE
-        private var maxX = 0f
-        private var maxY = 0f
-        private var hasPoints = false
-        private var flashRect: RectF? = null
-        private var flashStartMs = 0L
-
-        private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeCap = Paint.Cap.ROUND
-            strokeJoin = Paint.Join.ROUND
-            color = pal.primary
-            strokeWidth = dp(11f)
-            alpha = 115
-        }
-        private val corePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeCap = Paint.Cap.ROUND
-            strokeJoin = Paint.Join.ROUND
-            color = Color.WHITE
-            strokeWidth = dp(3.4f)
-            alpha = 240
-        }
-        private val boxFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.FILL
-            color = pal.primary
-        }
-
-        fun resetPath() {
-            drawPath.reset()
-            hasPoints = false
-            flashRect = null
-            invalidate()
-        }
-
-        override fun onTouchEvent(event: MotionEvent): Boolean {
-            val x = event.x
-            val y = event.y
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    drawPath.reset()
-                    drawPath.moveTo(x, y)
-                    minX = x; maxX = x; minY = y; maxY = y
-                    hasPoints = true
-                    flashRect = null
-                    performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                    invalidate()
-                    return true
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    if (!hasPoints) return false
-                    drawPath.lineTo(x, y)
-                    if (x < minX) minX = x
-                    if (x > maxX) maxX = x
-                    if (y < minY) minY = y
-                    if (y > maxY) maxY = y
-                    invalidate()
-                    return true
-                }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    if (!hasPoints) return false
-                    hasPoints = false
-                    var l = minX; var t = minY; var r = maxX; var b = maxY
-                    if (r - l < dp(36f) && b - t < dp(36f)) {
-                        val half = dp(78f)
-                        l = (x - half).coerceAtLeast(0f)
-                        r = (x + half).coerceAtMost(width.toFloat())
-                        t = (y - half).coerceAtLeast(0f)
-                        b = (y + half).coerceAtMost(height.toFloat())
-                    }
-                    val rect = RectF(l, t, r, b)
-                    flashRect = rect
-                    flashStartMs = SystemClock.uptimeMillis()
-                    drawPath.reset()
-                    performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                    postInvalidateOnAnimation()
-                    onSelected(rect)
-                    return true
-                }
-            }
-            return super.onTouchEvent(event)
-        }
-
-        override fun onDraw(canvas: Canvas) {
-            canvas.drawColor(Color.argb(68, 0, 0, 0))
-            if (hasPoints) {
-                canvas.drawPath(drawPath, glowPaint)
-                canvas.drawPath(drawPath, corePaint)
-            }
-            val fr = flashRect
-            if (fr != null) {
-                val el = SystemClock.uptimeMillis() - flashStartMs
-                if (el < 280L) {
-                    val a = (1f - el / 280f).coerceIn(0f, 1f)
-                    boxFillPaint.alpha = (a * 55f).toInt()
-                    canvas.drawRoundRect(fr, dp(16f), dp(16f), boxFillPaint)
-                    glowPaint.alpha = (a * 160f).toInt()
-                    canvas.drawRoundRect(fr, dp(16f), dp(16f), glowPaint)
-                    corePaint.alpha = (a * 245f).toInt()
-                    canvas.drawRoundRect(fr, dp(16f), dp(16f), corePaint)
-                    glowPaint.alpha = 115
-                    corePaint.alpha = 240
-                    postInvalidateOnAnimation()
-                } else {
-                    flashRect = null
-                }
-            }
-        }
     }
 }

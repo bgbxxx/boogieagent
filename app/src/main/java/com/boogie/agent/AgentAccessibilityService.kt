@@ -1515,6 +1515,16 @@ class AgentAccessibilityService : AccessibilityService() {
                 AgentState.attachedInlineMedia = attMedia
                 AgentState.addDetailedOnly("[ATTACH] вложения (${attachments.size}): ${attachments.joinToString(", ") { "${it.name} (${AttachmentManager.formatSize(it.sizeBytes)})" }}")
             }
+            val assistCtx = AssistContextHolder.getFresh(maxAgeMs = 45_000L)
+            if (assistCtx != null && assistCtx.packageName != packageName) {
+                val block = assistCtx.formatForPrompt()
+                if (block.isNotBlank()) {
+                    AgentState.attachedFilesContext = listOf(AgentState.attachedFilesContext, block)
+                        .filter { it.isNotBlank() }
+                        .joinToString("\n\n")
+                    AgentState.addDetailedOnly("[ASSIST-CTX] pkg=${assistCtx.packageName} | url=${assistCtx.webUrl.take(60)} | text=${assistCtx.screenText.length}ch")
+                }
+            }
             val attNote = if (attachments.isNotEmpty()) " [вложений: ${attachments.size}]" else ""
             if (payload.isNotBlank()) {
                 AgentState.addLog("Принял задачу: $cleanGoal (прикреплён текст: ${payload.length} симв.)$attNote")
