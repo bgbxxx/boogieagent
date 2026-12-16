@@ -56,7 +56,6 @@ class NiobiVoiceInteractionSession(ctx: Context) : VoiceInteractionSession(ctx) 
     override fun onComputeInsets(outInsets: Insets) {
         super.onComputeInsets(outInsets)
         outInsets.contentInsets.set(0, 0, 0, 0)
-        outInsets.visibleInsets.set(0, 0, 0, 0)
         outInsets.touchableRegion.setEmpty()
         outInsets.touchableInsets = Insets.TOUCHABLE_INSETS_REGION
     }
