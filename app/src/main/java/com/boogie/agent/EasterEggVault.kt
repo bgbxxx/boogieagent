@@ -171,15 +171,15 @@ class TooSlowOverlayView(ctx: Context) : View(ctx) {
         onEnd = onFinished
         val now = SystemClock.uptimeMillis()
         startMs = now
-        totalDurMs = Random.nextLong(3500L, 4600L)
+        totalDurMs = Random.nextLong(1250L, 1750L)
         active = true
         bulbCur = 0.35f
         bulbTarget = 0.82f
         bulbNextMs = now + Random.nextLong(40L, 120L)
         darkWaveNextMs = now
-        aberWaveNextMs = now + Random.nextLong(70L, 210L)
+        aberWaveNextMs = now + Random.nextLong(40L, 130L)
         textOn = true
-        textNextMs = now + Random.nextLong(55L, 160L)
+        textNextMs = now + Random.nextLong(40L, 105L)
         randomizeTextState()
         visibility = VISIBLE
         postInvalidateOnAnimation()
@@ -217,8 +217,8 @@ class TooSlowOverlayView(ctx: Context) : View(ctx) {
             return
         }
         val env = when {
-            elapsed < 120L -> (elapsed / 120f).coerceIn(0f, 1f)
-            elapsed > totalDurMs - 360L -> ((totalDurMs - elapsed) / 360f).coerceIn(0f, 1f)
+            elapsed < 70L -> (elapsed / 70f).coerceIn(0f, 1f)
+            elapsed > totalDurMs - 200L -> ((totalDurMs - elapsed) / 200f).coerceIn(0f, 1f)
             else -> 1f
         }
         val cx = w * 0.5f; val cy = h * 0.5f
@@ -235,14 +235,14 @@ class TooSlowOverlayView(ctx: Context) : View(ctx) {
         }
         bulbCur += (bulbTarget - bulbCur) * 0.38f
         if (now >= darkWaveNextMs) {
-            darkWaves.add(Wave(now, Random.nextLong(440L, 840L), 0.55f + Random.nextFloat() * 0.42f))
-            darkWaveNextMs = now + Random.nextLong(210L, 540L)
+            darkWaves.add(Wave(now, Random.nextLong(300L, 520L), 0.58f + Random.nextFloat() * 0.40f))
+            darkWaveNextMs = now + Random.nextLong(140L, 320L)
         }
 
         // 2. Асинхронные волны хроматической аберрации от краёв к центру
         if (now >= aberWaveNextMs) {
-            aberWaves.add(Wave(now, Random.nextLong(500L, 880L), 0.45f + Random.nextFloat() * 0.50f))
-            aberWaveNextMs = now + Random.nextLong(280L, 680L)
+            aberWaves.add(Wave(now, Random.nextLong(320L, 560L), 0.50f + Random.nextFloat() * 0.46f))
+            aberWaveNextMs = now + Random.nextLong(170L, 380L)
         }
         var centerAberBoost = 0f
         val snap = bgSnap?.takeIf { !it.isRecycled }
@@ -319,9 +319,9 @@ class TooSlowOverlayView(ctx: Context) : View(ctx) {
             if (textOn) {
                 randomizeTextState()
                 if (Random.nextFloat() < 0.28f) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                textNextMs = now + Random.nextLong(45L, 175L)
+                textNextMs = now + Random.nextLong(35L, 110L)
             } else {
-                textNextMs = now + Random.nextLong(50L, 250L)
+                textNextMs = now + Random.nextLong(35L, 130L)
             }
         }
         if (textOn) {
