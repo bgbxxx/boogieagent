@@ -1181,6 +1181,20 @@ class MainActivity : AppCompatActivity() {
             startLiveReportCard()
         }
         drawerController.refreshSessions(activeSessionId)
+        val histMsgs = ChatHistoryStore.getSession(this, activeSessionId)?.messages.orEmpty()
+            .let { list -> if (list.lastOrNull()?.let { it.role == "user" && it.body.trim() == goal.trim() } == true) list.dropLast(1) else list }
+            .takeLast(6)
+        if (histMsgs.isNotEmpty()) {
+            val chatBlock = buildString {
+                appendLine("[КОНТЕКСТ ПРЕДЫДУЩЕЙ ПЕРЕПИСКИ В ЧАТЕ NIOBI]")
+                appendLine("Используй факты и договорённости из этой переписки, если задача ссылается на «это», «про деревья», «го так» и т.п. Не копируй слова согласия пользователя в текст сообщения собеседнику.")
+                for (m in histMsgs) {
+                    val who = if (m.role == "user") "Пользователь" else "Niobi"
+                    appendLine("$who: ${m.body.take(450)}")
+                }
+            }.trim().take(2200)
+            AssistContextHolder.setOverlayChatContext(chatBlock)
+        }
         AgentAccessibilityService.instance?.startGoal(effectiveGoal, attachments = attachments)
     }
 

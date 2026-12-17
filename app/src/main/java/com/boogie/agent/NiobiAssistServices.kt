@@ -22,12 +22,19 @@ data class AssistScreenContext(
     val screenText: String,
     val capturedAtMs: Long = System.currentTimeMillis()
 ) {
+    val isHomeScreen: Boolean
+        get() = webUrl.isBlank() && (packageName.contains("launcher", ignoreCase = true) || activityName.contains("launcher", ignoreCase = true))
+
     fun formatForPrompt(): String = buildString {
         appendLine("[КОНТЕКСТ ТЕКУЩЕГО ЭКРАНА (Цифровой помощник)]")
-        if (packageName.isNotBlank()) appendLine("Приложение: $packageName${if (activityName.isNotBlank()) " ($activityName)" else ""}")
-        if (webUrl.isNotBlank()) appendLine("URL: $webUrl")
-        if (structuredData.isNotBlank()) appendLine("Структурированные данные: ${structuredData.take(450)}")
-        if (screenText.isNotBlank()) appendLine("Текст на экране:\n$screenText")
+        if (isHomeScreen) {
+            appendLine("Открыт рабочий стол ($packageName)")
+        } else {
+            if (packageName.isNotBlank()) appendLine("Приложение: $packageName${if (activityName.isNotBlank()) " ($activityName)" else ""}")
+            if (webUrl.isNotBlank()) appendLine("URL: $webUrl")
+            if (structuredData.isNotBlank()) appendLine("Структурированные данные: ${structuredData.take(450)}")
+            if (screenText.isNotBlank()) appendLine("Текст на экране:\n$screenText")
+        }
     }.trim()
 }
 
@@ -175,7 +182,7 @@ class NiobiVoiceInteractionSession(ctx: Context) : VoiceInteractionSession(ctx) 
                 )
                 for (raw in candidates) {
                     val t = raw?.replace(Regex("\\s+"), " ")?.trim().orEmpty()
-                    if (t.length >= 2 && seen.add(t)) {
+                    if (t.length >= 2 && !t.equals("null", true) && seen.add(t)) {
                         if (sb.isNotEmpty()) sb.append(" | ")
                         sb.append(t.take(160))
                         if (sb.length >= 1800) break

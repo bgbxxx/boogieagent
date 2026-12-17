@@ -870,8 +870,9 @@ class AssistOverlayActivity : AppCompatActivity() {
         ).start()
         activeReveal = reveal
 
-        val assistCtx = AssistContextHolder.getFresh(maxAgeMs = 90_000L)
-        val promptForModel = if (assistCtx != null && assistCtx.packageName != packageName) {
+        val assistCtx = if (prior.isEmpty()) AssistContextHolder.getFresh(maxAgeMs = 90_000L) else null
+        val wantHome = prompt.contains("экран", true) || prompt.contains("виджет", true) || prompt.contains("прилож", true)
+        val promptForModel = if (assistCtx != null && assistCtx.packageName != packageName && (!assistCtx.isHomeScreen || wantHome)) {
             "${assistCtx.formatForPrompt()}\n\nЗапрос пользователя: $prompt"
         } else {
             prompt

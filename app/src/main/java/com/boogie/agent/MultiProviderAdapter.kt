@@ -684,7 +684,7 @@ object MultiProviderAdapter {
                             consecutiveGatewayErrors = 0
                             GeminiApiClient.overloadedUntilMs.remove(modelSlot)
                             GeminiApiClient.modelBlockedUntilMs.remove(modelSlot)
-                            val rawAnswer = when (provider.protocol) {
+                            val parsedRaw = when (provider.protocol) {
                                 ApiProtocol.OPENAI -> extractOpenAiNonStreamText(bodyStr)
                                 ApiProtocol.ANTHROPIC -> extractAnthropicNonStreamText(bodyStr)
                                 ApiProtocol.GEMINI -> ""
@@ -693,10 +693,17 @@ object MultiProviderAdapter {
                                 .removePrefix("```")
                                 .removeSuffix("```")
                                 .trim()
+                            val rawAnswer = if (parsedRaw.startsWith("thought\":") || parsedRaw.startsWith("steps\":")) "{\"" + parsedRaw else parsedRaw
 
-                            AgentState.addDetailedOnly(
-                                "[API] <- HTTP 200 (${durMs}ms) ;$provLabel/$model ; raw=${rawAnswer.take(260).replace("\n", " ")}"
-                            )
+                            if (rawAnswer.isNotEmpty()) {
+                                AgentState.addDetailedOnly(
+                                    "[API] <- HTTP 200 (${durMs}ms) ;$provLabel/$model ; raw=${rawAnswer.take(260).replace("\n", " ")}"
+                                )
+                            } else {
+                                AgentState.addDetailedOnly(
+                                    "[API] <- HTTP 200 (${durMs}ms) ;$provLabel/$model ; EMPTY raw | body=${bodyStr.take(220).replace("\n", " ")}"
+                                )
+                            }
                             if (rawAnswer.isNotEmpty()) {
                                 AgentState.lastUsedModel = "$provLabel/$model"
                                 return@withContext Result.success(rawAnswer)
@@ -820,7 +827,7 @@ object MultiProviderAdapter {
 
         val messages = mergeOpenAiConsecutiveMessages(rawMsgs)
         val low = model.lowercase()
-        val isReasoning = low.contains("reasoner") || low.startsWith("o1") || low.startsWith("o3") || low.startsWith("o4") || low.startsWith("gpt-5") || low.startsWith("gpt-6") || low.contains("thinking") || low.contains("hydrogen") || low.contains("-r1")
+        val isReasoning = low.contains("reasoner") || low.startsWith("o1") || low.startsWith("o3") || low.startsWith("o4") || low.startsWith("gpt-5") || low.startsWith("gpt-6") || low.contains("thinking") || low.contains("hydrogen") || low.contains("-r1") || low.contains("glm-5")
         return JSONObject().apply {
             put("model", model)
             put("messages", messages)
@@ -1024,7 +1031,7 @@ object MultiProviderAdapter {
         }
 
         val low = model.lowercase()
-        val isReasoning = low.contains("reasoner") || low.startsWith("o1") || low.startsWith("o3") || low.startsWith("o4") || low.startsWith("gpt-5") || low.startsWith("gpt-6") || low.contains("thinking") || low.contains("hydrogen") || low.contains("-r1")
+        val isReasoning = low.contains("reasoner") || low.startsWith("o1") || low.startsWith("o3") || low.startsWith("o4") || low.startsWith("gpt-5") || low.startsWith("gpt-6") || low.contains("thinking") || low.contains("hydrogen") || low.contains("-r1") || low.contains("glm-5")
         return JSONObject().apply {
             put("model", model)
             put("messages", messages)
