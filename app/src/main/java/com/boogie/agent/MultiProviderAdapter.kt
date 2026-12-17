@@ -1111,24 +1111,49 @@ object MultiProviderAdapter {
         }
     }
 
+    private fun extractOpenAiContentValue(raw: Any?): String {
+        if (raw == null || raw === JSONObject.NULL) return ""
+        return when (raw) {
+            is JSONArray -> buildString {
+                for (i in 0 until raw.length()) {
+                    when (val item = raw.opt(i)) {
+                        is String -> append(item)
+                        is JSONObject -> {
+                            val t = item.optString("type", "").lowercase()
+                            if (t == "thinking" || t == "reasoning" || t == "thought" || t == "redacted_thinking") continue
+                            if (t.isEmpty() || t == "text" || t == "output_text") append(item.optString("text", ""))
+                        }
+                    }
+                }
+            }
+            is JSONObject -> {
+                val t = raw.optString("type", "").lowercase()
+                if (t.isEmpty() || t == "text" || t == "output_text") raw.optString("text", "") else ""
+            }
+            is String -> {
+                val tr = raw.trim()
+                if (tr.startsWith("[{\"type\":") && tr.endsWith("]") && (tr.contains("\"thinking\"") || tr.contains("\"text\""))) {
+                    try { extractOpenAiContentValue(JSONArray(tr)) } catch (_: Exception) { raw }
+                } else raw
+            }
+            else -> ""
+        }
+    }
+
     private fun extractOpenAiDelta(jsonStr: String): String {
         return try {
             val root = JSONObject(jsonStr)
             val delta = root.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("delta") ?: return ""
-            if (delta.isNull("content")) "" else delta.optString("content", "")
-        } catch (_: Exception) {
-            ""
-        }
+            if (delta.isNull("content")) "" else extractOpenAiContentValue(delta.opt("content"))
+        } catch (_: Exception) { "" }
     }
 
     private fun extractOpenAiNonStreamText(jsonStr: String): String {
         return try {
             val root = JSONObject(jsonStr)
             val msg = root.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message") ?: return ""
-            if (msg.isNull("content")) "" else msg.optString("content", "")
-        } catch (_: Exception) {
-            ""
-        }
+            if (msg.isNull("content")) "" else extractOpenAiContentValue(msg.opt("content"))
+        } catch (_: Exception) { "" }
     }
 
     private fun extractAnthropicDelta(jsonStr: String): String {

@@ -311,8 +311,8 @@ class AssistOverlayActivity : AppCompatActivity() {
             isVerticalScrollBarEnabled = false
             isVerticalFadingEdgeEnabled = true
             setFadingEdgeLength(dp(24))
-            clipToPadding = false
-            clipChildren = false
+            clipToPadding = true
+            clipChildren = true
             overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT

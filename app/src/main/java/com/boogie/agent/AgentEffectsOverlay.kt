@@ -28,7 +28,7 @@ class AgentEffectsOverlay(private val context: Context) {
         val wasActive = active
         active = enabled
         if (enabled && !wasActive) {
-            normAnchors = generateStarField(14)
+            normAnchors = generateStarField(25)
         } else if (!enabled) {
             normAnchors = emptyList()
         }
@@ -55,7 +55,7 @@ class AgentEffectsOverlay(private val context: Context) {
         val w = dm.widthPixels.toFloat().coerceAtLeast(1f)
         val h = dm.heightPixels.toFloat().coerceAtLeast(1f)
         val anchors = normAnchors.ifEmpty {
-            generateStarField(14).also { normAnchors = it }
+            generateStarField(25).also { normAnchors = it }
         }
         var minDist = Float.MAX_VALUE
         for (a in anchors) {
@@ -178,14 +178,16 @@ class AgentEffectsOverlay(private val context: Context) {
         val startMs: Long, val moveMs: Long, val fadeMs: Long = 640L
     )
     private class StarCursor(
-        val nx: Float,
-        val ny: Float,
+        var nx: Float,
+        var ny: Float,
+        var vx: Float,
+        var vy: Float,
+        val speedNorm: Float,
+        val turnFreq: Float,
+        val turnPhase: Float,
         val phase: Float,
         val pulsePeriodSec: Float,
         val sizeMul: Float,
-        val driftPhaseX: Float,
-        val driftPhaseY: Float,
-        val driftAmpDp: Float,
         val spawnDelayMs: Long
     ) {
         var curX = 0f
@@ -267,22 +269,24 @@ class AgentEffectsOverlay(private val context: Context) {
 
         private fun ensureStars(anchors: List<PointF>) {
             if (anchors.isEmpty() && stars.isNotEmpty()) return
-            val src = if (anchors.isNotEmpty()) anchors else List(14) {
+            val src = if (anchors.isNotEmpty()) anchors else List(25) {
                 PointF(0.08f + Random.nextFloat() * 0.84f, 0.07f + Random.nextFloat() * 0.86f)
             }
             stars.clear()
             for (p in src) {
+                val ang = Random.nextFloat() * (2f * PI.toFloat())
+                val spd = 0.017f + Random.nextFloat() * 0.017f
                 stars.add(
                     StarCursor(
-                        nx = p.x,
-                        ny = p.y,
+                        nx = p.x, ny = p.y,
+                        vx = cos(ang) * spd, vy = sin(ang) * spd * 0.56f,
+                        speedNorm = spd,
+                        turnFreq = 0.28f + Random.nextFloat() * 0.42f,
+                        turnPhase = Random.nextFloat() * (2f * PI.toFloat()),
                         phase = Random.nextFloat() * (2f * PI.toFloat()),
                         pulsePeriodSec = 1.65f + Random.nextFloat() * 1.45f,
-                        sizeMul = 0.76f + Random.nextFloat() * 0.28f,
-                        driftPhaseX = Random.nextFloat() * (2f * PI.toFloat()),
-                        driftPhaseY = Random.nextFloat() * (2f * PI.toFloat()),
-                        driftAmpDp = 2.2f + Random.nextFloat() * 3.0f,
-                        spawnDelayMs = Random.nextLong(0L, 260L)
+                        sizeMul = 0.62f + Random.nextFloat() * 0.28f,
+                        spawnDelayMs = Random.nextLong(0L, 300L)
                     )
                 )
             }
@@ -426,6 +430,36 @@ class AgentEffectsOverlay(private val context: Context) {
             }
         }
 
+        private fun stepStarDrift(now: Long, dtSec: Float, aspect: Float) {
+            val tSec = now / 1000.0
+            for (i in stars.indices) {
+                val s = stars[i]
+                val turn = sin(tSec * s.turnFreq + s.turnPhase).toFloat() * 0.55f * dtSec
+                val c = cos(turn); val sn = sin(turn)
+                var vx = s.vx * c - s.vy * sn
+                var vy = s.vx * sn + s.vy * c
+                val m = 0.055f
+                if (s.nx < m) vx += (m - s.nx) * 0.45f * dtSec else if (s.nx > 1f - m) vx -= (s.nx - (1f - m)) * 0.45f * dtSec
+                if (s.ny < m) vy += (m - s.ny) * 0.35f * dtSec else if (s.ny > 1f - m) vy -= (s.ny - (1f - m)) * 0.35f * dtSec
+                for (j in stars.indices) {
+                    if (i == j) continue
+                    val dx = (s.nx - stars[j].nx) * aspect
+                    val dy = s.ny - stars[j].ny
+                    val d2 = dx * dx + dy * dy
+                    if (d2 in 0.00001f..0.021f) {
+                        val dist = sqrt(d2)
+                        val push = (0.145f - dist) * 0.16f * dtSec / dist
+                        vx += dx * push / aspect; vy += dy * push
+                    }
+                }
+                val cur = hypot(vx * aspect, vy).coerceAtLeast(0.0001f)
+                val blend = (cur + (s.speedNorm * aspect - cur) * (dtSec * 2.2f).coerceAtMost(1f)) / cur
+                s.vx = vx * blend; s.vy = vy * blend
+                s.nx = (s.nx + s.vx * dtSec).coerceIn(0.03f, 0.97f)
+                s.ny = (s.ny + s.vy * dtSec).coerceIn(0.03f, 0.97f)
+            }
+        }
+
         override fun onDraw(canvas: Canvas) {
             val w = width
             val h = height
@@ -554,7 +588,8 @@ class AgentEffectsOverlay(private val context: Context) {
                 canvas.drawCircle(tp.x, tp.y, dp(6f) + dp(20f) * easeOut, ringPaint)
             }
 
-            // 4. Звёздный рой курсоров (<= 15)
+            // 4. Звёздный рой курсоров (25 плавно дрейфующих)
+            if (stars.isNotEmpty()) stepStarDrift(now, dtSec, (w.toFloat() / h.toFloat()).coerceIn(0.35f, 2.5f))
             var anyStarBusy = false
             for (s in stars) {
                 val hx = s.nx * w
@@ -568,12 +603,7 @@ class AgentEffectsOverlay(private val context: Context) {
                 var starAlphaMul = 0.78f
 
                 when (s.state) {
-                    0 -> {
-                        val tSec = now / 1000.0
-                        val amp = dp(s.driftAmpDp)
-                        s.curX = hx + sin(tSec * 0.9 + s.driftPhaseX).toFloat() * amp
-                        s.curY = hy + cos(tSec * 0.75 + s.driftPhaseY).toFloat() * amp
-                    }
+                    0 -> { s.curX = hx; s.curY = hy }
                     1 -> {
                         anyStarBusy = true
                         val el = now - s.flightStartMs
@@ -623,6 +653,7 @@ class AgentEffectsOverlay(private val context: Context) {
                     }
                     4 -> {
                         anyStarBusy = true
+                        s.fx2 = hx; s.fy2 = hy
                         val el = now - s.flightStartMs
                         val raw = (el.toFloat() / s.flightDurMs.toFloat()).coerceIn(0f, 1f)
                         val headT = 1f - (1f - raw) * (1f - raw) * (1f - raw)
