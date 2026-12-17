@@ -892,7 +892,8 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             AgentState.finalReport.collect { taskReport ->
                 if (taskReport != null && taskReport.report.isNotBlank()) {
-                    val targetSid = activeTaskSessionId ?: activeSessionId
+                    val extSid = if (activeTaskSessionId == null) AssistContextHolder.consumeTaskSessionId() else null
+                    val targetSid = activeTaskSessionId ?: extSid ?: activeSessionId
                     val cardHeader = if (taskReport.suggestSwitchToChat) "Niobi" else "Отчёт о выполнении"
                     val savedMsg = if (activeTaskReplaceLastReport) {
                         ChatHistoryStore.replaceLastAgentReport(
@@ -1503,6 +1504,13 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         refreshModelSubtitle()
+        val latestSid = prefs.lastSessionId
+        if (latestSid.isNotBlank() && latestSid != activeSessionId && !isChatStreaming && activeLiveBodyTv == null) {
+            ChatHistoryStore.getSession(this, latestSid)?.let { sess ->
+                activeSessionId = sess.id
+                renderSession(sess)
+            }
+        }
         if (::drawerController.isInitialized) {
             drawerController.refreshSessions(activeSessionId)
         }

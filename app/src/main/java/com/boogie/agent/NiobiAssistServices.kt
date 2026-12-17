@@ -44,6 +44,18 @@ object AssistContextHolder {
         return c
     }
 
+    @Volatile private var pendingTaskSessionId: String? = null
+
+    fun setPendingTaskSessionId(sid: String?) {
+        pendingTaskSessionId = sid
+    }
+
+    fun consumeTaskSessionId(): String? {
+        val v = pendingTaskSessionId
+        pendingTaskSessionId = null
+        return v
+    }
+
     fun clear() {
         latest = null
     }
