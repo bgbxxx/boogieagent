@@ -3447,7 +3447,11 @@ while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMi
             while (clickable != null && !clickable.isClickable) {
                 clickable = clickable.parent
             }
-            if (clickable != null) {
+            val nodePkg = (clickable?.packageName ?: mapped.packageName)?.toString().orEmpty()
+            val preferGesture = RomAdapter.isLauncherPackage(nodePkg) ||
+                nodePkg.contains("launcher", ignoreCase = true) ||
+                forceNextVision
+            if (clickable != null && !preferGesture) {
                 if (mRect.width() > 0 && mRect.height() > 0) {
                     flyCursorBeforeAction(mRect.centerX(), mRect.centerY())
                 }
