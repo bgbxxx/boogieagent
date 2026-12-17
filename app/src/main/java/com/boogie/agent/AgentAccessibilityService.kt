@@ -1515,6 +1515,12 @@ class AgentAccessibilityService : AccessibilityService() {
                 AgentState.attachedInlineMedia = attMedia
                 AgentState.addDetailedOnly("[ATTACH] вложения (${attachments.size}): ${attachments.joinToString(", ") { "${it.name} (${AttachmentManager.formatSize(it.sizeBytes)})" }}")
             }
+            val chatCtx = AssistContextHolder.consumeOverlayChatContext()
+            if (chatCtx.isNotBlank()) {
+                AgentState.attachedFilesContext = listOf(AgentState.attachedFilesContext, chatCtx)
+                    .filter { it.isNotBlank() }.joinToString("\n\n")
+                AgentState.addDetailedOnly("[ASSIST-CHAT-CTX] ${chatCtx.length}ch")
+            }
             val assistCtx = AssistContextHolder.getFresh(maxAgeMs = 45_000L)
             if (assistCtx != null && assistCtx.packageName != packageName) {
                 val block = assistCtx.formatForPrompt()

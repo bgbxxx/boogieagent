@@ -8,6 +8,7 @@ import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.speech.RecognizerIntent
 import android.text.Editable
 import android.text.TextUtils
@@ -53,8 +54,12 @@ class AssistOverlayActivity : AppCompatActivity() {
     private lateinit var attachRow: LinearLayout
     private lateinit var modeChipTv: TextView
     private lateinit var openInChatChipTv: TextView
+    private lateinit var topChipRow: LinearLayout
+    private lateinit var dockView: LinearLayout
     private lateinit var lassoBtn: FrameLayout
     private lateinit var lassoIcon: ImageView
+    private lateinit var clipBtn: FrameLayout
+    private lateinit var micBtn: FrameLayout
     private lateinit var inputEt: EditText
     private lateinit var sendBtn: FrameLayout
     private lateinit var sendIcon: ImageView
@@ -327,7 +332,7 @@ class AssistOverlayActivity : AppCompatActivity() {
         feedScroll.addView(feedList)
         bottomColumn.addView(feedScroll)
 
-        val topChipRow = LinearLayout(this).apply {
+        topChipRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             layoutParams = LinearLayout.LayoutParams(
@@ -377,7 +382,7 @@ class AssistOverlayActivity : AppCompatActivity() {
         attachScroll.addView(attachRow)
         bottomColumn.addView(attachScroll)
 
-        val dock = LinearLayout(this).apply {
+        dockView = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             isClickable = true
@@ -406,7 +411,7 @@ class AssistOverlayActivity : AppCompatActivity() {
             setOnClickListener { toggleLassoMode() }
         }
 
-        val clipBtn = FrameLayout(this).apply {
+        clipBtn = FrameLayout(this).apply {
             background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(pal.surfaceContainerHigh) }
             layoutParams = LinearLayout.LayoutParams(dp(38), dp(38)).apply { marginEnd = dp(6) }
             contentDescription = "Прикрепить медиа или файл"
@@ -443,7 +448,7 @@ class AssistOverlayActivity : AppCompatActivity() {
             }
         }
 
-        val micBtn = FrameLayout(this).apply {
+        micBtn = FrameLayout(this).apply {
             layoutParams = LinearLayout.LayoutParams(dp(38), dp(38)).apply { marginStart = dp(2) }
             contentDescription = "Голосовой ввод"
             addView(ImageView(this@AssistOverlayActivity).apply {
@@ -467,12 +472,12 @@ class AssistOverlayActivity : AppCompatActivity() {
             setOnClickListener { submitInput() }
         }
 
-        dock.addView(lassoBtn)
-        dock.addView(clipBtn)
-        dock.addView(inputEt)
-        dock.addView(micBtn)
-        dock.addView(sendBtn)
-        bottomColumn.addView(dock)
+        dockView.addView(lassoBtn)
+        dockView.addView(clipBtn)
+        dockView.addView(inputEt)
+        dockView.addView(micBtn)
+        dockView.addView(sendBtn)
+        bottomColumn.addView(dockView)
         rootFrame.addView(bottomColumn)
 
         updateModeChip()
@@ -931,11 +936,50 @@ class AssistOverlayActivity : AppCompatActivity() {
             Toast.makeText(this, "Сначала включи Спец. возможности для Агента", Toast.LENGTH_LONG).show()
             return
         }
+        if (isDismissing) return
+        isDismissing = true
+        hideKeyboard()
+        activeChatJob?.cancel()
+        activeReveal?.cancel()
+        if (isLassoActive) setLassoMode(false)
+
+        val prevMsgs = overlaySessionId?.let { ChatHistoryStore.getSession(this, it)?.messages }?.takeLast(4).orEmpty()
+        if (prevMsgs.isNotEmpty()) {
+            val chatBlock = buildString {
+                appendLine("[КОНТЕКСТ ТЕКУЩЕГО МИНИ-ЧАТА NIOBI]")
+                for (m in prevMsgs) {
+                    val who = if (m.role == "user") "Пользователь" else "Niobi"
+                    appendLine("$who: ${m.body.take(420)}")
+                }
+            }.trim()
+            AssistContextHolder.setOverlayChatContext(chatBlock)
+        }
         val sid = overlaySessionId ?: ChatHistoryStore.createNewSession(this).id.also { overlaySessionId = it }
         prefs.lastSessionId = sid
         ChatHistoryStore.appendUserMessage(this, sid, goal, atts)
         AssistContextHolder.setPendingTaskSessionId(sid)
-        dismissSmoothly { svc.startGoal(goal, attachments = atts) }
+
+        val fadeList = listOf(scrimView, feedScroll, topChipRow, attachScroll)
+        AssistMorphAnimator.morphDockToControlPanel(
+            ctx = this, pal = pal, rootFrame = rootFrame, fadeViews = fadeList,
+            dockView = dockView, lassoBtn = lassoBtn, clipBtn = clipBtn, micBtn = micBtn, sendBtn = sendBtn
+        ) { targetLeft, dockBottom ->
+            if (Settings.canDrawOverlays(this)) {
+                OverlayService.pendingStartAnchorX = targetLeft
+                OverlayService.pendingStartBottomY = dockBottom
+                val ovIntent = Intent(this, OverlayService::class.java)
+                try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(ovIntent)
+                    else startService(ovIntent)
+                } catch (_: Exception) {}
+            }
+            rootFrame.postDelayed({
+                svc.startGoal(goal, attachments = atts)
+                finish()
+                @Suppress("DEPRECATION")
+                overridePendingTransition(0, 0)
+            }, 90L)
+        }
     }
 
     private fun openCurrentSessionInMain() {

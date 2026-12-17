@@ -49,6 +49,10 @@ class OverlayService : Service() {
 
         @Volatile
         var instance: OverlayService? = null
+        @Volatile
+        var pendingStartAnchorX: Int = -1
+        @Volatile
+        var pendingStartBottomY: Int = -1
     }
 
     private lateinit var windowManager: WindowManager
@@ -76,6 +80,8 @@ class OverlayService : Service() {
     private var pendingWinX: Int = 0
     private var pendingWinY: Int = 0
     private var settleAnimator: ValueAnimator? = null
+    private var activeAnchorBottomY: Int = -1
+    private var bottomAnchorUntilMs: Long = 0L
 
     private val frameCallback = Choreographer.FrameCallback {
         frameUpdateScheduled = false
@@ -155,7 +161,7 @@ class OverlayService : Service() {
     private fun clampY(rawY: Int): Int {
         val (_, sh) = getScreenBounds()
         val topMargin = dp(32)
-        val bottomMargin = dp(44)
+        val bottomMargin = dp(12)
         val h = overlayView?.height?.takeIf { it > 0 } ?: dp(68)
         val maxY = (sh - h - bottomMargin).coerceAtLeast(topMargin)
         return rawY.coerceIn(topMargin, maxY)
@@ -217,6 +223,8 @@ class OverlayService : Service() {
         private var startWinY = 0
 
         private fun beginTouch(ev: MotionEvent) {
+            activeAnchorBottomY = -1
+            bottomAnchorUntilMs = 0L
             settleAnimator?.cancel()
             val lp = overlayParams ?: return
             startWinX = lp.x
@@ -505,8 +513,19 @@ class OverlayService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = ((sw - fixedWidthPx) / 2).coerceAtLeast(dp(8))
-            y = dp(72)
+            val aX = pendingStartAnchorX
+            val aBot = pendingStartBottomY
+            if (aBot > 0) {
+                pendingStartAnchorX = -1
+                pendingStartBottomY = -1
+                activeAnchorBottomY = aBot
+                bottomAnchorUntilMs = System.currentTimeMillis() + 1400L
+                x = if (aX >= 0) clampX(aX) else ((sw - fixedWidthPx) / 2).coerceAtLeast(dp(8))
+                y = clampY(aBot - dp(94))
+            } else {
+                x = ((sw - fixedWidthPx) / 2).coerceAtLeast(dp(8))
+                y = dp(72)
+            }
         }
         pendingWinX = params.x
         pendingWinY = params.y
@@ -522,6 +541,21 @@ class OverlayService : Service() {
             setPadding(dp(14), dp(10), dp(12), dp(10))
             background = rootBg
             elevation = dp(10).toFloat()
+            addOnLayoutChangeListener { v, _, top, _, bottom, _, oldTop, _, oldBottom ->
+                val newH = bottom - top
+                val oldH = oldBottom - oldTop
+                if (newH > 0 && newH != oldH && activeAnchorBottomY > 0 && !isDragging &&
+                    System.currentTimeMillis() <= bottomAnchorUntilMs
+                ) {
+                    val lp = overlayParams ?: return@addOnLayoutChangeListener
+                    val ny = clampY(activeAnchorBottomY - newH)
+                    if (lp.y != ny && v.isAttachedToWindow) {
+                        lp.y = ny
+                        pendingWinY = ny
+                        try { windowManager.updateViewLayout(v, lp) } catch (_: Exception) {}
+                    }
+                }
+            }
         }
 
         val headerRow = LinearLayout(this).apply {
@@ -1094,6 +1128,24 @@ class OverlayService : Service() {
         }
         autoStopJob?.cancel()
         autoStopJob = null
+        val aBot = pendingStartBottomY
+        val aX = pendingStartAnchorX
+        if (aBot > 0) {
+            pendingStartBottomY = -1
+            pendingStartAnchorX = -1
+            activeAnchorBottomY = aBot
+            bottomAnchorUntilMs = System.currentTimeMillis() + 1400L
+            val v = overlayView
+            val lp = overlayParams
+            if (v != null && lp != null && v.isAttachedToWindow) {
+                val h = v.height.takeIf { it > 0 } ?: dp(94)
+                if (aX >= 0) lp.x = clampX(aX)
+                lp.y = clampY(aBot - h)
+                pendingWinX = lp.x
+                pendingWinY = lp.y
+                try { windowManager.updateViewLayout(v, lp) } catch (_: Exception) {}
+            }
+        }
         applyUiStateFn?.invoke()
         return START_NOT_STICKY
     }

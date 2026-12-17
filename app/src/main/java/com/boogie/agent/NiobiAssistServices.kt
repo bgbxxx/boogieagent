@@ -45,6 +45,10 @@ object AssistContextHolder {
     }
 
     @Volatile private var pendingTaskSessionId: String? = null
+    @Volatile private var overlayChatCtx: String = ""
+
+    fun setOverlayChatContext(text: String) { overlayChatCtx = text.trim() }
+    fun consumeOverlayChatContext(): String { val v = overlayChatCtx; overlayChatCtx = ""; return v }
 
     fun setPendingTaskSessionId(sid: String?) {
         pendingTaskSessionId = sid

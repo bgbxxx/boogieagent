@@ -279,11 +279,12 @@ object MultiProviderAdapter {
                                 }
                                 403 -> {
                                     consecutiveGatewayErrors = 0
-                                    modelBlocked = true
-                                    if (low.contains("balance") || low.contains("top-up") || low.contains("top up") ||
-                                        low.contains("billing") || low.contains("payment") || low.contains("credit")
-                                    ) {
-                                        longModelBlock = true
+                                    if (low.contains("ip limit") || low.contains("active ip") || low.contains("too many ip") || low.contains("balance") || low.contains("top-up") || low.contains("top up") || low.contains("billing") || low.contains("payment") || low.contains("credit") || low.contains("subscription") || low.contains("suspended") || low.contains("banned") || low.contains("invalid api key")) {
+                                        deadKeyErrors++
+                                        GeminiApiClient.providerBlockedUntilMs["$provScope|$apiKey"] =
+                                            System.currentTimeMillis() + GeminiApiClient.PROVIDER_BLOCKED_COOLDOWN_MS
+                                    } else {
+                                        modelBlocked = true
                                     }
                                 }
                                 429 -> {
@@ -631,11 +632,12 @@ object MultiProviderAdapter {
                             }
                             if (resp.code == 403) {
                                 consecutiveGatewayErrors = 0
-                                modelBlocked = true
-                                if (low.contains("balance") || low.contains("top-up") || low.contains("top up") ||
-                                    low.contains("billing") || low.contains("payment") || low.contains("credit")
-                                ) {
-                                    longModelBlock = true
+                                if (low.contains("ip limit") || low.contains("active ip") || low.contains("too many ip") || low.contains("balance") || low.contains("top-up") || low.contains("top up") || low.contains("billing") || low.contains("payment") || low.contains("credit") || low.contains("subscription") || low.contains("suspended") || low.contains("banned") || low.contains("invalid api key")) {
+                                    deadKeyErrors++
+                                    GeminiApiClient.providerBlockedUntilMs["$provScope|$apiKey"] =
+                                        System.currentTimeMillis() + GeminiApiClient.PROVIDER_BLOCKED_COOLDOWN_MS
+                                } else {
+                                    modelBlocked = true
                                 }
                                 val snippet = summarizeErr(bodyStr)
                                 lastError = Exception("HTTP 403 ($provLabel/$model): $snippet")
