@@ -45,9 +45,7 @@ class AgentEffectsOverlay(private val context: Context) {
 
     fun setScreenshotHidden(hidden: Boolean) {
         screenshotHidden = hidden
-        mainHandler.post {
-            effectView?.visibility = if (hidden) View.INVISIBLE else View.VISIBLE
-        }
+        mainHandler.post { effectView?.setCaptureDim(hidden) }
     }
 
     fun moveCursorTo(x: Float, y: Float): Long {
@@ -127,7 +125,7 @@ class AgentEffectsOverlay(private val context: Context) {
 
     private fun ensureAttached() {
         if (attached && effectView != null) {
-            effectView?.visibility = if (screenshotHidden) View.INVISIBLE else View.VISIBLE
+            effectView?.visibility = View.VISIBLE
             return
         }
         try {
@@ -156,7 +154,7 @@ class AgentEffectsOverlay(private val context: Context) {
             wm.addView(view, lp)
             effectView = view
             attached = true
-            if (screenshotHidden) view.visibility = View.INVISIBLE
+            if (screenshotHidden) view.setCaptureDim(true)
         } catch (_: Exception) {
             attached = false
             effectView = null
@@ -230,6 +228,10 @@ class AgentEffectsOverlay(private val context: Context) {
         private var lastFrameMs = 0L
         private var spawnFieldMs = 0L
         private var actionBoost = 0f
+        private var captureDimActive = false
+        private var captureDim = 0f
+        private var captureHoldUntilMs = 0L
+        private val releaseDimRunnable = Runnable { captureDimActive = false; postInvalidateOnAnimation() }
 
         private val stars = ArrayList<StarCursor>()
         private val taps = ArrayList<TapRipple>()
@@ -291,6 +293,21 @@ class AgentEffectsOverlay(private val context: Context) {
                 )
             }
             spawnFieldMs = SystemClock.uptimeMillis()
+        }
+
+        fun setCaptureDim(dim: Boolean) {
+            removeCallbacks(releaseDimRunnable)
+            if (dim) {
+                captureDimActive = true
+                captureHoldUntilMs = SystemClock.uptimeMillis() + 850L
+                postInvalidateOnAnimation()
+            } else {
+                val wait = (captureHoldUntilMs - SystemClock.uptimeMillis()).coerceAtLeast(0L)
+                if (wait > 0L) postDelayed(releaseDimRunnable, wait) else {
+                    captureDimActive = false
+                    postInvalidateOnAnimation()
+                }
+            }
         }
 
         fun setGlowTarget(on: Boolean, anchors: List<PointF>) {
@@ -477,6 +494,10 @@ class AgentEffectsOverlay(private val context: Context) {
             val target = if (glowTarget) 1f else 0f
             glowAlpha = if (glowAlpha < target) min(target, glowAlpha + dtSec * 2.6f) else max(target, glowAlpha - dtSec * 2.4f)
             if (actionBoost > 0f) actionBoost = max(0f, actionBoost - dtSec * 2.4f)
+            val dimTgt = if (captureDimActive) 1f else 0f
+            captureDim = if (captureDim < dimTgt) min(dimTgt, captureDim + dtSec * 5.8f) else max(dimTgt, captureDim - dtSec * 3.1f)
+            val edgeDimMul = 1f - 0.55f * captureDim
+            val starDimMul = 1f - 0.86f * captureDim
 
             // 1. Обводка экрана — плавно выезжает из-за краёв и уезжает обратно
             if (glowAlpha > 0.005f) {
@@ -501,7 +522,7 @@ class AgentEffectsOverlay(private val context: Context) {
                 for (i in 5 downTo 1) {
                     val frac = i / 5f
                     val strokeW = maxSpread * frac
-                    val alphaF = (1f - frac * 0.78f) * 0.44f * edgeVis * breathe
+                    val alphaF = (1f - frac * 0.78f) * 0.44f * edgeVis * breathe * edgeDimMul
                     borderPaint.strokeWidth = strokeW
                     borderPaint.alpha = (alphaF * 255f).toInt().coerceIn(0, 255)
                     val inset = strokeW * 0.36f + slideOffset
@@ -510,7 +531,7 @@ class AgentEffectsOverlay(private val context: Context) {
                     canvas.drawRoundRect(rectF, r, r, borderPaint)
                 }
                 borderPaint.strokeWidth = dp(2.4f) * (0.9f + 0.25f * pulse)
-                borderPaint.alpha = (edgeVis * (195 + 50 * pulse + 30 * actionBoost)).toInt().coerceIn(0, 255)
+                borderPaint.alpha = (edgeVis * edgeDimMul * (195 + 50 * pulse + 30 * actionBoost)).toInt().coerceIn(0, 255)
                 val edgeInset = dp(1.2f) + slideOffset
                 rectF.set(edgeInset, edgeInset, w - edgeInset, h - edgeInset)
                 val edgeR = (cornerRadiusPx - slideOffset * 0.5f).coerceAtLeast(dp(12f))
@@ -579,10 +600,15 @@ class AgentEffectsOverlay(private val context: Context) {
                 val t = (elapsed.toFloat() / tp.durationMs.toFloat()).coerceIn(0f, 1f)
                 val easeOut = 1f - (1f - t) * (1f - t) * (1f - t)
                 val alpha = (1f - t).coerceIn(0f, 1f)
+                val tapRad = dp(10f) + dp(32f) * easeOut
+                ringPaint.color = Color.argb(255, 22, 16, 30)
+                ringPaint.strokeWidth = dp(5.0f) * (1f - t * 0.55f)
+                ringPaint.alpha = (alpha * starDimMul * 105f).toInt().coerceIn(0, 255)
+                canvas.drawCircle(tp.x, tp.y, tapRad, ringPaint)
                 ringPaint.color = primaryBright
                 ringPaint.strokeWidth = dp(3.0f) * (1f - t * 0.65f)
-                ringPaint.alpha = (alpha * 225f).toInt().coerceIn(0, 255)
-                canvas.drawCircle(tp.x, tp.y, dp(10f) + dp(32f) * easeOut, ringPaint)
+                ringPaint.alpha = (alpha * starDimMul * 235f).toInt().coerceIn(0, 255)
+                canvas.drawCircle(tp.x, tp.y, tapRad, ringPaint)
                 ringPaint.strokeWidth = dp(5.5f) * (1f - t * 0.5f)
                 ringPaint.alpha = (alpha * 95f).toInt().coerceIn(0, 255)
                 canvas.drawCircle(tp.x, tp.y, dp(6f) + dp(20f) * easeOut, ringPaint)
@@ -677,7 +703,7 @@ class AgentEffectsOverlay(private val context: Context) {
 
                 val twinkle = 0.5f + 0.5f * sin((now / 1000.0) * (2.0 * PI / s.pulsePeriodSec) + s.phase).toFloat()
                 val scale = activeScale * (0.86f + 0.24f * twinkle) * (0.35f + 0.65f * spawnEase)
-                val a = (baseVis * starAlphaMul * (0.58f + 0.42f * twinkle)).coerceIn(0f, 1f)
+                val a = (baseVis * starDimMul * starAlphaMul * (0.58f + 0.42f * twinkle)).coerceIn(0f, 1f)
 
                 if (s.state != 0) {
                     ringPaint.color = primaryBright
@@ -688,7 +714,7 @@ class AgentEffectsOverlay(private val context: Context) {
                 drawPhantomDot(canvas, s.curX, s.curY, a, scale, primaryBright, primaryCore)
             }
 
-            if (glowTarget || glowAlpha > 0.005f || taps.isNotEmpty() || swipes.isNotEmpty() || anyStarBusy) {
+            if (glowTarget || glowAlpha > 0.005f || taps.isNotEmpty() || swipes.isNotEmpty() || anyStarBusy || captureDim > 0.005f || captureDimActive) {
                 postInvalidateOnAnimation()
             } else {
                 stars.clear()
@@ -725,6 +751,11 @@ class AgentEffectsOverlay(private val context: Context) {
             val tailCol = Color.argb(0, Color.red(bright), Color.green(bright), Color.blue(bright))
             val glowCol = Color.argb((strength * 140f).toInt().coerceIn(0, 255), Color.red(bright), Color.green(bright), Color.blue(bright))
             val coreCol = Color.argb((strength * 215f).toInt().coerceIn(0, 255), Color.red(core), Color.green(core), Color.blue(core))
+            val darkTail = Color.argb(0, 20, 14, 28)
+            val darkHead = Color.argb((strength * 95f).toInt().coerceIn(0, 255), 20, 14, 28)
+            trailPaint.shader = LinearGradient(tx, ty, hx, hy, darkTail, darkHead, Shader.TileMode.CLAMP)
+            trailPaint.strokeWidth = dp(9.8f) * strength
+            canvas.drawPath(flightPath, trailPaint)
             trailPaint.shader = LinearGradient(tx, ty, hx, hy, tailCol, glowCol, Shader.TileMode.CLAMP)
             trailPaint.strokeWidth = dp(7.5f) * strength
             canvas.drawPath(flightPath, trailPaint)
@@ -744,14 +775,19 @@ class AgentEffectsOverlay(private val context: Context) {
             coreColor: Int
         ) {
             val s = scale.coerceAtLeast(0.05f)
+            corePaint.color = Color.argb((alpha * 62f).toInt().coerceIn(0, 255), 18, 12, 26)
+            canvas.drawCircle(x, y, dp(11.6f) * s, corePaint)
             corePaint.color = glowColor
-            corePaint.alpha = (alpha * 68f).toInt().coerceIn(0, 255)
-            canvas.drawCircle(x, y, dp(13.5f) * s, corePaint)
-            corePaint.alpha = (alpha * 142f).toInt().coerceIn(0, 255)
-            canvas.drawCircle(x, y, dp(8.2f) * s, corePaint)
+            corePaint.alpha = (alpha * 78f).toInt().coerceIn(0, 255)
+            canvas.drawCircle(x, y, dp(13.2f) * s, corePaint)
+            corePaint.alpha = (alpha * 158f).toInt().coerceIn(0, 255)
+            canvas.drawCircle(x, y, dp(8.0f) * s, corePaint)
+            ringPaint.color = Color.argb((alpha * 155f).toInt().coerceIn(0, 255), 28, 18, 38)
+            ringPaint.strokeWidth = dp(1.5f) * s
+            canvas.drawCircle(x, y, dp(4.7f) * s, ringPaint)
             corePaint.color = coreColor
-            corePaint.alpha = (alpha * 242f).toInt().coerceIn(0, 255)
-            canvas.drawCircle(x, y, dp(4.4f) * s, corePaint)
+            corePaint.alpha = (alpha * 246f).toInt().coerceIn(0, 255)
+            canvas.drawCircle(x, y, dp(4.0f) * s, corePaint)
         }
     }
 

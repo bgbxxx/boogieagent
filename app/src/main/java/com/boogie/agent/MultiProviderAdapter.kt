@@ -29,6 +29,8 @@ data class ProviderStreamResult(
 )
 
 object MultiProviderAdapter {
+    private val visionDisabledKeys = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private const val VISION_DISABLED_COOLDOWN_MS = 1_800_000L
 
     private val noTemperatureModels = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
@@ -215,7 +217,7 @@ object MultiProviderAdapter {
                 do {
                 var shouldRetryTemp = false
                 val payload = when (provider.protocol) {
-                    ApiProtocol.OPENAI -> buildOpenAiChatPayload(model, systemPrompt, recentHistory, userPrompt, attachments, canVision)
+                    ApiProtocol.OPENAI -> buildOpenAiChatPayload(model, systemPrompt, recentHistory, userPrompt, attachments, canVision && (visionDisabledKeys["$provScope|$apiKey"] ?: 0L) <= System.currentTimeMillis())
                     ApiProtocol.ANTHROPIC -> buildAnthropicChatPayload(model, systemPrompt, recentHistory, userPrompt, attachments)
                     ApiProtocol.GEMINI -> return@withContext ProviderStreamResult(error = "Неверный протокол")
                 }
@@ -545,10 +547,12 @@ object MultiProviderAdapter {
                 var useTemp = model.lowercase() !in noTemperatureModels
                 var retriedWithoutTemp = false
                 var retriedWithoutJsonMode = false
+                var retriedWithoutVision = false
+                var effectiveVision = canVision && (visionDisabledKeys["$provScope|$apiKey"] ?: 0L) <= System.currentTimeMillis()
                 do {
                     val payload = when (provider.protocol) {
                         ApiProtocol.OPENAI -> buildOpenAiAgentPayload(
-                            provider, model, systemPrompt, userMessage, screenshotBase64, refMedia, canVision, useJsonMode, useTemp
+                            provider, model, systemPrompt, userMessage, screenshotBase64, refMedia, effectiveVision, useJsonMode, useTemp
                         )
                         ApiProtocol.ANTHROPIC -> buildAnthropicAgentPayload(
                             model, systemPrompt, userMessage, screenshotBase64, refMedia, useTemp
@@ -579,7 +583,7 @@ object MultiProviderAdapter {
                     }
 
                     val reqStartMs = System.currentTimeMillis()
-                    val imgLen = if (canVision) (screenshotBase64?.length ?: 0) else 0
+                    val imgLen = if (effectiveVision) (screenshotBase64?.length ?: 0) else 0
                     AgentState.addDetailedOnly(
                         "[API] -> $provLabel/$model ; key=${attempt + 1}/${activeKeys.size} ; prompt=${userMessage.length}ch ; img=${imgLen}ch"
                     )
@@ -632,6 +636,18 @@ object MultiProviderAdapter {
                             }
                             if (resp.code == 403) {
                                 consecutiveGatewayErrors = 0
+                                val isNoVision = (low.contains("image input") || low.contains("vision") || low.contains("multimodal")) &&
+                                    (low.contains("not enabled") || low.contains("not supported") || low.contains("disabled") || low.contains("not allowed"))
+                                if (isNoVision) {
+                                    visionDisabledKeys["$provScope|$apiKey"] = System.currentTimeMillis() + VISION_DISABLED_COOLDOWN_MS
+                                    if (effectiveVision && !retriedWithoutVision && (screenshotBase64 != null || refMedia.isNotEmpty())) {
+                                        retriedWithoutVision = true
+                                        effectiveVision = false
+                                        shouldRetryJson = true
+                                        AgentState.addDetailedOnly("[API] $provLabel: ключ не поддерживает vision — отключаю картинки на 30 мин и повторяю текстом")
+                                        return@use
+                                    }
+                                }
                                 if (low.contains("ip limit") || low.contains("active ip") || low.contains("too many ip") || low.contains("balance") || low.contains("top-up") || low.contains("top up") || low.contains("billing") || low.contains("payment") || low.contains("credit") || low.contains("subscription") || low.contains("suspended") || low.contains("banned") || low.contains("invalid api key")) {
                                     deadKeyErrors++
                                     GeminiApiClient.providerBlockedUntilMs["$provScope|$apiKey"] =
@@ -693,7 +709,13 @@ object MultiProviderAdapter {
                                 .removePrefix("```")
                                 .removeSuffix("```")
                                 .trim()
-                            val rawAnswer = if (parsedRaw.startsWith("thought\":") || parsedRaw.startsWith("steps\":")) "{\"" + parsedRaw else parsedRaw
+                            val rawAnswer = when {
+                                parsedRaw.isEmpty() || parsedRaw.startsWith("{") -> parsedRaw
+                                parsedRaw.startsWith("thought\":") || parsedRaw.startsWith("steps\":") || parsedRaw.startsWith("scratchpad\":") -> "{\"" + parsedRaw
+                                parsedRaw.startsWith("\"thought\":") || parsedRaw.startsWith("\"steps\":") || parsedRaw.startsWith("\"scratchpad\":") -> "{" + parsedRaw
+                                parsedRaw.take(380).let { it.contains("\"scratchpad\":") || it.contains("\"steps\":") } -> "{\"thought\":\"" + parsedRaw
+                                else -> parsedRaw
+                            }
 
                             if (rawAnswer.isNotEmpty()) {
                                 AgentState.addDetailedOnly(

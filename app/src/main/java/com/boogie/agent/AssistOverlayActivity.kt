@@ -306,16 +306,54 @@ class AssistOverlayActivity : AppCompatActivity() {
         }
 
         feedScroll = object : ScrollView(this) {
+            private val fadePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
+            }
+            private val fadeTopPx = dpF(38f)
+            private val fadeBotPx = dpF(32f)
+
             override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
                 val capped = MeasureSpec.makeMeasureSpec(feedMaxHeightPx.coerceAtLeast(dp(120)), MeasureSpec.AT_MOST)
                 super.onMeasure(widthMeasureSpec, capped)
+            }
+
+            override fun dispatchDraw(canvas: Canvas) {
+                val child = getChildAt(0)
+                val w = width.toFloat()
+                val h = height.toFloat()
+                if (child == null || w <= 0f || h <= 0f) {
+                    super.dispatchDraw(canvas)
+                    return
+                }
+                val maxScroll = (child.height + paddingTop + paddingBottom - height).coerceAtLeast(0)
+                val topFrac = (scrollY / dpF(28f)).coerceIn(0f, 1f)
+                val botFrac = ((maxScroll - scrollY) / dpF(28f)).coerceIn(0f, 1f)
+                if (topFrac <= 0.01f && botFrac <= 0.01f) {
+                    super.dispatchDraw(canvas)
+                    return
+                }
+                val sy = scrollY.toFloat()
+                val layer = canvas.saveLayer(0f, sy, w, sy + h, null)
+                super.dispatchDraw(canvas)
+                val p1 = (fadeTopPx / h).coerceIn(0.01f, 0.45f)
+                val p2 = ((h - fadeBotPx) / h).coerceIn(0.55f, 0.99f)
+                val cTop = Color.argb(((1f - topFrac) * 255f).toInt().coerceIn(0, 255), 255, 255, 255)
+                val cBot = Color.argb(((1f - botFrac) * 255f).toInt().coerceIn(0, 255), 255, 255, 255)
+                fadePaint.shader = LinearGradient(
+                    0f, sy, 0f, sy + h,
+                    intArrayOf(cTop, Color.WHITE, Color.WHITE, cBot),
+                    floatArrayOf(0f, p1, p2, 1f),
+                    Shader.TileMode.CLAMP
+                )
+                canvas.drawRect(0f, sy, w, sy + h, fadePaint)
+                fadePaint.shader = null
+                canvas.restoreToCount(layer)
             }
         }.apply {
             visibility = View.GONE
             background = null
             isVerticalScrollBarEnabled = false
-            isVerticalFadingEdgeEnabled = true
-            setFadingEdgeLength(dp(24))
+            isVerticalFadingEdgeEnabled = false
             clipToPadding = true
             clipChildren = true
             overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
@@ -327,7 +365,7 @@ class AssistOverlayActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             clipChildren = false
             clipToPadding = false
-            setPadding(dp(2), dp(8), dp(2), dp(4))
+            setPadding(dp(2), dp(14), dp(2), dp(18))
         }
         feedScroll.addView(feedList)
         bottomColumn.addView(feedScroll)
@@ -495,7 +533,11 @@ class AssistOverlayActivity : AppCompatActivity() {
     }
 
     private fun scrollFeedToBottom() {
-        feedScroll.post { feedScroll.fullScroll(View.FOCUS_DOWN) }
+        feedScroll.post {
+            val child = feedScroll.getChildAt(0) ?: return@post
+            val maxY = (child.bottom + feedScroll.paddingBottom - feedScroll.height).coerceAtLeast(0)
+            feedScroll.scrollTo(0, maxY)
+        }
     }
 
     private fun animateBubbleEntry(v: View) {

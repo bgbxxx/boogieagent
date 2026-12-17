@@ -221,10 +221,112 @@ class OverlayService : Service() {
         private var velY = 0f
         private var startWinX = 0
         private var startWinY = 0
+        private var peekStrength = 0f
+        private var peekAnim: ValueAnimator? = null
+        private var peekHoldUntilMs = 0L
+        private var peekLocalRects: List<android.graphics.RectF> = emptyList()
+        private var peekMaskBmp: android.graphics.Bitmap? = null
+        private var peekShapeBmp: android.graphics.Bitmap? = null
+        private var peekMaskCanvas: android.graphics.Canvas? = null
+        private var peekShapeCanvas: android.graphics.Canvas? = null
+        private val peekTmpRect = android.graphics.RectF()
+        private val peekDstInPaint = android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG).apply {
+            xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.DST_IN)
+        }
+        private val peekDstOutPaint = android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG).apply {
+            xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.DST_OUT)
+        }
+        private val peekShapePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            style = android.graphics.Paint.Style.FILL
+        }
+        private val peekReleaseRun = Runnable { animatePeekTo(0f, 320L) }
+
+        init { setWillNotDraw(false) }
+
+        private fun animatePeekTo(target: Float, durMs: Long) {
+            peekAnim?.cancel()
+            if (kotlin.math.abs(peekStrength - target) < 0.005f) {
+                peekStrength = target
+                if (target <= 0.005f) peekLocalRects = emptyList()
+                invalidate()
+                return
+            }
+            peekAnim = ValueAnimator.ofFloat(peekStrength, target).apply {
+                duration = durMs
+                interpolator = DecelerateInterpolator(1.9f)
+                addUpdateListener { a ->
+                    peekStrength = a.animatedValue as Float
+                    if (target == 0f && peekStrength <= 0.005f) peekLocalRects = emptyList()
+                    invalidate()
+                }
+                start()
+            }
+        }
+
+        fun startPeek(rects: List<android.graphics.RectF>, fadeInMs: Long = 200L) {
+            removeCallbacks(peekReleaseRun)
+            if (visibility != View.VISIBLE) visibility = View.VISIBLE
+            peekLocalRects = rects
+            peekHoldUntilMs = System.currentTimeMillis() + 920L
+            animatePeekTo(1f, fadeInMs)
+        }
+
+        fun scheduleEndPeek(fadeOutMs: Long = 320L) {
+            removeCallbacks(peekReleaseRun)
+            val wait = (peekHoldUntilMs - System.currentTimeMillis()).coerceAtLeast(0L)
+            if (wait > 0L) postDelayed(peekReleaseRun, wait) else animatePeekTo(0f, fadeOutMs)
+        }
+
+        fun cancelPeekFast() {
+            removeCallbacks(peekReleaseRun)
+            if (peekStrength > 0.005f) animatePeekTo(0f, 160L)
+        }
+
+        override fun draw(canvas: android.graphics.Canvas) {
+            val w = width
+            val h = height
+            if (peekStrength <= 0.004f || peekLocalRects.isEmpty() || w <= 0 || h <= 0) {
+                super.draw(canvas)
+                return
+            }
+            val mw = (w * 0.25f).toInt().coerceAtLeast(16)
+            val mh = (h * 0.25f).toInt().coerceAtLeast(16)
+            if (peekMaskBmp?.width != mw || peekMaskBmp?.height != mh) {
+                peekMaskBmp?.recycle(); peekShapeBmp?.recycle()
+                peekMaskBmp = android.graphics.Bitmap.createBitmap(mw, mh, android.graphics.Bitmap.Config.ARGB_8888)
+                peekShapeBmp = android.graphics.Bitmap.createBitmap(mw, mh, android.graphics.Bitmap.Config.ARGB_8888)
+                peekMaskCanvas = android.graphics.Canvas(peekMaskBmp!!)
+                peekShapeCanvas = android.graphics.Canvas(peekShapeBmp!!)
+            }
+            val sx = mw.toFloat() / w.toFloat()
+            val sy = mh.toFloat() / h.toFloat()
+            val feather = (dp(18) * sx).coerceAtLeast(2f)
+            val pad = dp(12).toFloat()
+            val rad = (dp(14) * sx).coerceAtLeast(2f)
+            peekShapePaint.maskFilter = android.graphics.BlurMaskFilter(feather, android.graphics.BlurMaskFilter.Blur.NORMAL)
+            val sc = peekShapeCanvas!!
+            sc.drawColor(Color.TRANSPARENT, android.graphics.PorterDuff.Mode.SRC)
+            for (lr in peekLocalRects) {
+                peekTmpRect.set((lr.left - pad) * sx, (lr.top - pad) * sy, (lr.right + pad) * sx, (lr.bottom + pad) * sy)
+                sc.drawRoundRect(peekTmpRect, rad, rad, peekShapePaint)
+            }
+            val mc = peekMaskCanvas!!
+            mc.drawColor(Color.WHITE, android.graphics.PorterDuff.Mode.SRC)
+            peekDstOutPaint.alpha = (224f * peekStrength).toInt().coerceIn(0, 255)
+            mc.drawBitmap(peekShapeBmp!!, 0f, 0f, peekDstOutPaint)
+
+            val layer = canvas.saveLayer(0f, 0f, w.toFloat(), h.toFloat(), null)
+            super.draw(canvas)
+            peekTmpRect.set(0f, 0f, w.toFloat(), h.toFloat())
+            canvas.drawBitmap(peekMaskBmp!!, null, peekTmpRect, peekDstInPaint)
+            canvas.restoreToCount(layer)
+        }
 
         private fun beginTouch(ev: MotionEvent) {
             activeAnchorBottomY = -1
             bottomAnchorUntilMs = 0L
+            cancelPeekFast()
             settleAnimator?.cancel()
             val lp = overlayParams ?: return
             startWinX = lp.x
@@ -1022,18 +1124,37 @@ class OverlayService : Service() {
     }
 
     suspend fun setHiddenForCapture(hidden: Boolean) {
-        val changed = withContext(Dispatchers.Main) {
-            val view = overlayView ?: return@withContext false
-            if (!view.isAttachedToWindow) return@withContext false
-            if (hidden && (isDragging || isEditingGoal)) return@withContext false
-            val targetVis = if (hidden) View.INVISIBLE else View.VISIBLE
-            if (view.visibility == targetVis) return@withContext false
-            view.visibility = targetVis
+        if (!hidden) {
+            withContext(Dispatchers.Main) {
+                overlayView?.scheduleEndPeek(320L)
+            }
+            return
+        }
+        val info = withContext(Dispatchers.Main) {
+            val view = overlayView ?: return@withContext null
+            if (!view.isAttachedToWindow || isDragging || isEditingGoal || view.width <= 0 || view.height <= 0) return@withContext null
+            val loc = IntArray(2).also { view.getLocationOnScreen(it) }
+            Triple(view, Rect(loc[0], loc[1], loc[0] + view.width, loc[1] + view.height), Pair(view.width.toFloat(), view.height.toFloat()))
+        } ?: return
+        val (view, ovRect, dims) = info
+        val screenHits = withContext(Dispatchers.Default) {
+            AgentAccessibilityService.instance?.findContentRectsUnder(ovRect).orEmpty()
+        }
+        if (screenHits.isEmpty()) return
+        val localRects = screenHits.mapNotNull { r ->
+            val l = (r.left - ovRect.left).toFloat().coerceIn(0f, dims.first)
+            val t = (r.top - ovRect.top).toFloat().coerceIn(0f, dims.second)
+            val rt = (r.right - ovRect.left).toFloat().coerceIn(0f, dims.first)
+            val b = (r.bottom - ovRect.top).toFloat().coerceIn(0f, dims.second)
+            if (rt - l > 4f && b - t > 4f) android.graphics.RectF(l, t, rt, b) else null
+        }
+        if (localRects.isEmpty()) return
+        val started = withContext(Dispatchers.Main) {
+            if (!view.isAttachedToWindow || isDragging || isEditingGoal) return@withContext false
+            view.startPeek(localRects, 200L)
             true
         }
-        if (hidden && changed) {
-            delay(55L)
-        }
+        if (started) delay(230L)
     }
 
     suspend fun setPassThroughSync(passThrough: Boolean) {

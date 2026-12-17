@@ -2829,6 +2829,60 @@ while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMi
         }
     }
 
+    fun findContentRectsUnder(targetRect: Rect): List<Rect> {
+        return try {
+            val dm = resources.displayMetrics
+            val screenArea = (dm.widthPixels.toLong() * dm.heightPixels.toLong()).coerceAtLeast(1L)
+            var root: android.view.accessibility.AccessibilityNodeInfo? = null
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                val wins = windows
+                if (wins != null) {
+                    val w = wins.firstOrNull { it.isFocused && it.root?.packageName?.toString() != packageName }
+                        ?: wins.firstOrNull {
+                            it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION &&
+                                it.root?.packageName?.toString() != packageName
+                        }
+                    root = w?.root
+                }
+            }
+            if (root == null) {
+                val cand = rootInActiveWindow
+                if (cand != null && cand.packageName?.toString() != packageName) root = cand
+            }
+            if (root == null) return listOf(Rect(targetRect))
+            val hits = ArrayList<Rect>()
+            var totalNodes = 0
+            val tmp = Rect()
+            fun walk(node: android.view.accessibility.AccessibilityNodeInfo?, depth: Int) {
+                if (node == null || totalNodes >= 280 || depth > 26 || hits.size >= 24) return
+                totalNodes++
+                val ok = try { node.getBoundsInScreen(tmp); !tmp.isEmpty && tmp.width() > 6 && tmp.height() > 6 } catch (_: Exception) { false }
+                if (ok && Rect.intersects(tmp, targetRect)) {
+                    val area = tmp.width().toLong() * tmp.height().toLong()
+                    val hasLabel = !node.text.isNullOrBlank() || !node.contentDescription.isNullOrBlank()
+                    val isInter = node.isClickable || node.isLongClickable || node.isEditable || node.isCheckable
+                    val cls = node.className?.toString().orEmpty()
+                    val isMedia = cls.endsWith("ImageView") || cls.endsWith("WebView") || cls.endsWith("SurfaceView") || cls.endsWith("TextureView") || cls.endsWith("VideoView")
+                    val cc = node.childCount
+                    if ((hasLabel && area < screenArea * 45L / 100L) ||
+                        (isInter && cc <= 2 && area < screenArea * 12L / 100L) ||
+                        (cc == 0 && isMedia && area < screenArea * 75L / 100L)
+                    ) {
+                        val cl = Rect(maxOf(tmp.left, targetRect.left), maxOf(tmp.top, targetRect.top), minOf(tmp.right, targetRect.right), minOf(tmp.bottom, targetRect.bottom))
+                        if (cl.width() > 8 && cl.height() > 8) hits.add(cl)
+                    }
+                }
+                val cnt = node.childCount
+                for (i in 0 until cnt) {
+                    if (totalNodes >= 280 || hits.size >= 24) break
+                    walk(node.getChild(i), depth + 1)
+                }
+            }
+            walk(root, 0)
+            if (hits.isEmpty() && totalNodes < 8) listOf(Rect(targetRect)) else hits
+        } catch (_: Exception) { listOf(Rect(targetRect)) }
+    }
+
     suspend fun captureRawScreenshot(): Bitmap? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
         val hidEffects = effectsOverlay?.isShowing() == true
