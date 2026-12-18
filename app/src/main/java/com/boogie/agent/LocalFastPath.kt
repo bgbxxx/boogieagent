@@ -37,16 +37,18 @@ object LocalFastPath {
         "soundcloud" to "com.soundcloud.android"
     )
 
+    private val compoundMarkers = listOf(
+        " и ", " потом ", " затем ", " после ", " напиши", " скажи", " скинь",
+        " найди", " отправ", " чат", " диалог", " пообщ", " жди", " зайди",
+        " посмотр", " провер", " выключи", "не ставь", "не включай", "не открывай",
+        "не звони", "как открыть", "про будильник", "про таймер", "@", ",", ";", "\n"
+    )
+
     fun parse(rawGoal: String, prefs: PrefsManager? = null): FastCommand? {
         val text = rawGoal.trim()
+        if (text.isEmpty() || text.length > 100) return null
         val lower = text.lowercase(Locale.getDefault())
 
-        // Если команда составная (есть продолжение после "и", "потом", "затем") — отдаём в Gemini
-        val compoundMarkers = listOf(
-            " и ", " потом ", " затем ", " после ", " напиши", " скажи", " скинь",
-            " найди", " отправ", " чат", " диалог", " пообщ", " жди", " зайди",
-            " посмотр", " провер", " выключи", "@", ",", "\n"
-        )
         if (compoundMarkers.any { lower.contains(it) }) {
             return null
         }
