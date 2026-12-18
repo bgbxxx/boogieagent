@@ -698,9 +698,12 @@ class AssistOverlayActivity : AppCompatActivity() {
                 val svc = AgentAccessibilityService.instance
                 if (svc != null) {
                     rootFrame.alpha = 0f
-                    delay(55L)
-                    bmp = svc.captureRawScreenshot()
-                    rootFrame.alpha = 1f
+                    try {
+                        delay(55L)
+                        bmp = svc.captureRawScreenshot()
+                    } finally {
+                        rootFrame.alpha = 1f
+                    }
                     if (bmp != null) AssistScreenshotHolder.put(bmp)
                 }
             }
@@ -738,7 +741,7 @@ class AssistOverlayActivity : AppCompatActivity() {
         val bmp = AssistScreenshotHolder.getFresh(maxAgeMs = 120_000L)
         val vw = lassoView.width.toFloat().coerceAtLeast(1f)
         val vh = lassoView.height.toFloat().coerceAtLeast(1f)
-        if (bmp == null || bmp.isRecycled) { setLassoMode(false); return }
+        if (bmp == null || bmp.isRecycled || bmp.width < 2 || bmp.height < 2) { setLassoMode(false); return }
         lifecycleScope.launch {
             val att = withContext(Dispatchers.IO) {
                 try {

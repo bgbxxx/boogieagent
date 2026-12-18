@@ -119,16 +119,14 @@ class CloudRevealController(
         )
     }
 
-    private fun breathStyleAt(nowMs: Long, originMs: Long): BucketStyle {
+    private fun breathStyleIdxAt(nowMs: Long, originMs: Long): Int {
         val phase = ((cos(((nowMs - originMs) / BREATH_PERIOD_MS) * 2.0 * Math.PI) + 1.0) * 0.5).toFloat()
-        val idx = (phase * (BREATH_BUCKETS - 1)).toInt().coerceIn(0, BREATH_BUCKETS - 1)
-        return breathStyles[idx]
+        return (phase * (BREATH_BUCKETS - 1)).toInt().coerceIn(0, BREATH_BUCKETS - 1)
     }
 
-    private fun dotsStyleAt(nowMs: Long, originMs: Long): BucketStyle {
+    private fun dotsStyleIdxAt(nowMs: Long, originMs: Long): Int {
         val phase = ((sin((nowMs - originMs) / 260.0) + 1.0) * 0.5).toFloat()
-        val idx = (2 + phase * 6f).toInt().coerceIn(0, BUCKETS - 1)
-        return bucketStyles[idx]
+        return (2 + phase * 6f).toInt().coerceIn(0, BUCKETS - 1)
     }
 
     fun start(): CloudRevealController {
@@ -139,21 +137,26 @@ class CloudRevealController(
             var shown = 0
             var lastScrollMs = 0L
             var lastStaticLen = -1
-            val originMs = System.currentTimeMillis()
+            val originMs = android.os.SystemClock.uptimeMillis()
             var lastStatusShown = ""
+            var lastWaitBucket = -1
 
             while (isActive) {
                 val rawTarget = targetText
-                val now = System.currentTimeMillis()
+                val now = android.os.SystemClock.uptimeMillis()
                 val completed = streamCompleted
 
                 // 1. Обычное ожидание ответа API — классические пульсирующие точки
                 if (rawTarget.isEmpty() && !completed) {
                     if (waitingIndicator) {
-                        val ssb = SpannableStringBuilder("\u2002•••\u2002")
-                        ssb.setSpan(CloudSpan(dotsStyleAt(now, originMs)), 1, 4, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
-                        bodyTv.setText(ssb, TextView.BufferType.SPANNABLE)
-                        lastStaticLen = -1
+                        val bIdx = dotsStyleIdxAt(now, originMs)
+                        if (bIdx != lastWaitBucket || lastStaticLen != -2) {
+                            lastWaitBucket = bIdx
+                            lastStaticLen = -2
+                            val ssb = SpannableStringBuilder("\u2002•••\u2002")
+                            ssb.setSpan(CloudSpan(bucketStyles[bIdx]), 1, 4, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+                            bodyTv.setText(ssb, TextView.BufferType.SPANNABLE)
+                        }
                     }
                     delay(FRAME_DELAY_MS)
                     continue
@@ -163,7 +166,7 @@ class CloudRevealController(
                 val dotsIdx = if (!completed) rawTarget.indexOf(DOTS_MARK) else -1
                 if (dotsIdx >= 0) {
                     val prefix = rawTarget.substring(0, dotsIdx)
-                    val dotStyle = dotsStyleAt(now, originMs)
+                    val dotStyle = bucketStyles[dotsStyleIdxAt(now, originMs)]; lastWaitBucket = -1
                     if (prefix.isEmpty()) {
                         shown = 0
                         activeChars.clear()
@@ -196,15 +199,18 @@ class CloudRevealController(
                     val statusText = rawTarget.substring(markIdx + 1)
                         .replace(BREATHE_MARK_STR, "")
                         .replace(DOTS_MARK_STR, "")
-                    val breathStyle = breathStyleAt(now, originMs)
+                    val breathIdx = breathStyleIdxAt(now, originMs); val breathStyle = breathStyles[breathIdx]
 
                     if (prefix.isEmpty()) {
                         shown = 0
                         activeChars.clear()
-                        lastStaticLen = -1
-                        val ssb = SpannableStringBuilder("\u2002$statusText\u2002")
-                        ssb.setSpan(CloudSpan(breathStyle), 1, ssb.length - 1, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
-                        bodyTv.setText(ssb, TextView.BufferType.SPANNABLE)
+                        if (breathIdx != lastWaitBucket || statusText != lastStatusShown || lastStaticLen != -3) {
+                            lastWaitBucket = breathIdx
+                            lastStaticLen = -3
+                            val ssb = SpannableStringBuilder("\u2002$statusText\u2002")
+                            ssb.setSpan(CloudSpan(breathStyle), 1, ssb.length - 1, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+                            bodyTv.setText(ssb, TextView.BufferType.SPANNABLE)
+                        }
                     } else {
                         shown = advancePrefix(prefix, shown, activeChars, now)
                         lastStaticLen = -1
@@ -229,6 +235,7 @@ class CloudRevealController(
                 }
 
                 lastStatusShown = ""
+                lastWaitBucket = -1
                 val target = rawTarget.replace(BREATHE_MARK_STR, "").replace(DOTS_MARK_STR, "")
 
                 if (shown > target.length) {

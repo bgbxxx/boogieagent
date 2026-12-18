@@ -49,14 +49,18 @@ class AssistEdgeGlowView(ctx: Context) : View(ctx) {
         postInvalidateOnAnimation()
     }
 
-    override fun onAttachedToWindow() {
-        super.onAttachedToWindow()
+    private fun updateCornerRadius() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             try {
                 val rc = rootWindowInsets?.getRoundedCorner(RoundedCorner.POSITION_TOP_LEFT)
                 if (rc != null && rc.radius > 0) cornerRadiusPx = rc.radius.toFloat()
             } catch (_: Exception) {}
         }
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        updateCornerRadius()
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -66,6 +70,7 @@ class AssistEdgeGlowView(ctx: Context) : View(ctx) {
         if (w != lastW || h != lastH || sweepShader == null) {
             lastW = w
             lastH = h
+            updateCornerRadius()
             sweepShader = SweepGradient(w * 0.5f, h * 0.5f, sweepColors, null)
         }
         val now = SystemClock.uptimeMillis()

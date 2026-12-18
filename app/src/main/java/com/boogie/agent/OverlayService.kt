@@ -82,6 +82,7 @@ class OverlayService : Service() {
     private var settleAnimator: ValueAnimator? = null
     private var activeAnchorBottomY: Int = -1
     private var bottomAnchorUntilMs: Long = 0L
+    private var passThroughCount: Int = 0
 
     private val frameCallback = Choreographer.FrameCallback {
         frameUpdateScheduled = false
@@ -240,6 +241,8 @@ class OverlayService : Service() {
             color = Color.WHITE
             style = android.graphics.Paint.Style.FILL
         }
+        private var peekBlurFeather = -1f
+        private var peekBlurFilter: android.graphics.BlurMaskFilter? = null
         private val peekReleaseRun = Runnable { animatePeekTo(0f, 320L) }
 
         init { setWillNotDraw(false) }
@@ -268,19 +271,27 @@ class OverlayService : Service() {
             removeCallbacks(peekReleaseRun)
             if (visibility != View.VISIBLE) visibility = View.VISIBLE
             peekLocalRects = rects
-            peekHoldUntilMs = System.currentTimeMillis() + 920L
+            peekHoldUntilMs = android.os.SystemClock.uptimeMillis() + 920L
             animatePeekTo(1f, fadeInMs)
         }
 
         fun scheduleEndPeek(fadeOutMs: Long = 320L) {
             removeCallbacks(peekReleaseRun)
-            val wait = (peekHoldUntilMs - System.currentTimeMillis()).coerceAtLeast(0L)
+            val wait = (peekHoldUntilMs - android.os.SystemClock.uptimeMillis()).coerceAtLeast(0L)
             if (wait > 0L) postDelayed(peekReleaseRun, wait) else animatePeekTo(0f, fadeOutMs)
         }
 
         fun cancelPeekFast() {
             removeCallbacks(peekReleaseRun)
             if (peekStrength > 0.005f) animatePeekTo(0f, 160L)
+        }
+
+        override fun onDetachedFromWindow() {
+            removeCallbacks(peekReleaseRun)
+            peekAnim?.cancel(); peekAnim = null
+            peekMaskBmp?.recycle(); peekMaskBmp = null; peekMaskCanvas = null
+            peekShapeBmp?.recycle(); peekShapeBmp = null; peekShapeCanvas = null
+            super.onDetachedFromWindow()
         }
 
         override fun draw(canvas: android.graphics.Canvas) {
@@ -304,7 +315,11 @@ class OverlayService : Service() {
             val feather = (dp(18) * sx).coerceAtLeast(2f)
             val pad = dp(12).toFloat()
             val rad = (dp(14) * sx).coerceAtLeast(2f)
-            peekShapePaint.maskFilter = android.graphics.BlurMaskFilter(feather, android.graphics.BlurMaskFilter.Blur.NORMAL)
+            if (peekBlurFilter == null || peekBlurFeather != feather) {
+                peekBlurFeather = feather
+                peekBlurFilter = android.graphics.BlurMaskFilter(feather, android.graphics.BlurMaskFilter.Blur.NORMAL)
+            }
+            peekShapePaint.maskFilter = peekBlurFilter
             val sc = peekShapeCanvas!!
             sc.drawColor(Color.TRANSPARENT, android.graphics.PorterDuff.Mode.SRC)
             for (lr in peekLocalRects) {
@@ -621,7 +636,7 @@ class OverlayService : Service() {
                 pendingStartAnchorX = -1
                 pendingStartBottomY = -1
                 activeAnchorBottomY = aBot
-                bottomAnchorUntilMs = System.currentTimeMillis() + 1400L
+                bottomAnchorUntilMs = android.os.SystemClock.uptimeMillis() + 1400L
                 x = if (aX >= 0) clampX(aX) else ((sw - fixedWidthPx) / 2).coerceAtLeast(dp(8))
                 y = clampY(aBot - dp(94))
             } else {
@@ -647,7 +662,7 @@ class OverlayService : Service() {
                 val newH = bottom - top
                 val oldH = oldBottom - oldTop
                 if (newH > 0 && newH != oldH && activeAnchorBottomY > 0 && !isDragging &&
-                    System.currentTimeMillis() <= bottomAnchorUntilMs
+                    android.os.SystemClock.uptimeMillis() <= bottomAnchorUntilMs
                 ) {
                     val lp = overlayParams ?: return@addOnLayoutChangeListener
                     val ny = clampY(activeAnchorBottomY - newH)
@@ -1103,24 +1118,31 @@ class OverlayService : Service() {
         return r.intersects(minOf(x1, x2), minOf(y1, y2), maxOf(x1, x2) + 1, maxOf(y1, y2) + 1)
     }
 
-    fun setPassThrough(passThrough: Boolean) {
-        val apply = Runnable {
-            val view = overlayView ?: return@Runnable
-            val lp = overlayParams ?: return@Runnable
-            if (!view.isAttachedToWindow) return@Runnable
-            if (passThrough && (isDragging || isEditingGoal)) return@Runnable
-            val currentlyPass = (lp.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) != 0
-            if (currentlyPass == passThrough) return@Runnable
-            try {
-                lp.flags = if (passThrough) {
-                    lp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-                } else {
-                    lp.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
-                }
-                windowManager.updateViewLayout(view, lp)
-            } catch (_: Exception) {}
+    private fun applyPassThroughOnMain(passThrough: Boolean): Boolean {
+        val view = overlayView ?: return false
+        val lp = overlayParams ?: return false
+        if (!view.isAttachedToWindow) return false
+        if (passThrough) {
+            if (isDragging || isEditingGoal) return false
+            passThroughCount++
+        } else {
+            passThroughCount = (passThroughCount - 1).coerceAtLeast(0)
+            if (passThroughCount > 0) return false
         }
-        if (Looper.myLooper() == Looper.getMainLooper()) apply.run() else mainHandler.post(apply)
+        val wantPass = passThroughCount > 0
+        val currentlyPass = (lp.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) != 0
+        if (currentlyPass == wantPass) return false
+        return try {
+            lp.flags = if (wantPass) lp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+            else lp.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+            windowManager.updateViewLayout(view, lp)
+            true
+        } catch (_: Exception) { false }
+    }
+
+    fun setPassThrough(passThrough: Boolean) {
+        if (Looper.myLooper() == Looper.getMainLooper()) applyPassThroughOnMain(passThrough)
+        else mainHandler.post { applyPassThroughOnMain(passThrough) }
     }
 
     suspend fun setHiddenForCapture(hidden: Boolean) {
@@ -1158,28 +1180,8 @@ class OverlayService : Service() {
     }
 
     suspend fun setPassThroughSync(passThrough: Boolean) {
-        val changed = withContext(Dispatchers.Main) {
-            val view = overlayView ?: return@withContext false
-            val lp = overlayParams ?: return@withContext false
-            if (!view.isAttachedToWindow) return@withContext false
-            if (passThrough && (isDragging || isEditingGoal)) return@withContext false
-            val currentlyPass = (lp.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) != 0
-            if (currentlyPass == passThrough) return@withContext false
-            try {
-                lp.flags = if (passThrough) {
-                    lp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-                } else {
-                    lp.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
-                }
-                windowManager.updateViewLayout(view, lp)
-                true
-            } catch (_: Exception) {
-                false
-            }
-        }
-        if (passThrough && changed) {
-            delay(35L)
-        }
+        val changed = withContext(Dispatchers.Main) { applyPassThroughOnMain(passThrough) }
+        if (passThrough && changed) delay(35L)
     }
 
     private fun setOverlayFocusable(focusable: Boolean) {
@@ -1189,6 +1191,7 @@ class OverlayService : Service() {
         val currentlyNotFocusable = (lp.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) != 0
         if (currentlyNotFocusable == !focusable) return
         try {
+            if (focusable) passThroughCount = 0
             lp.flags = if (focusable) {
                 (lp.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()) and
                     WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
@@ -1215,15 +1218,18 @@ class OverlayService : Service() {
     override fun onDestroy() {
         autoStopJob?.cancel()
         closeGoalEditorFn?.invoke(false)
-        instance = null
+        if (instance === this) instance = null
+        passThroughCount = 0
+        mainHandler.removeCallbacksAndMessages(null)
         settleAnimator?.cancel()
         Choreographer.getInstance().removeFrameCallback(frameCallback)
         scope.cancel()
         overlayView?.let {
             if (it.isAttachedToWindow) {
-                windowManager.removeView(it)
+                try { windowManager.removeView(it) } catch (_: Exception) {}
             }
         }
+        overlayView = null
         super.onDestroy()
     }
 
@@ -1255,7 +1261,7 @@ class OverlayService : Service() {
             pendingStartBottomY = -1
             pendingStartAnchorX = -1
             activeAnchorBottomY = aBot
-            bottomAnchorUntilMs = System.currentTimeMillis() + 1400L
+            bottomAnchorUntilMs = android.os.SystemClock.uptimeMillis() + 1400L
             val v = overlayView
             val lp = overlayParams
             if (v != null && lp != null && v.isAttachedToWindow) {

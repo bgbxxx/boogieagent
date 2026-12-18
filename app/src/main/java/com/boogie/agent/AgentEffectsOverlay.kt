@@ -20,6 +20,7 @@ class AgentEffectsOverlay(private val context: Context) {
     @Volatile private var attached = false
     @Volatile private var active = false
     @Volatile private var screenshotHidden = false
+    @Volatile private var destroyed = false
     @Volatile private var normAnchors: List<PointF> = emptyList()
 
     fun isShowing(): Boolean = attached && active && !screenshotHidden
@@ -90,9 +91,11 @@ class AgentEffectsOverlay(private val context: Context) {
     }
 
     fun destroy() {
+        destroyed = true
         active = false
         normAnchors = emptyList()
-        mainHandler.post { detachNow() }
+        mainHandler.removeCallbacksAndMessages(null)
+        if (Looper.myLooper() == Looper.getMainLooper()) detachNow() else mainHandler.post { detachNow() }
     }
 
     private fun generateStarField(count: Int): List<PointF> {
@@ -124,6 +127,7 @@ class AgentEffectsOverlay(private val context: Context) {
     }
 
     private fun ensureAttached() {
+        if (destroyed) return
         if (attached && effectView != null) {
             effectView?.visibility = View.VISIBLE
             return
@@ -216,6 +220,9 @@ class AgentEffectsOverlay(private val context: Context) {
         private var baseHue = 275f
         private var baseSat = 0.65f
         private var baseLight = 0.72f
+        private var primaryBright = Color.WHITE
+        private var primaryCore = Color.WHITE
+        private var primaryGlow = Color.WHITE
         private var sweepColors = IntArray(6)
         private var sweepShader: SweepGradient? = null
         private val shaderMatrix = Matrix()
@@ -266,6 +273,9 @@ class AgentEffectsOverlay(private val context: Context) {
             val c4 = hslToColor((baseHue + 6f) % 360f, (baseSat * 0.78f).coerceAtLeast(0.28f), (baseLight + 0.16f).coerceAtMost(0.96f))
             val c5 = hslToColor((baseHue - 10f + 360f) % 360f, (baseSat + 0.12f).coerceAtMost(1f), (baseLight - 0.06f).coerceAtLeast(0.42f))
             sweepColors = intArrayOf(c1, c2, c3, c4, c5, c1)
+            primaryBright = hslToColor(baseHue, (baseSat + 0.12f).coerceAtMost(1f), (baseLight + 0.14f).coerceAtMost(0.95f))
+            primaryCore = hslToColor(baseHue, 0.18f, 0.98f)
+            primaryGlow = hslToColor((baseHue + 10f) % 360f, (baseSat + 0.18f).coerceAtMost(1f), (baseLight + 0.08f).coerceAtMost(0.92f))
             sweepShader = null
         }
 
@@ -438,6 +448,11 @@ class AgentEffectsOverlay(private val context: Context) {
             updateCornerRadius()
         }
 
+        override fun onDetachedFromWindow() {
+            removeCallbacks(releaseDimRunnable)
+            super.onDetachedFromWindow()
+        }
+
         private fun updateCornerRadius() {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 try {
@@ -538,9 +553,6 @@ class AgentEffectsOverlay(private val context: Context) {
                 canvas.drawRoundRect(rectF, edgeR, edgeR, borderPaint)
             }
 
-            val primaryBright = hslToColor(baseHue, (baseSat + 0.12f).coerceAtMost(1f), (baseLight + 0.14f).coerceAtMost(0.95f))
-            val primaryCore = hslToColor(baseHue, 0.18f, 0.98f)
-            val primaryGlow = hslToColor((baseHue + 10f) % 360f, (baseSat + 0.18f).coerceAtMost(1f), (baseLight + 0.08f).coerceAtMost(0.92f))
 
             // 2. Свайпы
             val swipeIt = swipes.iterator()
@@ -636,7 +648,7 @@ class AgentEffectsOverlay(private val context: Context) {
                         val raw = (el.toFloat() / s.flightDurMs.toFloat()).coerceIn(0f, 1f)
                         val headT = 1f - (1f - raw) * (1f - raw) * (1f - raw)
                         val tailT = (raw * raw * 0.72f).coerceIn(0f, headT)
-                        evalQuad(s, headT).let { s.curX = it.first; s.curY = it.second }
+                        s.curX = evalQuadX(s, headT); s.curY = evalQuadY(s, headT)
                         drawStarTrail(canvas, s, tailT, headT, 0.95f, primaryBright, primaryCore)
                         activeScale = 0.65f + 0.42f * headT
                         starAlphaMul = 1f
@@ -684,7 +696,7 @@ class AgentEffectsOverlay(private val context: Context) {
                         val raw = (el.toFloat() / s.flightDurMs.toFloat()).coerceIn(0f, 1f)
                         val headT = 1f - (1f - raw) * (1f - raw) * (1f - raw)
                         val tailT = (raw * raw * 0.78f).coerceIn(0f, headT)
-                        evalQuad(s, headT).let { s.curX = it.first; s.curY = it.second }
+                        s.curX = evalQuadX(s, headT); s.curY = evalQuadY(s, headT)
                         drawStarTrail(canvas, s, tailT, headT, 0.52f * (1f - raw * 0.5f), primaryBright, primaryCore)
                         activeScale = 1.02f - (1.02f - 0.62f * s.sizeMul) * headT
                         starAlphaMul = 0.88f
@@ -723,11 +735,14 @@ class AgentEffectsOverlay(private val context: Context) {
             }
         }
 
-        private fun evalQuad(s: StarCursor, t: Float): Pair<Float, Float> {
+        private fun evalQuadX(s: StarCursor, t: Float): Float {
             val u = 1f - t
-            val px = u * u * s.fx1 + 2f * u * t * s.fcx + t * t * s.fx2
-            val py = u * u * s.fy1 + 2f * u * t * s.fcy + t * t * s.fy2
-            return px to py
+            return u * u * s.fx1 + 2f * u * t * s.fcx + t * t * s.fx2
+        }
+
+        private fun evalQuadY(s: StarCursor, t: Float): Float {
+            val u = 1f - t
+            return u * u * s.fy1 + 2f * u * t * s.fcy + t * t * s.fy2
         }
 
         private fun drawStarTrail(
@@ -740,13 +755,14 @@ class AgentEffectsOverlay(private val context: Context) {
             core: Int
         ) {
             if (headT - tailT <= 0.01f || strength <= 0.02f) return
-            val (tx, ty) = evalQuad(s, tailT)
-            val (hx, hy) = evalQuad(s, headT)
+            val tx = evalQuadX(s, tailT); val ty = evalQuadY(s, tailT)
+            val hx = evalQuadX(s, headT); val hy = evalQuadY(s, headT)
             flightPath.reset()
             val steps = 12
             for (i in 0..steps) {
-                val p = evalQuad(s, tailT + (headT - tailT) * (i.toFloat() / steps))
-                if (i == 0) flightPath.moveTo(p.first, p.second) else flightPath.lineTo(p.first, p.second)
+                val tt = tailT + (headT - tailT) * (i.toFloat() / steps)
+                val px = evalQuadX(s, tt); val py = evalQuadY(s, tt)
+                if (i == 0) flightPath.moveTo(px, py) else flightPath.lineTo(px, py)
             }
             val tailCol = Color.argb(0, Color.red(bright), Color.green(bright), Color.blue(bright))
             val glowCol = Color.argb((strength * 140f).toInt().coerceIn(0, 255), Color.red(bright), Color.green(bright), Color.blue(bright))

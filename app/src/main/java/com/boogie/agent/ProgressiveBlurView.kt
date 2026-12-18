@@ -171,6 +171,7 @@ class ElasticScrollView(ctx: Context) : ScrollView(ctx) {
 
     override fun onDetachedFromWindow() {
         settleAnim?.cancel()
+        if (overPullPx != 0f) applyOverPull(0f)
         super.onDetachedFromWindow()
     }
 }
@@ -228,9 +229,16 @@ class ProgressiveBlurView(
         }
     }
 
+    @SuppressLint("NewApi")
     override fun onDetachedFromWindow() {
         removeCallbacks(deferredInvalidate)
         pendingInvalidate = false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            (sourceNodeObj as? RenderNode)?.discardDisplayList()
+            (band1NodeObj as? RenderNode)?.discardDisplayList()
+            (band2NodeObj as? RenderNode)?.discardDisplayList()
+            (band3NodeObj as? RenderNode)?.discardDisplayList()
+        }
         super.onDetachedFromWindow()
     }
 
@@ -352,24 +360,21 @@ class ProgressiveBlurView(
                     val sy = sourceView.scaleY
 
                     val rec = src.beginRecording(capW, capH)
-                    rec.drawColor(tintColor)
-                    rec.scale(0.5f, 0.5f)
-                    rec.translate(dx, dy + yShift)
-                    if (sx != 1f || sy != 1f) {
-                        rec.scale(sx, sy)
-                    }
-                    obs?.isCapturingBlurSource = true
                     try {
+                        rec.drawColor(tintColor)
+                        rec.scale(0.5f, 0.5f)
+                        rec.translate(dx, dy + yShift)
+                        if (sx != 1f || sy != 1f) rec.scale(sx, sy)
+                        obs?.isCapturingBlurSource = true
                         sourceView.draw(rec)
                     } finally {
                         obs?.isCapturingBlurSource = false
+                        src.endRecording()
                     }
-                    src.endRecording()
 
                     fun drawBlurBand(node: RenderNode, maskPaint: Paint) {
                         val bRec = node.beginRecording(capW, capH)
-                        bRec.drawRenderNode(src)
-                        node.endRecording()
+                        try { bRec.drawRenderNode(src) } finally { node.endRecording() }
                         val save = canvas.saveLayer(0f, 0f, w.toFloat(), h.toFloat(), null)
                         canvas.save()
                         if (yShift != 0f) canvas.translate(0f, -yShift)
