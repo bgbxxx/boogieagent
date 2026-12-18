@@ -156,7 +156,8 @@ object AssistMorphAnimator {
         }
 
         val argb = ArgbEvaluator()
-        ValueAnimator.ofFloat(0f, 1f).apply {
+        var wasCanceled = false
+        val morphAnim = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = 350L
             interpolator = PathInterpolator(0.22f, 1f, 0.36f, 1f)
             addUpdateListener { anim ->
@@ -194,11 +195,23 @@ object AssistMorphAnimator {
                 }
             }
             addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationCancel(animation: Animator) {
+                    wasCanceled = true
+                }
                 override fun onAnimationEnd(animation: Animator) {
-                    onMorphed(targetL.toInt(), dockBottom)
+                    if (!wasCanceled && rootFrame.isAttachedToWindow) {
+                        onMorphed(targetL.toInt(), dockBottom)
+                    }
                 }
             })
-            start()
         }
+        stage.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) {}
+            override fun onViewDetachedFromWindow(v: View) {
+                wasCanceled = true
+                morphAnim.cancel()
+            }
+        })
+        morphAnim.start()
     }
 }

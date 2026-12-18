@@ -1022,16 +1022,20 @@ class MainActivity : AppCompatActivity() {
 
     private fun updateSendButtonVisibility(show: Boolean) {
         if (show) {
-            if (runBtn.visibility != View.VISIBLE) {
-                runBtn.animate().cancel()
+            val targetAlpha = if (isChatStreaming) 0.5f else 1f
+            val wasHidden = runBtn.visibility != View.VISIBLE
+            runBtn.animate().cancel()
+            if (wasHidden) {
                 runBtn.visibility = View.VISIBLE
                 runBtn.scaleX = 0.55f
                 runBtn.scaleY = 0.55f
                 runBtn.alpha = 0f
+            }
+            if (wasHidden || runBtn.alpha < targetAlpha - 0.02f || runBtn.scaleX < 0.98f) {
                 runBtn.animate()
                     .scaleX(1f)
                     .scaleY(1f)
-                    .alpha(if (isChatStreaming) 0.5f else 1f)
+                    .alpha(targetAlpha)
                     .setDuration(210L)
                     .setInterpolator(OvershootInterpolator(1.25f))
                     .start()
@@ -1511,6 +1515,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        focusBlurAnimator?.cancel()
+        focusBlurAnimator = null
+        activeTypewriter?.cancel()
         cancelActiveChatStream()
         super.onDestroy()
     }

@@ -104,6 +104,25 @@ class SettingsActivity : AppCompatActivity() {
             setMeasuredDimension((56f * d).toInt(), (32f * d).toInt())
         }
 
+        override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+            super.onSizeChanged(w, h, oldw, oldh)
+            if (h > 0) {
+                val pad = 1.0f * d
+                trackDepthPaint.shader = LinearGradient(
+                    0f, pad, 0f, h - pad,
+                    intArrayOf(Color.argb(42, 0, 0, 0), Color.argb(0, 0, 0, 0), Color.argb(18, 255, 255, 255)),
+                    floatArrayOf(0f, 0.42f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+            }
+        }
+
+        override fun onDetachedFromWindow() {
+            animator?.cancel()
+            animator = null
+            super.onDetachedFromWindow()
+        }
+
         override fun onDraw(canvas: Canvas) {
             val w = width.toFloat()
             val h = height.toFloat()
@@ -124,16 +143,6 @@ class SettingsActivity : AppCompatActivity() {
             canvas.drawRoundRect(trackRect, radius, radius, trackFillPaint)
 
             // Лёгкая внутренняя тень трека сверху вниз для мягкой глубины
-            trackDepthPaint.shader = LinearGradient(
-                0f, trackRect.top, 0f, trackRect.bottom,
-                intArrayOf(
-                    Color.argb(42, 0, 0, 0),
-                    Color.argb(0, 0, 0, 0),
-                    Color.argb(18, 255, 255, 255)
-                ),
-                floatArrayOf(0f, 0.42f, 1f),
-                Shader.TileMode.CLAMP
-            )
             canvas.drawRoundRect(trackRect, radius, radius, trackDepthPaint)
 
             // Чёткий тёмный контур по краю трека (как на референсе)
@@ -703,6 +712,7 @@ class SettingsActivity : AppCompatActivity() {
                 isEnabled = false
                 ModelScanner.scanAsync(prefs, prefs.activeProvider) { models, err ->
                     runOnUiThread {
+                        if (isFinishing || isDestroyed) return@runOnUiThread
                         text = "Сканировать модели"
                         isEnabled = true
                         refreshScannedCountBtn()
@@ -1013,8 +1023,10 @@ class SettingsActivity : AppCompatActivity() {
                 text = "Проверяю GitHub Releases..."
                 isEnabled = false
                 UpdateChecker.checkAndShow(this@SettingsActivity) {
-                    text = "Проверить обновления (v${BuildConfig.VERSION_NAME})"
-                    isEnabled = true
+                    if (!isFinishing && !isDestroyed) {
+                        text = "Проверить обновления (v${BuildConfig.VERSION_NAME})"
+                        isEnabled = true
+                    }
                 }
             }
         }
@@ -1376,7 +1388,7 @@ class SettingsActivity : AppCompatActivity() {
 
     private fun applySpringTouch(view: View) {
         view.setOnTouchListener { v, event ->
-            when (event.action) {
+            when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     v.animate().scaleX(0.96f).scaleY(0.96f)
                         .setInterpolator(DecelerateInterpolator(1.8f)).setDuration(105).start()
