@@ -678,9 +678,11 @@ $chatStyleRule
         if (stepsArr != null && stepsArr.length() > 0) {
             for (i in 0 until stepsArr.length()) {
                 val item = stepsArr.optJSONObject(i) ?: continue
+                val actName = item.optString("action", "").trim()
+                if (actName.isEmpty()) continue
                 actionsList.add(
                     AgentAction(
-                        action = item.optString("action", "done"),
+                        action = actName,
                         nodeId = item.optString("nodeId", ""),
                         packageName = item.optString("packageName", ""),
                         hour = item.optInt("hour", -1),
@@ -699,9 +701,10 @@ $chatStyleRule
                 )
             }
         } else {
-            actionsList.add(
+            val singleAct = parsed.optString("action", "").trim()
+            if (singleAct.isNotEmpty()) actionsList.add(
                 AgentAction(
-                    action = parsed.optString("action", "done"),
+                    action = singleAct,
                     nodeId = parsed.optString("nodeId", ""),
                     packageName = parsed.optString("packageName", ""),
                     hour = parsed.optInt("hour", -1),

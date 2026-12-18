@@ -1083,6 +1083,8 @@ object GeminiChatClient {
                                             }
                                         }
                                     }
+                                } catch (ce: CancellationException) {
+                                    throw ce
                                 } catch (_: Exception) {
                                     break
                                 } finally {
@@ -1336,6 +1338,11 @@ object GeminiChatClient {
         }
     }
 
+    private val FENCE_LINE_REGEX = Regex("""(?m)^\s*```""")
+    private val HR_DASH_REGEX = Regex("^[-—–]{3,}\$")
+    private val BULLET_STAR_REGEX = Regex("""^\s*\*\s+""")
+    private val UNESCAPED_STAR_REGEX = Regex("""(?<!\\)\*""")
+
     private fun looksTruncatedReply(
         text: String,
         finishReason: String,
@@ -1346,18 +1353,19 @@ object GeminiChatClient {
         val t = text.trimEnd()
         if (streamBroken && t.length >= 250) return true
         if (t.length < 450) return false
-        val fenceCount = Regex("""(?m)^\s*```""").findAll(t).count()
+        val fenceCount = FENCE_LINE_REGEX.findAll(t).count()
         if (fenceCount % 2 == 1) return true
+        if (!streamBroken && (fr == "STOP" || fr == "END_TURN")) return false
         val last = t.last()
         val lastLine = t.substringAfterLast('\n').trimEnd()
         if (last in charArrayOf('[', '(', '{', '«', ',', '\\', '/')) {
             return true
         }
-        if ((last == '-' || last == '—' || last == '–') && !lastLine.matches(Regex("^[-—–]{3,}\$"))) {
+        if ((last == '-' || last == '—' || last == '–') && !lastLine.matches(HR_DASH_REGEX)) {
             return true
         }
-        val lineNoBullet = lastLine.replaceFirst(Regex("""^\s*\*\s+"""), "")
-        val unescapedStars = Regex("""(?<!\\)\*""").findAll(lineNoBullet).count()
+        val lineNoBullet = lastLine.replaceFirst(BULLET_STAR_REGEX, "")
+        val unescapedStars = UNESCAPED_STAR_REGEX.findAll(lineNoBullet).count()
         if (unescapedStars % 2 == 1) return true
         if (t.length >= 900 && last.isLetterOrDigit()) {
             return true
@@ -1402,7 +1410,7 @@ object GeminiChatClient {
         var lastFinish = initialFinishReason
         var lastBroken = initialStreamBroken
         var contStep = 0
-        while (contStep < 3 && looksTruncatedReply(combined, lastFinish, lastBroken)) {
+        while (currentCoroutineContext().isActive && contStep < 3 && looksTruncatedReply(combined, lastFinish, lastBroken)) {
             contStep++
             val why = lastFinish.ifEmpty { if (lastBroken) "SSE_EOF" else "HEURISTIC" }
             log("[CHAT-CONT] ответ оборван ($why, ${combined.length} симв.) — дописываю часть ${contStep + 1}/4...")
@@ -1437,7 +1445,7 @@ object GeminiChatClient {
             combined = updated
             lastFinish = nextPart.finishReason
             lastBroken = nextPart.streamBroken
-            onDelta(sanitizeStreamingReply(combined))
+            withContext(Dispatchers.Main) { onDelta(sanitizeStreamingReply(combined)) }
         }
         return combined
     }
