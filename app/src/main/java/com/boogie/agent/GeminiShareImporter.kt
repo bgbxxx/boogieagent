@@ -50,13 +50,17 @@ object GeminiShareImporter {
         RegexOption.IGNORE_CASE
     )
 
-    private val httpClient = OkHttpClient.Builder()
+    private val httpClient = GeminiKeyValidator.sharedHttpClient.newBuilder()
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(35, TimeUnit.SECONDS)
         .callTimeout(45, TimeUnit.SECONDS)
         .followRedirects(true)
         .followSslRedirects(true)
         .build()
+
+    private val OG_TITLE_REGEX = Regex("""<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+    private val HTML_TITLE_REGEX = Regex("""<title[^>]*>([^<]+)</title>""", RegexOption.IGNORE_CASE)
+    private val TITLE_WS_REGEX = Regex("\\s+")
 
     fun extractShareUrl(raw: String): String? {
         val m = SHARE_URL_REGEX.find(raw.trim()) ?: return null
@@ -115,36 +119,36 @@ object GeminiShareImporter {
                 .get()
                 .build()
 
-            httpClient.newCall(req).execute().use { resp ->
+            GeminiKeyValidator.executeCancellable(httpClient, req) { resp ->
                 val finalUrl = resp.request.url.toString()
                 val code = resp.code
                 val html = resp.body?.string().orEmpty()
                 val low = html.lowercase()
 
                 if (finalUrl.contains("/sorry", ignoreCase = true) || low.contains("unusual traffic") || low.contains("подозрительный трафик")) {
-                    return@withContext HttpOutcome(resolvedUrl = finalUrl, hitSorryPage = true)
+                    return@executeCancellable HttpOutcome(resolvedUrl = finalUrl, hitSorryPage = true)
                 }
                 if (code == 404) {
-                    return@withContext HttpOutcome(fatalError = "Чат по ссылке не найден (HTTP 404) — возможно, доступ закрыт")
+                    return@executeCancellable HttpOutcome(fatalError = "Чат по ссылке не найден (HTTP 404) — возможно, доступ закрыт")
                 }
                 if (code == 403 && (low.contains("not available in your country") || low.contains("isn't available in your country") || low.contains("unsupported region"))) {
-                    return@withContext HttpOutcome(fatalError = "Gemini недоступен в этом регионе — включи VPN/прокси")
+                    return@executeCancellable HttpOutcome(fatalError = "Gemini недоступен в этом регионе — включи VPN/прокси")
                 }
                 if (finalUrl.contains("accounts.google.com", ignoreCase = true)) {
-                    return@withContext HttpOutcome(fatalError = "Ссылка требует входа в Google — убедись, что чат опубликован как публичная ссылка")
+                    return@executeCancellable HttpOutcome(fatalError = "Ссылка требует входа в Google — убедись, что чат опубликован как публичная ссылка")
                 }
                 if (low.contains("not available in your country") || low.contains("isn't available in your country") || low.contains("недоступно в вашей стране")) {
-                    return@withContext HttpOutcome(fatalError = "Gemini недоступен в этом регионе — включи VPN/прокси")
+                    return@executeCancellable HttpOutcome(fatalError = "Gemini недоступен в этом регионе — включи VPN/прокси")
                 }
                 if (!resp.isSuccessful || html.isBlank()) {
-                    return@withContext HttpOutcome(resolvedUrl = finalUrl)
+                    return@executeCancellable HttpOutcome(resolvedUrl = finalUrl)
                 }
 
                 val title = extractHtmlTitle(html)
                 val parsed = parseAfInitDataCallbacks(html)
                 if (parsed.isNotEmpty()) {
                     val chat = buildImportedChat(title, parsed, finalUrl, method = "HTTP/SSR")
-                    return@withContext HttpOutcome(chat = chat, resolvedUrl = finalUrl)
+                    return@executeCancellable HttpOutcome(chat = chat, resolvedUrl = finalUrl)
                 }
                 HttpOutcome(resolvedUrl = finalUrl)
             }
@@ -158,10 +162,8 @@ object GeminiShareImporter {
     }
 
     private fun extractHtmlTitle(html: String): String {
-        val og = Regex("""<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
-            .find(html)?.groupValues?.getOrNull(1)
-            ?: Regex("""<title[^>]*>([^<]+)</title>""", RegexOption.IGNORE_CASE)
-                .find(html)?.groupValues?.getOrNull(1)
+        val og = OG_TITLE_REGEX.find(html)?.groupValues?.getOrNull(1)
+            ?: HTML_TITLE_REGEX.find(html)?.groupValues?.getOrNull(1)
             ?: ""
         return cleanTitle(decodeHtmlEntities(og))
     }
@@ -459,6 +461,7 @@ object GeminiShareImporter {
 
         try {
             withContext(Dispatchers.Main) {
+                if (activity.isFinishing || activity.isDestroyed) return@withContext
                 val cm = CookieManager.getInstance()
                 cm.setAcceptCookie(true)
                 cm.setCookie("https://google.com", "$CONSENT_COOKIE; path=/; domain=.google.com")
@@ -473,6 +476,9 @@ object GeminiShareImporter {
                     settings.cacheMode = WebSettings.LOAD_DEFAULT; settings.userAgentString = DESKTOP_UA
                     cm.setAcceptThirdPartyCookies(this, true)
                     webViewClient = object : WebViewClient() {
+                        override fun onPageStarted(view: WebView?, startUrl: String?, favicon: android.graphics.Bitmap?) {
+                            mainFrameErr.set(null)
+                        }
                         override fun onPageFinished(view: WebView?, loadedUrl: String?) { pageFinished.set(true) }
                         override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
                             if (request?.isForMainFrame == true) mainFrameErr.set(error?.description?.toString() ?: "Ошибка загрузки страницы")
@@ -489,11 +495,14 @@ object GeminiShareImporter {
 
             var bestTitle = ""; var bestMessages = emptyList<Pair<String, String>>()
             var lastTotalChars = -1; var stableTicks = 0; var consentTicks = 0; var scrollSteps = 0
+            if (webViewRef.get() == null) return Result.failure(Exception("Экран импорта закрыт"))
             var everHitCaptcha = false
-            var deadlineMs = System.currentTimeMillis() + 45_000L
+            var deadlineMs = android.os.SystemClock.uptimeMillis() + 45_000L
 
-            while (currentCoroutineContext().isActive && System.currentTimeMillis() < deadlineMs) {
+            while (currentCoroutineContext().isActive && android.os.SystemClock.uptimeMillis() < deadlineMs) {
+                if (activity.isFinishing || activity.isDestroyed) break
                 delay(if (captchaVisible) 900L else 700L)
+                if (activity.isFinishing || activity.isDestroyed) break
                 val wv = webViewRef.get() ?: break
                 val err = mainFrameErr.get()
                 if (err != null && bestMessages.isEmpty() && !captchaVisible) {
@@ -514,7 +523,7 @@ object GeminiShareImporter {
                     "login" -> return Result.failure(Exception("Ссылка требует входа в аккаунт — сделай ссылку публичной в Gemini"))
                     "captcha" -> {
                         val hasWidget = obj.optBoolean("hasCaptcha", false)
-                        if (!everHitCaptcha) { everHitCaptcha = true; deadlineMs = System.currentTimeMillis() + 120_000L }
+                        if (!everHitCaptcha) { everHitCaptcha = true; deadlineMs = android.os.SystemClock.uptimeMillis() + 120_000L }
                         if (webViewHost != null) {
                             setInteractiveMode(true)
                             onProgress(if (hasWidget) "Пройди капчу Google ниже — импорт продолжится сам" else "Google заблокировал IP (sorry/index). Смени узел VPN/прокси или пройди проверку ниже")
@@ -535,7 +544,7 @@ object GeminiShareImporter {
 
                 if (captchaVisible) {
                     setInteractiveMode(false)
-                    deadlineMs = System.currentTimeMillis() + 45_000L
+                    deadlineMs = android.os.SystemClock.uptimeMillis() + 45_000L
                     onProgress("Проверка пройдена! Загружаю сообщения...")
                 }
 
@@ -561,8 +570,8 @@ object GeminiShareImporter {
                         } else {
                             stableTicks = 0; lastTotalChars = totalChars; bestMessages = merged
                             onProgress("Найдено сообщений: ${merged.size}" + if (scrolledMore) " (прокручиваю...)" else "")
-                            if (deadlineMs - System.currentTimeMillis() < 12_000L && scrollSteps < 60) {
-                                deadlineMs = System.currentTimeMillis() + 12_000L
+                            if (deadlineMs - android.os.SystemClock.uptimeMillis() < 12_000L && scrollSteps < 60) {
+                                deadlineMs = android.os.SystemClock.uptimeMillis() + 12_000L
                             }
                         }
                         if (!scrolledMore && ((pageFinished.get() && stableTicks >= 2) || stableTicks >= 3)) break
@@ -581,6 +590,9 @@ object GeminiShareImporter {
                 if (captchaVisible) onCaptchaModeChanged(false)
                 webViewRef.getAndSet(null)?.let { wv ->
                     try { wv.stopLoading() } catch (_: Exception) {}
+                    try { wv.loadUrl("about:blank") } catch (_: Exception) {}
+                    try { wv.clearHistory() } catch (_: Exception) {}
+                    try { wv.removeAllViews() } catch (_: Exception) {}
                     try { (wv.parent as? ViewGroup)?.removeView(wv) } catch (_: Exception) {}
                     try { wv.destroy() } catch (_: Exception) {}
                 }
@@ -621,7 +633,7 @@ object GeminiShareImporter {
         }
         val title = rawTitle.ifBlank {
             val firstUser = msgs.firstOrNull { it.role == "user" }?.body
-                ?.replace("\n", " ")?.replace(Regex("\\s+"), " ")?.trim().orEmpty()
+                ?.replace("\n", " ")?.replace(TITLE_WS_REGEX, " ")?.trim().orEmpty()
             if (firstUser.length > 38) firstUser.take(38) + "…" else firstUser.ifEmpty { "Импорт из Gemini" }
         }
         return ImportedGeminiChat(

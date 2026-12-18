@@ -16,9 +16,10 @@ import java.util.concurrent.TimeUnit
 
 object ProviderKeyValidator {
 
-    private val client = OkHttpClient.Builder()
+    private val client = GeminiKeyValidator.sharedHttpClient.newBuilder()
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(16, TimeUnit.SECONDS)
+        .callTimeout(24, TimeUnit.SECONDS)
         .build()
 
     private fun clearProviderBlock(provider: AiProvider, base: String, key: String) {
@@ -71,7 +72,7 @@ object ProviderKeyValidator {
         }
 
         try {
-            client.newCall(reqBuilder.build()).execute().use { resp ->
+            GeminiKeyValidator.executeCancellable(client, reqBuilder.build()) { resp ->
                 val code = resp.code
                 val body = resp.body?.string().orEmpty()
                 val low = body.lowercase()
@@ -96,27 +97,28 @@ object ProviderKeyValidator {
                             if (probeRes.status == KeyCheckStatus.VALID || probeRes.status == KeyCheckStatus.RATE_LIMITED) {
                                 clearProviderBlock(provider, base, clean)
                             }
-                            return@withContext probeRes
-                        }
-                        clearProviderBlock(provider, base, clean)
-                        if (provider == AiProvider.OPENROUTER) {
-                            val isFree = try {
-                                JSONObject(body).optJSONObject("data")?.optBoolean("is_free_tier", true) ?: true
-                            } catch (_: Exception) { true }
-                            KeyValidationResult(
-                                clean,
-                                KeyCheckStatus.VALID,
-                                if (isFree) "OpenRouter OK (Free tier)" else "OpenRouter OK (Paid tier)"
-                            )
+                            probeRes
                         } else {
-                            val cnt = try {
-                                JSONObject(body).optJSONArray("data")?.length() ?: 0
-                            } catch (_: Exception) { 0 }
-                            KeyValidationResult(
-                                clean,
-                                KeyCheckStatus.VALID,
-                                if (cnt > 0) "${provider.shortName} OK • моделей: $cnt" else "${provider.shortName} HTTP 200 OK"
-                            )
+                            clearProviderBlock(provider, base, clean)
+                            if (provider == AiProvider.OPENROUTER) {
+                                val isFree = try {
+                                    JSONObject(body).optJSONObject("data")?.optBoolean("is_free_tier", true) ?: true
+                                } catch (_: Exception) { true }
+                                KeyValidationResult(
+                                    clean,
+                                    KeyCheckStatus.VALID,
+                                    if (isFree) "OpenRouter OK (Free tier)" else "OpenRouter OK (Paid tier)"
+                                )
+                            } else {
+                                val cnt = try {
+                                    JSONObject(body).optJSONArray("data")?.length() ?: 0
+                                } catch (_: Exception) { 0 }
+                                KeyValidationResult(
+                                    clean,
+                                    KeyCheckStatus.VALID,
+                                    if (cnt > 0) "${provider.shortName} OK • моделей: $cnt" else "${provider.shortName} HTTP 200 OK"
+                                )
+                            }
                         }
                     }
                     code == 429 -> {
@@ -161,7 +163,7 @@ object ProviderKeyValidator {
         }
     }
 
-    private fun probeOpenAiChat(provider: AiProvider, base: String, clean: String, model: String): KeyValidationResult {
+    private suspend fun probeOpenAiChat(provider: AiProvider, base: String, clean: String, model: String): KeyValidationResult {
         val payload = JSONObject().apply {
             put("model", model)
             put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", "ok")))
@@ -173,7 +175,7 @@ object ProviderKeyValidator {
             .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
             .build()
         return try {
-            client.newCall(req).execute().use { resp ->
+            GeminiKeyValidator.executeCancellable(client, req) { resp ->
                 val code = resp.code
                 val body = resp.body?.string().orEmpty()
                 val low = body.lowercase()
@@ -190,6 +192,7 @@ object ProviderKeyValidator {
                         val msg = extractErrMsg(body)
                         KeyValidationResult(clean, KeyCheckStatus.INVALID, msg.ifBlank { "Отклонён ${provider.shortName} (HTTP $code)" })
                     }
+                    code in 500..599 -> KeyValidationResult(clean, KeyCheckStatus.NETWORK_ERROR, "${provider.shortName} HTTP $code")
                     else -> KeyValidationResult(clean, KeyCheckStatus.VALID, "${provider.shortName} OK (HTTP $code)")
                 }
             }
@@ -199,7 +202,7 @@ object ProviderKeyValidator {
         }
     }
 
-    private fun validateNvidiaKey(clean: String): KeyValidationResult {
+    private suspend fun validateNvidiaKey(clean: String): KeyValidationResult {
         if (!clean.startsWith("nvapi-")) {
             return KeyValidationResult(clean, KeyCheckStatus.INVALID, "Ключ NVIDIA NIM должен начинаться с nvapi-")
         }
@@ -209,7 +212,7 @@ object ProviderKeyValidator {
                 .header("Authorization", "Bearer $clean")
                 .get()
                 .build()
-            client.newCall(req).execute().use { resp ->
+            GeminiKeyValidator.executeCancellable(client, req) { resp ->
                 if (!resp.isSuccessful) {
                     AiProvider.NVIDIA.defaultModel
                 } else {
@@ -245,7 +248,7 @@ object ProviderKeyValidator {
             .build()
 
         return try {
-            client.newCall(req).execute().use { resp ->
+            GeminiKeyValidator.executeCancellable(client, req) { resp ->
                 val code = resp.code
                 val body = resp.body?.string().orEmpty()
                 val low = body.lowercase()
@@ -290,7 +293,7 @@ object ProviderKeyValidator {
             .get()
             .build()
         try {
-            client.newCall(req).execute().use { resp ->
+            GeminiKeyValidator.executeCancellable(client, req) { resp ->
                 val code = resp.code
                 val body = resp.body?.string().orEmpty()
                 val low = body.lowercase()
@@ -335,9 +338,11 @@ object ProviderKeyValidator {
         prefs: PrefsManager? = null,
         onEach: suspend (KeyValidationResult) -> Unit
     ): List<KeyValidationResult> = coroutineScope {
+        val sem = kotlinx.coroutines.sync.Semaphore(4)
         keys.map { key ->
             async {
-                val res = validateKey(provider, key, prefs)
+                sem.acquire()
+                val res = try { validateKey(provider, key, prefs) } finally { sem.release() }
                 withContext(Dispatchers.Main) { onEach(res) }
                 res
             }

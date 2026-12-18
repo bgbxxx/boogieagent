@@ -7,10 +7,22 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 object ModelScanner {
-    private val client = OkHttpClient.Builder()
+    private val client = GeminiKeyValidator.sharedHttpClient.newBuilder()
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(14, TimeUnit.SECONDS)
+        .callTimeout(22, TimeUnit.SECONDS)
         .build()
+
+    private val TINY_MODEL_REGEX = Regex("""(?:^|[-_/:])(?:0\.\d+b|[1-4](?:\.\d+)?b)(?:$|[-_/:])""")
+    private val LARGE_MODEL_REGEX = Regex("""(?:^|[-_/:])(?:[2-9]\d|\d{3,})b(?:$|[-_/:])""")
+    private val DATE_SUFFIX_REGEX = Regex("""-\d{4}-\d{2}-\d{2}$""")
+
+    private fun sortModels(provider: AiProvider, found: List<String>): List<String> {
+        return found.distinct()
+            .map { it to scoreModel(provider, it) }
+            .sortedWith(compareByDescending<Pair<String, Int>> { it.second }.thenBy { it.first })
+            .map { it.first }
+    }
 
     private val scanExecutor = Executors.newFixedThreadPool(2) { r ->
         Thread(r, "NiobiModelScanner").apply { isDaemon = true }
@@ -26,14 +38,14 @@ object ModelScanner {
     )
 
     private fun isTinyModel(low: String): Boolean {
-        return Regex("""(?:^|[-_/:])(?:0\.\d+b|[1-4](?:\.\d+)?b)(?:$|[-_/:])""").containsMatchIn(low) ||
+        return TINY_MODEL_REGEX.containsMatchIn(low) ||
             low.contains("lfm-") ||
             low.contains("smollm") ||
             low.contains("tinyllama")
     }
 
     private fun isLargeModel(low: String): Boolean {
-        return Regex("""(?:^|[-_/:])(?:[2-9]\d|\d{3,})b(?:$|[-_/:])""").containsMatchIn(low)
+        return LARGE_MODEL_REGEX.containsMatchIn(low)
     }
 
     private fun isImageOnlyOpenAiModel(low: String): Boolean {
@@ -51,16 +63,24 @@ object ModelScanner {
         endpoint: CustomEndpoint,
         onResult: (models: List<String>, error: String?) -> Unit
     ) {
-        scanExecutor.execute {
+        scanExecutor.execute { scanCustomEndpointSync(prefs, endpoint, onResult) }
+    }
+
+    private fun scanCustomEndpointSync(
+        prefs: PrefsManager,
+        endpoint: CustomEndpoint,
+        onResult: (models: List<String>, error: String?) -> Unit
+    ) {
+        run {
             val base = endpoint.normalizedBaseUrl()
             val apiKey = endpoint.apiKey.trim()
             if (base.isEmpty()) {
                 onResult(emptyList(), "Укажи Base URL для «${endpoint.name}»")
-                return@execute
+                return@run
             }
             if (apiKey.length < 4) {
                 onResult(emptyList(), "Нет ключа для «${endpoint.name}»")
-                return@execute
+                return@run
             }
             try {
                 val req = Request.Builder()
@@ -79,7 +99,8 @@ object ModelScanner {
                         onResult(emptyList(), err)
                         return@use
                     }
-                    val arr = JSONObject(body).optJSONArray("data")
+                    val rootObj = JSONObject(body)
+                    val arr = rootObj.optJSONArray("data") ?: rootObj.optJSONArray("models")
                     if (arr == null) {
                         onResult(emptyList(), "Пустой ответ API")
                         return@use
@@ -93,9 +114,7 @@ object ModelScanner {
                         if (isImageOnlyOpenAiModel(low)) continue
                         found.add(id)
                     }
-                    val sorted = found.distinct().sortedWith(
-                        compareByDescending<String> { scoreModel(AiProvider.CUSTOM, it) }.thenBy { it }
-                    ).take(60)
+                    val sorted = sortModels(AiProvider.CUSTOM, found).take(60)
                     if (sorted.isNotEmpty()) {
                         val latest = prefs.getCustomEndpoints().firstOrNull { it.id == endpoint.id } ?: endpoint
                         prefs.upsertCustomEndpoint(latest.copy(scannedModels = sorted))
@@ -122,7 +141,7 @@ object ModelScanner {
                     if (provider == AiProvider.CUSTOM) {
                         val ep = prefs.getActiveCustomEndpoint()
                         if (ep != null) {
-                            scanCustomEndpointAsync(prefs, ep, onResult)
+                            scanCustomEndpointSync(prefs, ep, onResult)
                         } else {
                             onResult(emptyList(), "Сначала добавь слот в «Свой API»")
                         }
@@ -184,9 +203,7 @@ object ModelScanner {
                         if (excludedCommon.any { low.contains(it) }) continue
                         found.add(name)
                     }
-                    val sorted = found.distinct().sortedWith(
-                        compareByDescending<String> { scoreModel(AiProvider.GEMINI, it) }.thenBy { it }
-                    )
+                    val sorted = sortModels(AiProvider.GEMINI, found)
                     if (sorted.isNotEmpty()) {
                         prefs.setScannedModelsList(AiProvider.GEMINI, sorted)
                         onResult(sorted, null)
@@ -235,7 +252,8 @@ object ModelScanner {
                         }
                         return@use
                     }
-                    val arr = JSONObject(body).optJSONArray("data")
+                    val rootObj = JSONObject(body)
+                    val arr = rootObj.optJSONArray("data") ?: rootObj.optJSONArray("models")
                     if (arr == null) {
                         lastErr = "Пустой ответ API"
                         return@use
@@ -274,9 +292,7 @@ object ModelScanner {
                         }
                         found.add(id)
                     }
-                    val sortedAll = found.distinct().sortedWith(
-                        compareByDescending<String> { scoreModel(provider, it) }.thenBy { it }
-                    )
+                    val sortedAll = sortModels(provider, found)
                     val sorted = if (provider == AiProvider.OPENROUTER || provider == AiProvider.NVIDIA || provider == AiProvider.CUSTOM) {
                         sortedAll.take(60)
                     } else {
@@ -334,9 +350,7 @@ object ModelScanner {
                             found.add(id)
                         }
                     }
-                    val sorted = found.distinct().sortedWith(
-                        compareByDescending<String> { scoreModel(provider, it) }.thenBy { it }
-                    )
+                    val sorted = sortModels(provider, found)
                     if (sorted.isNotEmpty()) {
                         prefs.setScannedModelsList(provider, sorted)
                         onResult(sorted, null)
@@ -443,7 +457,7 @@ object ModelScanner {
                 else if (low.startsWith("o4") || low.startsWith("o3")) score += 80
                 if (low.contains("mini")) score += 15
                 if (low.contains("nano")) score += 5
-                if (Regex("""-\d{4}-\d{2}-\d{2}$""").containsMatchIn(low)) score -= 10
+                if (DATE_SUFFIX_REGEX.containsMatchIn(low)) score -= 10
             }
             AiProvider.CLAUDE -> {
                 if (low.contains("4-5") || low.contains("4.5")) score += 110

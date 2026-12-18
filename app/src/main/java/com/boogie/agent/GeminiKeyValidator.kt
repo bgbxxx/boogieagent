@@ -48,10 +48,38 @@ object GeminiKeyValidator {
     @Volatile private var storagePrefs: SharedPreferences? = null
     @Volatile private var loadedFromPrefs = false
 
-    private val client = OkHttpClient.Builder()
+    internal val sharedHttpClient: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(16, TimeUnit.SECONDS)
+        .build()
+
+    private val client = sharedHttpClient.newBuilder()
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
+        .callTimeout(22, TimeUnit.SECONDS)
         .build()
+
+    internal suspend fun <T> executeCancellable(
+        httpClient: OkHttpClient,
+        req: Request,
+        block: suspend (okhttp3.Response) -> T
+    ): T {
+        val call = httpClient.newCall(req)
+        val job = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
+        val handle = job?.invokeOnCompletion { cause ->
+            if (cause != null) call.cancel()
+        }
+        return try {
+            call.execute().use { resp -> block(resp) }
+        } catch (e: Exception) {
+            if (e is CancellationException || job?.isActive == false) {
+                throw CancellationException("HTTP call canceled")
+            }
+            throw e
+        } finally {
+            handle?.dispose()
+        }
+    }
 
     fun attachPrefs(sp: SharedPreferences) {
         storagePrefs = sp
@@ -175,7 +203,7 @@ object GeminiKeyValidator {
 
         var fallbackToVertex = false
         val primaryResult: KeyValidationResult = try {
-            client.newCall(req).execute().use { resp ->
+            executeCancellable(client, req) { resp ->
                 val code = resp.code
                 val body = resp.body?.string().orEmpty()
                 val lowBody = body.lowercase()
@@ -241,7 +269,7 @@ object GeminiKeyValidator {
         primaryResult
     }
 
-    private fun validateVertexExpressKey(clean: String): KeyValidationResult {
+    private suspend fun validateVertexExpressKey(clean: String): KeyValidationResult {
         val jsonMedia = "application/json; charset=utf-8".toMediaType()
         val countBody = """{"contents":[{"role":"user","parts":[{"text":"ping"}]}]}"""
         val genBody = """{"contents":[{"role":"user","parts":[{"text":"ok"}]}],"generationConfig":{"maxOutputTokens":1}}"""
@@ -257,28 +285,28 @@ object GeminiKeyValidator {
                 .post(payload.toRequestBody(jsonMedia))
                 .build()
             try {
-                client.newCall(req).execute().use { resp ->
+                val resolved = executeCancellable(client, req) { resp ->
                     val code = resp.code
                     val body = resp.body?.string().orEmpty()
                     val lowBody = body.lowercase()
                     when {
                         resp.isSuccessful -> {
                             val modelTag = url.substringAfter("/models/").substringBefore(":")
-                            return KeyValidationResult(clean, KeyCheckStatus.VALID, "Vertex Express OK ($modelTag)")
+                            KeyValidationResult(clean, KeyCheckStatus.VALID, "Vertex Express OK ($modelTag)")
                         }
-                        code == 429 -> return KeyValidationResult(
+                        code == 429 -> KeyValidationResult(
                             clean,
                             KeyCheckStatus.RATE_LIMITED,
                             "Vertex Express живой, но временно лимит (429)"
                         )
-                        isHtmlGeoBlock(code, lowBody) -> return KeyValidationResult(
+                        isHtmlGeoBlock(code, lowBody) -> KeyValidationResult(
                             clean,
                             KeyCheckStatus.GEO_BLOCKED,
                             "Геоблокировка региона — включи VPN/прокси"
                         )
                         code == 400 || code == 401 || code == 403 -> {
                             val msg = extractApiErrorMessage(body)
-                            return KeyValidationResult(
+                            KeyValidationResult(
                                 clean,
                                 KeyCheckStatus.INVALID,
                                 msg.ifBlank { "Отклонён Vertex AI (HTTP $code)" }
@@ -286,9 +314,11 @@ object GeminiKeyValidator {
                         }
                         else -> {
                             lastResult = KeyValidationResult(clean, KeyCheckStatus.NETWORK_ERROR, "Vertex HTTP $code")
+                            null
                         }
                     }
                 }
+                if (resolved != null) return resolved
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 return KeyValidationResult(
@@ -305,9 +335,11 @@ object GeminiKeyValidator {
         keys: List<String>,
         onEach: suspend (KeyValidationResult) -> Unit
     ): List<KeyValidationResult> = coroutineScope {
+        val sem = kotlinx.coroutines.sync.Semaphore(4)
         keys.map { key ->
             async {
-                val res = validateKey(key)
+                sem.acquire()
+                val res = try { validateKey(key) } finally { sem.release() }
                 withContext(Dispatchers.Main) { onEach(res) }
                 res
             }
