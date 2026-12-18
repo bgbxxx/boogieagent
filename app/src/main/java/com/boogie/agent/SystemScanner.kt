@@ -11,6 +11,8 @@ import java.util.Locale
 import java.util.TimeZone
 
 object SystemScanner {
+    @Volatile private var cachedAppsRaw: String? = null
+    @Volatile private var cachedAppsMap: Map<String, String> = emptyMap()
 
     fun scanAndSave(context: Context, prefs: PrefsManager): String {
         val pm = context.packageManager
@@ -55,7 +57,10 @@ object SystemScanner {
             jsonMap.put(k, v)
         }
 
-        prefs.cachedAppsJson = jsonMap.toString()
+        val rawJson = jsonMap.toString()
+        prefs.cachedAppsJson = rawJson
+        cachedAppsRaw = rawJson
+        cachedAppsMap = appsMap.toMap()
         prefs.systemProfileSummary = sysSummary
         prefs.isSystemScanned = true
 
@@ -74,24 +79,35 @@ object SystemScanner {
     }
 
     fun findPackageInCache(prefs: PrefsManager, query: String): String? {
+        val q = query.trim().lowercase(Locale.getDefault())
+        if (q.isEmpty()) return null
         val raw = prefs.cachedAppsJson
         if (raw.isEmpty()) return null
-        return try {
-            val obj = JSONObject(raw)
-            val q = query.trim().lowercase(Locale.getDefault())
-            if (obj.has(q)) return obj.getString(q)
-
-            val keys = obj.keys()
-            while (keys.hasNext()) {
-                val label = keys.next()
-                val pkg = obj.getString(label)
-                if (label.contains(q) || pkg.lowercase().contains(q)) {
-                    return pkg
+        val map = if (raw == cachedAppsRaw) {
+            cachedAppsMap
+        } else {
+            val parsed = try {
+                val obj = JSONObject(raw)
+                val out = LinkedHashMap<String, String>(obj.length())
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val label = keys.next()
+                    out[label] = obj.optString(label, "")
                 }
+                out
+            } catch (_: Exception) {
+                emptyMap()
             }
-            null
-        } catch (_: Exception) {
-            null
+            cachedAppsRaw = raw
+            cachedAppsMap = parsed
+            parsed
         }
+        map[q]?.takeIf { it.isNotEmpty() }?.let { return it }
+        for ((label, pkg) in map) {
+            if (pkg.isNotEmpty() && (label.contains(q) || pkg.lowercase().contains(q))) {
+                return pkg
+            }
+        }
+        return null
     }
 }

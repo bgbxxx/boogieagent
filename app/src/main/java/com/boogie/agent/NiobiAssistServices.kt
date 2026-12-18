@@ -110,6 +110,7 @@ class NiobiVoiceInteractionSession(ctx: Context) : VoiceInteractionSession(ctx) 
     private var autoFinishRunnable: Runnable? = null
     private var gotScreenshot = false
     private var gotAssist = false
+    private val wsRegex = Regex("\\s+")
 
     override fun onCreateContentView(): View = View(context).apply { alpha = 0f }
 
@@ -181,7 +182,7 @@ class NiobiVoiceInteractionSession(ctx: Context) : VoiceInteractionSession(ctx) 
                     node.webDomain?.takeIf { it.isNotBlank() }?.let { "domain:$it" }
                 )
                 for (raw in candidates) {
-                    val t = raw?.replace(Regex("\\s+"), " ")?.trim().orEmpty()
+                    val t = raw?.replace(wsRegex, " ")?.trim().orEmpty()
                     if (t.length >= 2 && !t.equals("null", true) && seen.add(t)) {
                         if (sb.isNotEmpty()) sb.append(" | ")
                         sb.append(t.take(160))
@@ -221,7 +222,7 @@ class NiobiVoiceInteractionSession(ctx: Context) : VoiceInteractionSession(ctx) 
             try {
                 val copy = screenshot.copy(Bitmap.Config.ARGB_8888, false)
                 if (copy != null) AssistScreenshotHolder.put(copy)
-            } catch (_: Exception) {}
+            } catch (_: Throwable) {}
         }
         if (gotAssist) scheduleFinish(60L) else scheduleFinish(450L)
     }
@@ -229,6 +230,11 @@ class NiobiVoiceInteractionSession(ctx: Context) : VoiceInteractionSession(ctx) 
     override fun onHide() {
         autoFinishRunnable?.let { mainHandler.removeCallbacks(it) }
         super.onHide()
+    }
+
+    override fun onDestroy() {
+        autoFinishRunnable?.let { mainHandler.removeCallbacks(it) }
+        super.onDestroy()
     }
 }
 

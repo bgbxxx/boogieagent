@@ -19,7 +19,9 @@ class AgentNotificationListener : NotificationListenerService() {
         if (AgentState.status.value != Status.WAITING_FOR_REPLY) return
 
         val pkg = sbn.packageName ?: return
+        if (pkg == packageName || sbn.isOngoing) return
         val notification = sbn.notification ?: return
+        if ((notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
         val extras = notification.extras ?: return
 
         var title = (extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)

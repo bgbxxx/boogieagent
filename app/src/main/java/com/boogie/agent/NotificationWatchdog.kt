@@ -13,6 +13,7 @@ object NotificationWatchdog {
     )
 
     private val lastHandledKey = java.util.concurrent.atomic.AtomicReference("")
+    private val USERNAME_REGEX = Regex("@([A-Za-z0-9_]{4,})")
 
     fun onIncomingNotification(
         context: Context,
@@ -56,8 +57,9 @@ object NotificationWatchdog {
         val senderMatches = when {
             targetSender.isEmpty() -> true
             AgentState.expectedSender.trim().startsWith("@") -> true
+            lowerTitle.isEmpty() -> false
             lowerTitle == targetSender -> true
-            lowerTitle.contains(targetSender) || targetSender.contains(lowerTitle) -> true
+            lowerTitle.contains(targetSender) || (lowerTitle.length >= 2 && targetSender.contains(lowerTitle)) -> true
             targetSender.length >= 4 && lowerTitle.startsWith(targetSender.take(4)) -> true
             lowerTitle.length >= 4 && goalLower.contains(lowerTitle.take(4)) -> true
             else -> false
@@ -82,7 +84,7 @@ object NotificationWatchdog {
 
         // 2. Резерв: если в исходной задаче был @username, открываем диалог по диплинку
         if (!opened && pkg in tgFamily) {
-            val usernameMatch = Regex("@([A-Za-z0-9_]{4,})").find(AgentState.currentGoal)
+            val usernameMatch = USERNAME_REGEX.find(AgentState.currentGoal)
             if (usernameMatch != null) {
                 try {
                     val uri = android.net.Uri.parse("tg://resolve?domain=${usernameMatch.groupValues[1]}")
