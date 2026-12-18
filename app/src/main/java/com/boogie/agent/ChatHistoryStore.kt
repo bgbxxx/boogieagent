@@ -50,6 +50,7 @@ object ChatHistoryStore {
     private val AGENT_200_REGEX = Regex("""\[API\]\s*<-\s*HTTP\s+200\s*\((\d+)ms\)\s*;\s*([^;\n]+)""")
     private val SEARCH_Q_REGEX = Regex("""\[CHAT-SEARCH\]\s*запросы:\s*(.+)""")
     private val DONE_STEPS_REGEX = Regex("""\[(?:DONE|STOP)\]\s*(?:reason=[^|]+\|\s*)?steps=(\d+)""")
+    private val WHITESPACE_REGEX = WHITESPACE_REGEX
 
     fun parseMetaFromLogs(logs: String): ParsedLogMeta {
         if (logs.isBlank()) return ParsedLogMeta()
@@ -106,11 +107,20 @@ object ChatHistoryStore {
             try {
                 val arr = JSONArray()
                 snapshot.forEach { arr.put(sessionToJson(it)) }
+                val jsonBytes = arr.toString().toByteArray(Charsets.UTF_8)
                 val file = getFile(appCtx)
                 val tmp = File(file.parentFile, "$FILE_NAME.tmp")
-                tmp.writeText(arr.toString(), Charsets.UTF_8)
+                java.io.FileOutputStream(tmp).use { fos ->
+                    fos.write(jsonBytes)
+                    fos.flush()
+                    try { fos.fd.sync() } catch (_: Exception) {}
+                }
                 if (!tmp.renameTo(file)) {
-                    file.writeText(arr.toString(), Charsets.UTF_8)
+                    java.io.FileOutputStream(file).use { fos ->
+                        fos.write(jsonBytes)
+                        fos.flush()
+                        try { fos.fd.sync() } catch (_: Exception) {}
+                    }
                     tmp.delete()
                 }
             } catch (_: Exception) {}
@@ -260,7 +270,7 @@ object ChatHistoryStore {
 
             if (session.title == "Новый чат" || session.messages.none { it.role == "user" }) {
                 val fallbackAtt = attachments.firstOrNull()?.let { if (it.isImage) "Фото: ${it.name}" else "Файл: ${it.name}" }.orEmpty()
-                val cleanTitle = text.replace("\n", " ").replace(Regex("\\s+"), " ").trim().ifEmpty { fallbackAtt }
+                val cleanTitle = text.replace("\n", " ").replace(WHITESPACE_REGEX, " ").trim().ifEmpty { fallbackAtt }
                 session.title = if (cleanTitle.length > 38) cleanTitle.take(38) + "…" else cleanTitle.ifEmpty { "Чат" }
             }
             val msg = ChatMessage(
@@ -412,7 +422,7 @@ object ChatHistoryStore {
         synchronized(lock) {
             val list = ensureLoaded(context)
             val now = System.currentTimeMillis()
-            val cleanTitle = title.replace("\n", " ").replace(Regex("\\s+"), " ").trim()
+            val cleanTitle = title.replace("\n", " ").replace(WHITESPACE_REGEX, " ").trim()
                 .let { if (it.length > 42) it.take(42) + "…" else it }
                 .ifEmpty {
                     val firstUser = messages.firstOrNull { it.role == "user" }?.body
@@ -474,11 +484,11 @@ object ChatHistoryStore {
             .toList()
         if (toDelete.isEmpty()) return
         ioExecutor.execute {
-            val attachDirPath = File(appCtx.filesDir, "attachments").absolutePath
+            val attachDirCanon = File(appCtx.filesDir, "attachments").canonicalPath + File.separator
             for (path in toDelete) {
                 try {
                     val f = File(path)
-                    if (f.absolutePath.startsWith(attachDirPath) && f.exists()) {
+                    if (f.canonicalPath.startsWith(attachDirCanon) && f.exists()) {
                         f.delete()
                     }
                 } catch (_: Exception) {}

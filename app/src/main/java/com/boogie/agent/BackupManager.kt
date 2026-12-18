@@ -75,7 +75,11 @@ object BackupManager {
             }
             put("sessions", ChatHistoryStore.exportToJsonArray(context))
         }
-        return root.toString(2)
+        return try {
+            root.toString(2)
+        } catch (_: OutOfMemoryError) {
+            root.toString()
+        }
     }
 
     fun parsePreview(rawJson: String): Result<BackupPreview> {
@@ -108,7 +112,7 @@ object BackupManager {
                 return Result.failure(IllegalArgumentException("Файл не содержит данных Niobi"))
             }
             Result.success(BackupPreview(settings != null, hasMemory, keysCount, sessionsCount, rawJson))
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             Result.failure(e)
         }
     }
@@ -229,7 +233,7 @@ object BackupManager {
             }
 
             Result.success("Восстановлено: ${parts.joinToString(", ")}")
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             Result.failure(e)
         }
     }

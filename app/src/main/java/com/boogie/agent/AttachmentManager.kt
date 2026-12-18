@@ -97,6 +97,46 @@ object AttachmentManager {
         return File(context.applicationContext.cacheDir, "camera").apply { mkdirs() }
     }
 
+    fun cleanupStaleTempCaches(context: Context, maxAgeMs: Long = 2 * 60 * 60 * 1000L) {
+        val appCtx = context.applicationContext
+        val now = System.currentTimeMillis()
+        try {
+            File(appCtx.cacheDir, "camera").listFiles()?.forEach { f ->
+                if (f.isFile && now - f.lastModified() > maxAgeMs) f.delete()
+            }
+        } catch (_: Exception) {}
+        try {
+            appCtx.cacheDir.listFiles()?.forEach { f ->
+                if (f.isFile && f.name.startsWith("assist_crop_") && now - f.lastModified() > maxAgeMs) f.delete()
+            }
+        } catch (_: Exception) {}
+        try {
+            File(appCtx.filesDir, "attachments").listFiles()?.forEach { f ->
+                if (f.isFile && f.name.endsWith("_raw.tmp") && now - f.lastModified() > maxAgeMs) f.delete()
+            }
+        } catch (_: Exception) {}
+    }
+
+    private fun readTextPrefix(file: File, maxChars: Int): Pair<String, Boolean> {
+        return try {
+            file.bufferedReader(Charsets.UTF_8).use { br ->
+                val buf = CharArray(4096)
+                val sb = StringBuilder(minOf(maxChars + 1, 8192))
+                while (sb.length <= maxChars) {
+                    val want = minOf(buf.size, maxChars + 1 - sb.length)
+                    val n = br.read(buf, 0, want)
+                    if (n <= 0) break
+                    sb.append(buf, 0, n)
+                }
+                val truncated = sb.length > maxChars
+                if (truncated) sb.setLength(maxChars)
+                sb.toString() to truncated
+            }
+        } catch (_: Throwable) {
+            "" to false
+        }
+    }
+
     fun createTempCameraTarget(context: Context): Pair<Uri, File> {
         val f = File(cameraDir(context), "cam_${System.currentTimeMillis()}.jpg")
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", f)
@@ -170,52 +210,51 @@ object AttachmentManager {
             val dir = attachmentsDir(context)
 
             val rawTmp = File(dir, "${id}_raw.tmp")
-            var copied = 0L
-            context.contentResolver.openInputStream(uri)?.use { inp ->
-                rawTmp.outputStream().use { out ->
-                    val buf = ByteArray(16 * 1024)
-                    while (true) {
-                        val n = inp.read(buf)
-                        if (n <= 0) break
-                        copied += n
-                        if (copied > MAX_RAW_IMPORT_BYTES) {
-                            rawTmp.delete()
-                            return null
+            try {
+                var copied = 0L
+                context.contentResolver.openInputStream(uri)?.use { inp ->
+                    rawTmp.outputStream().use { out ->
+                        val buf = ByteArray(16 * 1024)
+                        while (true) {
+                            val n = inp.read(buf)
+                            if (n <= 0) break
+                            copied += n
+                            if (copied > MAX_RAW_IMPORT_BYTES) return null
+                            out.write(buf, 0, n)
                         }
-                        out.write(buf, 0, n)
                     }
-                }
-            } ?: return null
+                } ?: return null
 
-            if (isImg) {
-                val destName = sanitizeFileName(origName.substringBeforeLast('.') + ".jpg")
-                val dest = File(dir, "${id}_$destName")
-                val savedOk = compressImageFile(rawTmp, dest, maxSide = 1600, quality = 86)
-                rawTmp.delete()
-                if (!savedOk || !dest.exists()) return null
-                ChatAttachment(
-                    id = id,
-                    name = origName,
-                    mimeType = "image/jpeg",
-                    localPath = dest.absolutePath,
-                    sizeBytes = dest.length(),
-                    isImage = true
-                )
-            } else {
-                val safe = sanitizeFileName(origName)
-                val dest = File(dir, "${id}_$safe")
-                if (!rawTmp.renameTo(dest)) {
-                    rawTmp.copyTo(dest, overwrite = true)
-                    rawTmp.delete()
+                if (isImg) {
+                    val destName = sanitizeFileName(origName.substringBeforeLast('.') + ".jpg")
+                    val dest = File(dir, "${id}_$destName")
+                    val savedOk = compressImageFile(rawTmp, dest, maxSide = 1600, quality = 86)
+                    if (!savedOk || !dest.exists()) return null
+                    ChatAttachment(
+                        id = id,
+                        name = origName,
+                        mimeType = "image/jpeg",
+                        localPath = dest.absolutePath,
+                        sizeBytes = dest.length(),
+                        isImage = true
+                    )
+                } else {
+                    val safe = sanitizeFileName(origName)
+                    val dest = File(dir, "${id}_$safe")
+                    if (!rawTmp.renameTo(dest)) {
+                        rawTmp.copyTo(dest, overwrite = true)
+                    }
+                    ChatAttachment(
+                        id = id,
+                        name = origName,
+                        mimeType = mime,
+                        localPath = dest.absolutePath,
+                        sizeBytes = dest.length(),
+                        isImage = false
+                    )
                 }
-                ChatAttachment(
-                    id = id,
-                    name = origName,
-                    mimeType = mime,
-                    localPath = dest.absolutePath,
-                    sizeBytes = dest.length(),
-                    isImage = false
-                )
+            } finally {
+                if (rawTmp.exists()) rawTmp.delete()
             }
         } catch (_: Exception) {
             null
@@ -229,8 +268,11 @@ object AttachmentManager {
             val stamp = java.text.SimpleDateFormat("HHmmss", Locale.US).format(java.util.Date())
             val displayName = "Фото_$stamp.jpg"
             val dest = File(attachmentsDir(context), "${id}_$displayName")
-            val ok = compressImageFile(rawFile, dest, maxSide = 1600, quality = 86)
-            rawFile.delete()
+            val ok = try {
+                compressImageFile(rawFile, dest, maxSide = 1600, quality = 86)
+            } finally {
+                if (rawFile.exists()) rawFile.delete()
+            }
             if (!ok || !dest.exists()) return null
             ChatAttachment(
                 id = id,
@@ -246,6 +288,7 @@ object AttachmentManager {
     }
 
     private fun compressImageFile(src: File, dst: File, maxSide: Int, quality: Int): Boolean {
+        var bmp: Bitmap? = null
         return try {
             val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(src.absolutePath, opts)
@@ -255,7 +298,8 @@ object AttachmentManager {
                 sample *= 2
             }
             val decOpts = BitmapFactory.Options().apply { inSampleSize = sample }
-            var bmp = BitmapFactory.decodeFile(src.absolutePath, decOpts) ?: return false
+            var cur = BitmapFactory.decodeFile(src.absolutePath, decOpts) ?: return false
+            bmp = cur
 
             val orient = try {
                 ExifInterface(src.absolutePath).getAttributeInt(
@@ -273,28 +317,35 @@ object AttachmentManager {
             }
             if (rotDeg != 0f) {
                 val m = Matrix().apply { postRotate(rotDeg) }
-                val rotated = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true)
-                if (rotated !== bmp) bmp.recycle()
-                bmp = rotated
+                val rotated = Bitmap.createBitmap(cur, 0, 0, cur.width, cur.height, m, true)
+                if (rotated !== cur) cur.recycle()
+                cur = rotated
+                bmp = cur
             }
 
-            val maxDim = maxOf(bmp.width, bmp.height)
+            val maxDim = maxOf(cur.width, cur.height)
             if (maxDim > maxSide) {
                 val scale = maxSide.toFloat() / maxDim.toFloat()
-                val nw = (bmp.width * scale).toInt().coerceAtLeast(1)
-                val nh = (bmp.height * scale).toInt().coerceAtLeast(1)
-                val scaled = Bitmap.createScaledBitmap(bmp, nw, nh, true)
-                if (scaled !== bmp) bmp.recycle()
-                bmp = scaled
+                val nw = (cur.width * scale).toInt().coerceAtLeast(1)
+                val nh = (cur.height * scale).toInt().coerceAtLeast(1)
+                val scaled = Bitmap.createScaledBitmap(cur, nw, nh, true)
+                if (scaled !== cur) cur.recycle()
+                cur = scaled
+                bmp = cur
             }
 
-            dst.outputStream().use { out ->
-                bmp.compress(Bitmap.CompressFormat.JPEG, quality, out)
+            val ok = dst.outputStream().use { out ->
+                cur.compress(Bitmap.CompressFormat.JPEG, quality, out)
             }
-            bmp.recycle()
-            true
-        } catch (_: Exception) {
+            if (!ok) {
+                dst.delete()
+                false
+            } else true
+        } catch (_: Throwable) {
+            if (dst.exists()) dst.delete()
             false
+        } finally {
+            bmp?.let { if (!it.isRecycled) it.recycle() }
         }
     }
 
@@ -310,43 +361,47 @@ object AttachmentManager {
                 sample *= 2
             }
             BitmapFactory.decodeFile(localPath, BitmapFactory.Options().apply { inSampleSize = sample })
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             null
         }
     }
 
     private fun encodeImageBase64(file: File, maxSide: Int, quality: Int): String? {
+        var bmp: Bitmap? = null
         return try {
             val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(file.absolutePath, opts)
             if (opts.outWidth <= 0 || opts.outHeight <= 0) return null
-            if (opts.outWidth <= maxSide && opts.outHeight <= maxSide && file.length() <= 900_000L) {
+            if (opts.outMimeType == "image/jpeg" && opts.outWidth <= maxSide && opts.outHeight <= maxSide && file.length() <= 900_000L) {
                 return Base64.encodeToString(file.readBytes(), Base64.NO_WRAP)
             }
             var sample = 1
             while (opts.outWidth / sample > maxSide * 2 || opts.outHeight / sample > maxSide * 2) {
                 sample *= 2
             }
-            var bmp = BitmapFactory.decodeFile(file.absolutePath, BitmapFactory.Options().apply { inSampleSize = sample })
+            var cur = BitmapFactory.decodeFile(file.absolutePath, BitmapFactory.Options().apply { inSampleSize = sample })
                 ?: return null
-            val maxDim = maxOf(bmp.width, bmp.height)
+            bmp = cur
+            val maxDim = maxOf(cur.width, cur.height)
             if (maxDim > maxSide) {
                 val scale = maxSide.toFloat() / maxDim.toFloat()
                 val scaled = Bitmap.createScaledBitmap(
-                    bmp,
-                    (bmp.width * scale).toInt().coerceAtLeast(1),
-                    (bmp.height * scale).toInt().coerceAtLeast(1),
+                    cur,
+                    (cur.width * scale).toInt().coerceAtLeast(1),
+                    (cur.height * scale).toInt().coerceAtLeast(1),
                     true
                 )
-                if (scaled !== bmp) bmp.recycle()
-                bmp = scaled
+                if (scaled !== cur) cur.recycle()
+                cur = scaled
+                bmp = cur
             }
             val bos = ByteArrayOutputStream()
-            bmp.compress(Bitmap.CompressFormat.JPEG, quality, bos)
-            bmp.recycle()
+            cur.compress(Bitmap.CompressFormat.JPEG, quality, bos)
             Base64.encodeToString(bos.toByteArray(), Base64.NO_WRAP)
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             null
+        } finally {
+            bmp?.let { if (!it.isRecycled) it.recycle() }
         }
     }
 
@@ -375,10 +430,8 @@ object AttachmentManager {
                 }
                 parts.add(JSONObject().put("text", "[Ранее прикреплённое изображение: ${att.name}]"))
             } else if (isTextLike(att.mimeType, att.name)) {
-                val rawText = try { f.readText(Charsets.UTF_8) } catch (_: Exception) { "" }
-                val clipped = if (rawText.length > MAX_TEXT_CHARS_CHAT) {
-                    rawText.take(MAX_TEXT_CHARS_CHAT) + "\n...[обрезано, всего ${rawText.length} симв.]"
-                } else rawText
+                val (rawText, truncated) = readTextPrefix(f, MAX_TEXT_CHARS_CHAT)
+                val clipped = if (truncated) "$rawText\n...[обрезано до $MAX_TEXT_CHARS_CHAT симв.]" else rawText
                 val ext = att.name.substringAfterLast('.', "").lowercase(Locale.US)
                 parts.add(
                     JSONObject().put(
@@ -387,7 +440,7 @@ object AttachmentManager {
                     )
                 )
             } else if (includeInlineBinary && isInlineBinarySupported(att.mimeType) && f.length() <= MAX_INLINE_BINARY_BYTES) {
-                val b64 = try { Base64.encodeToString(f.readBytes(), Base64.NO_WRAP) } catch (_: Exception) { null }
+                val b64 = try { Base64.encodeToString(f.readBytes(), Base64.NO_WRAP) } catch (_: Throwable) { null }
                 if (!b64.isNullOrEmpty()) {
                     parts.add(JSONObject().put("text", "[Прикреплённый документ/медиа: ${att.name} (${att.mimeType})]"))
                     parts.add(JSONObject().put("inlineData", JSONObject().apply {
@@ -420,17 +473,15 @@ object AttachmentManager {
                     textBuf.appendLine("- Изображение «${att.name}» (приложено выше как справочное фото)")
                 }
             } else if (isTextLike(att.mimeType, att.name)) {
-                val raw = try { f.readText(Charsets.UTF_8) } catch (_: Exception) { "" }
-                val clipped = if (raw.length > MAX_TEXT_CHARS_AGENT) {
-                    raw.take(MAX_TEXT_CHARS_AGENT) + "\n...[обрезано]"
-                } else raw
+                val (raw, truncated) = readTextPrefix(f, MAX_TEXT_CHARS_AGENT)
+                val clipped = if (truncated) "$raw\n...[обрезано]" else raw
                 textBuf.appendLine("- Файл «${att.name}» (${formatSize(att.sizeBytes)}):")
                 textBuf.appendLine(clipped)
             } else if (att.mimeType.equals("application/pdf", ignoreCase = true) &&
                 f.length() <= 4L * 1024L * 1024L &&
                 media.size < 3
             ) {
-                val b64 = try { Base64.encodeToString(f.readBytes(), Base64.NO_WRAP) } catch (_: Exception) { null }
+                val b64 = try { Base64.encodeToString(f.readBytes(), Base64.NO_WRAP) } catch (_: Throwable) { null }
                 if (!b64.isNullOrEmpty()) {
                     media.add("application/pdf" to b64)
                     textBuf.appendLine("- PDF-документ «${att.name}» (приложен выше)")
@@ -508,12 +559,19 @@ object AttachmentManager {
                     put(MediaStore.MediaColumns.DISPLAY_NAME, att.name)
                     put(MediaStore.MediaColumns.MIME_TYPE, att.mimeType)
                     put(MediaStore.MediaColumns.RELATIVE_PATH, folder)
+                    put(MediaStore.MediaColumns.IS_PENDING, 1)
                 }
                 val uri = resolver.insert(collection, values) ?: return null
-                resolver.openOutputStream(uri)?.use { out ->
-                    src.inputStream().use { inp -> inp.copyTo(out) }
-                } ?: return null
-                "$folder/${att.name}"
+                try {
+                    val out = resolver.openOutputStream(uri) ?: throw java.io.IOException("openOutputStream null")
+                    out.use { o -> src.inputStream().use { inp -> inp.copyTo(o) } }
+                    val done = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
+                    resolver.update(uri, done, null, null)
+                    "$folder/${att.name}"
+                } catch (_: Exception) {
+                    try { resolver.delete(uri, null, null) } catch (_: Exception) {}
+                    null
+                }
             } else {
                 val baseDir = context.getExternalFilesDir(
                     if (att.isImage) Environment.DIRECTORY_PICTURES else Environment.DIRECTORY_DOWNLOADS
@@ -555,7 +613,7 @@ object AttachmentManager {
         if (att.isImage) {
             activity.lifecycleScope.launch {
                 val bmp = withContext(Dispatchers.IO) { loadThumbnail(att.localPath, maxSizePx = 1400) }
-                if (activity.isFinishing || activity.isDestroyed) return@launch
+                if (activity.isFinishing || activity.isDestroyed) { bmp?.recycle(); return@launch }
                 if (bmp == null) {
                     shareFile()
                     return@launch
@@ -628,11 +686,11 @@ object AttachmentManager {
         if (isTextLike(att.mimeType, att.name)) {
             activity.lifecycleScope.launch {
                 val previewText = withContext(Dispatchers.IO) {
-                    try {
-                        val txt = file.readText(Charsets.UTF_8)
-                        if (txt.length > 30_000) txt.take(30_000) + "\n\n... [показаны первые 30 000 симв.]" else txt
-                    } catch (_: Exception) {
-                        "Не удалось прочитать текст файла"
+                    val (txt, truncated) = readTextPrefix(file, 30_000)
+                    when {
+                        txt.isEmpty() && file.length() > 0L -> "Не удалось прочитать текст файла"
+                        truncated -> "$txt\n\n... [показаны первые 30 000 симв.]"
+                        else -> txt
                     }
                 }
                 if (activity.isFinishing || activity.isDestroyed) return@launch

@@ -12,6 +12,10 @@ class PrefsManager(context: Context) {
         private val providerKeyCursors = ConcurrentHashMap<String, AtomicInteger>()
         private const val KEY_CUSTOM_ENDPOINTS_JSON = "custom_endpoints_json"
         private const val KEY_ACTIVE_CUSTOM_ID = "active_custom_endpoint_id"
+        private val memoryLock = Any()
+        private val customEpLock = Any()
+        @Volatile private var cachedCustomRaw: String? = null
+        @Volatile private var cachedCustomList: List<CustomEndpoint> = emptyList()
     }
 
     var apiKeysRaw: String
@@ -47,7 +51,8 @@ class PrefsManager(context: Context) {
     fun getCustomEndpoints(): List<CustomEndpoint> {
         val raw = prefs.getString(KEY_CUSTOM_ENDPOINTS_JSON, "") ?: ""
         if (raw.isNotBlank()) {
-            return try {
+            if (raw == cachedCustomRaw) return cachedCustomList
+            val parsed = try {
                 val arr = JSONArray(raw)
                 val out = mutableListOf<CustomEndpoint>()
                 for (i in 0 until arr.length()) {
@@ -57,6 +62,9 @@ class PrefsManager(context: Context) {
             } catch (_: Exception) {
                 emptyList()
             }
+            cachedCustomRaw = raw
+            cachedCustomList = parsed
+            return parsed
         }
         // Автомиграция со старого одиночного слота Свой API
         val legacyUrl = customProviderBaseUrl.trim()
@@ -83,17 +91,20 @@ class PrefsManager(context: Context) {
         return emptyList()
     }
 
-    fun saveCustomEndpoints(list: List<CustomEndpoint>) {
+    fun saveCustomEndpoints(list: List<CustomEndpoint>) = synchronized(customEpLock) {
         val arr = JSONArray()
         list.forEach { arr.put(it.toJson(includeApiKey = true)) }
-        prefs.edit().putString(KEY_CUSTOM_ENDPOINTS_JSON, arr.toString()).apply()
+        val json = arr.toString()
+        prefs.edit().putString(KEY_CUSTOM_ENDPOINTS_JSON, json).apply()
+        cachedCustomRaw = json
+        cachedCustomList = list.toList()
         val curId = activeCustomEndpointId
         val active = list.firstOrNull { it.id == curId } ?: list.firstOrNull()
         activeCustomEndpointId = active?.id.orEmpty()
         syncLegacyCustomFields(active)
     }
 
-    fun upsertCustomEndpoint(ep: CustomEndpoint, makeActive: Boolean = false) {
+    fun upsertCustomEndpoint(ep: CustomEndpoint, makeActive: Boolean = false) = synchronized(customEpLock) {
         val list = getCustomEndpoints().toMutableList()
         val idx = list.indexOfFirst { it.id == ep.id }
         if (idx >= 0) list[idx] = ep else list.add(ep)
@@ -103,7 +114,7 @@ class PrefsManager(context: Context) {
         saveCustomEndpoints(list)
     }
 
-    fun deleteCustomEndpoint(id: String) {
+    fun deleteCustomEndpoint(id: String) = synchronized(customEpLock) {
         val updated = getCustomEndpoints().filter { it.id != id }
         if (activeCustomEndpointId == id) {
             activeCustomEndpointId = updated.firstOrNull()?.id.orEmpty()
@@ -401,16 +412,18 @@ class PrefsManager(context: Context) {
         GeminiKeyValidator.attachPrefs(prefs)
     }
 
-    fun applyMemoryUpdate(rawUpdate: String): String {
+    fun applyMemoryUpdate(rawUpdate: String): String = synchronized(memoryLock) {
         val clean = rawUpdate.trim()
         if (clean.isEmpty()) return ""
         val lines = userMemory.lines().map { it.trim() }.filter { it.isNotEmpty() }.toMutableList()
         if (clean.startsWith("-")) {
-            val target = clean.removePrefix("-").trim().lowercase()
+            val rawTarget = clean.removePrefix("-").trim()
+            val target = rawTarget.lowercase()
             if (target.length >= 3) {
-                lines.removeAll { it.lowercase().contains(target) }
+                val removed = lines.removeAll { it.lowercase().contains(target) }
+                if (!removed) return ""
                 userMemory = lines.joinToString("\n")
-                return "Удалено из памяти: ${clean.removePrefix("-").trim()}"
+                return "Удалено из памяти: $rawTarget"
             }
             return ""
         }

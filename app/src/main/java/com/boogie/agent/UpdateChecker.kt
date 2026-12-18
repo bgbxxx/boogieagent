@@ -44,7 +44,7 @@ object UpdateChecker {
         .readTimeout(12, TimeUnit.SECONDS)
         .build()
 
-    private val downloadClient = OkHttpClient.Builder()
+    private val downloadClient = apiClient.newBuilder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
         .followRedirects(true)
@@ -83,6 +83,7 @@ object UpdateChecker {
                         dir.delete()
                     }
                 }
+                AttachmentManager.cleanupStaleTempCaches(appCtx)
 
                 if (prevVer != curVer) {
                     sp.edit().putString(KEY_LAST_SEEN_VERSION, curVer).apply()
@@ -145,13 +146,22 @@ object UpdateChecker {
                     }
 
                     val currentVer = BuildConfig.VERSION_NAME.trim()
-                    val currentCore = currentVer.removePrefix("v").substringBefore("-")
-                    val commitHash = Regex("""\.([0-9a-f]{7})(?:-|$)""", RegexOption.IGNORE_CASE)
-                        .find(currentVer)?.groupValues?.getOrNull(1).orEmpty()
+                    val currentNorm = currentVer.removePrefix("v")
+                    val currentCore = currentNorm.substringBefore("-")
+                    val commitHash = Regex("""[.\-]([0-9a-f]{7})(?:-|$)""", RegexOption.IGNORE_CASE)
+                        .find(currentNorm)?.groupValues?.getOrNull(1).orEmpty()
                     val combinedRemote = "$tag $title $notes"
-                    val isSame = (currentCore.isNotEmpty() && combinedRemote.contains(currentCore, ignoreCase = true)) ||
-                        (commitHash.isNotEmpty() && combinedRemote.contains(commitHash, ignoreCase = true)) ||
-                        (tag.isNotEmpty() && currentVer.contains(tag.removePrefix("v"), ignoreCase = true))
+                    val remoteHash = Regex("""(?:коммита\s+|\()([0-9a-f]{7})(?:\)|\b)""", RegexOption.IGNORE_CASE)
+                        .find(combinedRemote)?.groupValues?.getOrNull(1).orEmpty()
+                    val isSame = when {
+                        commitHash.isNotEmpty() && remoteHash.isNotEmpty() ->
+                            commitHash.equals(remoteHash, ignoreCase = true)
+                        commitHash.isNotEmpty() ->
+                            combinedRemote.contains(commitHash, ignoreCase = true)
+                        else ->
+                            (currentCore.isNotEmpty() && combinedRemote.contains(currentCore, ignoreCase = true)) ||
+                                (tag.isNotEmpty() && !tag.equals("latest", ignoreCase = true) && currentVer.contains(tag.removePrefix("v"), ignoreCase = true))
+                    }
 
                     activity.runOnUiThread {
                         if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
@@ -341,6 +351,7 @@ object UpdateChecker {
         }
 
         fun startInAppDownload() {
+            if (isDownloading) return
             val safeName = apkFileName.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "Niobi_update.apk" }
             val dir = updatesDir(activity).apply { mkdirs() }
             val finalFile = File(dir, safeName)
@@ -385,7 +396,7 @@ object UpdateChecker {
                                     out.write(buf, 0, read)
                                     downloaded += read
 
-                                    val now = System.currentTimeMillis()
+                                    val now = android.os.SystemClock.uptimeMillis()
                                     if (now - lastUiMs >= 120L) {
                                         lastUiMs = now
                                         val dlMb = String.format(Locale.US, "%.1f", downloaded / (1024.0 * 1024.0))
@@ -406,6 +417,10 @@ object UpdateChecker {
                                 }
                                 out.flush()
                             }
+                        }
+
+                        if (downloaded <= 0L || (totalBytes > 0L && downloaded < totalBytes)) {
+                            throw java.io.IOException("Неполная загрузка APK ($downloaded / $totalBytes Б)")
                         }
 
                         if (finalFile.exists()) finalFile.delete()
@@ -487,6 +502,7 @@ object UpdateChecker {
         card.addView(btnRow)
 
         dlg = AlertDialog.Builder(activity).setView(card).create()
+        dlg.setOnDismissListener { activeCall.get()?.cancel() }
         dlg.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
         dlg.show()
     }
