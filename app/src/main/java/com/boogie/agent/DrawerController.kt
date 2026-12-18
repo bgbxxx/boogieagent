@@ -288,6 +288,9 @@ class DrawerController(
         if (!::sessionsContainer.isInitialized) return
         val sessions = ChatHistoryStore.getAllSessions(activity)
         countBadgeTv.text = sessions.size.toString()
+        for (i in 0 until sessionsContainer.childCount) {
+            sessionsContainer.getChildAt(i)?.animate()?.cancel()
+        }
         sessionsContainer.removeAllViews()
 
         if (sessions.isEmpty()) {

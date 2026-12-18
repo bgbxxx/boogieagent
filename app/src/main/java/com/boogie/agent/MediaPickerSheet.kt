@@ -34,7 +34,9 @@ import java.util.concurrent.Executors
 
 object MediaPickerSheet {
 
-    private val thumbCache = object : LruCache<Long, Bitmap>(64) {}
+    private val thumbCache = object : LruCache<Long, Bitmap>((Runtime.getRuntime().maxMemory() / 16 / 1024).toInt().coerceIn(4096, 16384)) {
+        override fun sizeOf(key: Long, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
+    }
     private val thumbExecutor = Executors.newFixedThreadPool(4)
     private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -359,16 +361,18 @@ object MediaPickerSheet {
                     } else {
                         holder.imageView.setImageDrawable(null)
                         thumbExecutor.execute {
+                            if (activity.isFinishing || activity.isDestroyed || !dialog.isShowing) return@execute
+                            val appResolver = activity.applicationContext.contentResolver
                             val bmp = try {
                                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                                    activity.contentResolver.loadThumbnail(item.uri, Size(260, 260), null)
+                                    appResolver.loadThumbnail(item.uri, Size(260, 260), null)
                                 } else {
-                                    activity.contentResolver.openInputStream(item.uri)?.use { inp ->
+                                    appResolver.openInputStream(item.uri)?.use { inp ->
                                         val opts = BitmapFactory.Options().apply { inSampleSize = 4 }
                                         BitmapFactory.decodeStream(inp, null, opts)
                                     }
                                 }
-                            } catch (_: Exception) {
+                            } catch (_: Throwable) {
                                 null
                             }
                             if (bmp != null) {
@@ -413,11 +417,13 @@ object MediaPickerSheet {
 
             // Загружаем последние 160 фото из MediaStore в фоне
             thumbExecutor.execute {
+                if (activity.isFinishing || activity.isDestroyed || !dialog.isShowing) return@execute
+                val appResolver = activity.applicationContext.contentResolver
                 val loaded = mutableListOf<GalleryItem>()
                 try {
                     val projection = arrayOf(MediaStore.Images.Media._ID)
                     val sortOrder = "${MediaStore.Images.Media.DATE_ADDED} DESC"
-                    activity.contentResolver.query(
+                    appResolver.query(
                         MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
                         projection,
                         null,
@@ -443,6 +449,10 @@ object MediaPickerSheet {
             }
         }
 
+        var activePopup: android.widget.PopupWindow? = null
+        dialog.setOnDismissListener {
+            mainHandler.removeCallbacksAndMessages(null)
+        }
         dialog.setContentView(root)
         dialog.setOnShowListener {
             val sheet = dialog.findViewById<View>(com.google.android.material.R.id.design_bottom_sheet)

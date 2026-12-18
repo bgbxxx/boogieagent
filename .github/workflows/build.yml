@@ -55,7 +55,19 @@ jobs:
             gh release delete latest --yes || true
           fi
           git tag -f latest "$GITHUB_SHA"
-          git push origin refs/tags/latest --force
-          gh release create latest "$APK_NAME" \
-            --title "$TITLE" \
-            --notes "Автосборка v$VER из коммита $SHORT_SHA"
+          for attempt in 1 2 3; do
+            if git push origin refs/tags/latest --force; then
+              break
+            fi
+            echo "git push attempt $attempt failed, retrying..."
+            sleep $((attempt * 3))
+          done
+          for attempt in 1 2 3; do
+            if gh release create latest "$APK_NAME" \
+              --title "$TITLE" \
+              --notes "Автосборка v$VER из коммита $SHORT_SHA"; then
+              break
+            fi
+            echo "gh release create attempt $attempt failed, retrying..."
+            sleep $((attempt * 4))
+          done
