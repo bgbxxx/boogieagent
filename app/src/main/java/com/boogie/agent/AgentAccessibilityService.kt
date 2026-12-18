@@ -110,6 +110,9 @@ class AgentAccessibilityService : AccessibilityService() {
     private val uiDiffTimeline = mutableListOf<String>()
     private var lastDiffPkg: String = ""
     @Volatile private var incomingMessageSignal: CompletableDeferred<Unit>? = null
+    @Volatile private var waitUserSkipRequested: Boolean = false
+    @Volatile private var activeApiPauseCancelFlag: java.util.concurrent.atomic.AtomicBoolean? = null
+    private var totalApiRequestsInTask: Int = 0
     @Volatile private var lastIncomingMessageMs: Long = 0L
     @Volatile private var lastScreenDumpMs: Long = 0L
     private val seenIncomingKeys = HashSet<String>()
@@ -338,9 +341,10 @@ class AgentAccessibilityService : AccessibilityService() {
     private suspend fun performGestureSwipeWithHold(
         x1: Int, y1: Int, x2: Int, y2: Int, moveMs: Long, holdMs: Long
     ): Boolean {
-        val needPass = OverlayService.instance?.intersectsSegment(x1, y1, x2, y2) == true
-        if (needPass) OverlayService.instance?.setPassThroughSync(true)
+        val overlay = OverlayService.instance
+        val needPass = overlay?.intersectsSegment(x1, y1, x2, y2) == true
         return try {
+            if (needPass) overlay?.setPassThroughSync(true)
             val movePath = Path().apply {
                 moveTo(x1.toFloat(), y1.toFloat())
                 lineTo(x2.toFloat(), y2.toFloat())
@@ -349,9 +353,11 @@ class AgentAccessibilityService : AccessibilityService() {
                 val stroke1 = GestureDescription.StrokeDescription(movePath, 0L, moveMs, true)
                 val ok1 = dispatchGestureSuspend(GestureDescription.Builder().addStroke(stroke1).build())
                 if (!ok1) return false
+                val maxW = resources.displayMetrics.widthPixels.coerceAtLeast(2)
+                val holdX = if (x2 + 1 < maxW) x2 + 1 else (x2 - 1).coerceAtLeast(0)
                 val holdPath = Path().apply {
                     moveTo(x2.toFloat(), y2.toFloat())
-                    lineTo((x2 + 1).toFloat(), y2.toFloat())
+                    lineTo(holdX.toFloat(), y2.toFloat())
                 }
                 val stroke2 = stroke1.continueStroke(holdPath, 0L, holdMs, false)
                 dispatchGestureSuspend(GestureDescription.Builder().addStroke(stroke2).build())
@@ -359,12 +365,14 @@ class AgentAccessibilityService : AccessibilityService() {
                 val stroke = GestureDescription.StrokeDescription(movePath, 0L, moveMs)
                 dispatchGestureSuspend(GestureDescription.Builder().addStroke(stroke).build())
             }
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
         } catch (e: Exception) {
             AgentState.addDetailedOnly("[MINI] Gesture err: ${e.javaClass.simpleName}: ${e.message}")
             false
         } finally {
             if (needPass) kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
-                OverlayService.instance?.setPassThroughSync(false)
+                overlay?.setPassThroughSync(false)
             }
         }
     }
@@ -884,11 +892,12 @@ class AgentAccessibilityService : AccessibilityService() {
     }
 
     fun stopKeyProvisioning() {
+        val wasProv = AgentState.isKeyProvisioningActive || keyProvisionJob != null
         keyProvisionJob?.cancel()
         keyProvisionJob = null
         AgentState.isKeyProvisioningActive = false
         AgentState.awaitingClipboardKey = false
-        if (AgentState.status.value == Status.PROVISIONING_KEY || AgentState.status.value == Status.PAUSED) {
+        if (wasProv && (AgentState.status.value == Status.PROVISIONING_KEY || AgentState.status.value == Status.PAUSED)) {
             AgentState.setStatus(Status.IDLE, "Автополучение остановлено")
         }
     }
@@ -991,6 +1000,15 @@ class AgentAccessibilityService : AccessibilityService() {
                 val core = normalizeMessageCore(txt)
                 if (core.isNotEmpty()) seenIncomingKeys.add(core)
             }
+        }
+    }
+
+    private fun refreshDiffBaselineNow() {
+        val root = getActiveRootWindow()
+        val pkg = root?.packageName?.toString() ?: ""
+        if (pkg.isNotEmpty() && pkg != packageName && !RomAdapter.isLauncherPackage(pkg) && !pkg.contains("systemui")) {
+            val items = extractScreenTextItems(root)
+            synchronized(diffLock) { lastDiffPkg = pkg; lastObservedTexts = items; seedSeenIncoming(items) }
         }
     }
 
@@ -1179,6 +1197,7 @@ class AgentAccessibilityService : AccessibilityService() {
     }
 
     private suspend fun performSmartWait(maxSec: Int, wakeOnIncoming: Boolean) {
+        waitUserSkipRequested = false
         if (!isDiffWatchActive) {
             startUiDiffWatch(reset = false)
         } else if (wakeOnIncoming) {
@@ -1229,7 +1248,8 @@ class AgentAccessibilityService : AccessibilityService() {
                 if (wakeOnIncoming && lastIncomingMessageMs > baselineIncomingMs) {
                     wokeByMessage = true
                     break
-                } else if (!wakeOnIncoming || lastIncomingMessageMs == baselineIncomingMs) {
+                } else if (waitUserSkipRequested || goalEditedWhilePaused) {
+                    waitUserSkipRequested = false
                     AgentState.addDetailedOnly("[WAIT] Прервано пользователем")
                     break
                 }
@@ -1372,10 +1392,11 @@ class AgentAccessibilityService : AccessibilityService() {
     private suspend fun waitForUiUpdate(maxWaitMs: Long, minSettleMs: Long = 360L) {
         val deferred = CompletableDeferred<Unit>()
         uiUpdateSignal = deferred
-        withTimeoutOrNull(maxWaitMs) {
-            deferred.await()
+        try {
+            withTimeoutOrNull(maxWaitMs) { deferred.await() }
+        } finally {
+            if (uiUpdateSignal === deferred) uiUpdateSignal = null
         }
-        uiUpdateSignal = null
         delay(minSettleMs)
     }
 
@@ -1482,6 +1503,11 @@ class AgentAccessibilityService : AccessibilityService() {
             AgentState.reset()
             hasSentMessageInTask = false
             blockedPrematureDoneCount = 0
+            lastTypedText = ""
+            lastTypedTargetY = 0
+            agentTargetPackage = ""
+            totalApiRequestsInTask = 0
+            waitUserSkipRequested = false
             goalEditedWhilePaused = false
             apiCanceledByPause = false
             forceNextVision = false
@@ -1599,7 +1625,18 @@ class AgentAccessibilityService : AccessibilityService() {
         }
     }
 
+    private fun resumeAgentFromPause() {
+        serviceScope.launch {
+            if (AgentState.status.value != Status.PAUSED || AgentState.isKeyProvisioningActive) return@launch
+            refreshDiffBaselineNow()
+            if (AgentState.status.value != Status.PAUSED) return@launch
+            AgentState.addLog("Продолжаю выполнение с шага ${AgentState.stepCount}")
+            AgentState.setStatus(Status.RUNNING, "Продолжаю работу...")
+        }
+    }
+
     private fun cancelActiveApiForPause() {
+        activeApiPauseCancelFlag?.set(true)
         if (activeApiJob != null) {
             apiCanceledByPause = true
             if (::gemini.isInitialized) gemini.cancelActiveRequest()
@@ -1622,12 +1659,7 @@ class AgentAccessibilityService : AccessibilityService() {
                 if (AgentState.isKeyProvisioningActive) {
                     AgentState.addDetailedOnly("[KEYBOT] Продолжаю автополучение")
                     AgentState.setStatus(Status.PROVISIONING_KEY, "Продолжаю автополучение ключа...")
-                } else {
-                    apiCanceledByPause = false
-                    refreshDiffBaselineAfterPause()
-                    AgentState.addLog("Продолжаю выполнение с шага ${AgentState.stepCount}")
-                    AgentState.setStatus(Status.RUNNING, "Продолжаю работу...")
-                }
+                } else { resumeAgentFromPause() }
             }
             else -> {}
         }
@@ -1660,10 +1692,7 @@ class AgentAccessibilityService : AccessibilityService() {
         lastActionSig = ""
         repeatCount = 0
         goalEditedWhilePaused = true
-        if (activeApiJob != null) {
-            gemini.cancelActiveRequest()
-            activeApiJob?.cancel()
-        }
+        cancelActiveApiForPause()
         lastTypedText = ""
         stopUiDiffWatch(clearLog = true)
         forceNextVision = true
@@ -1675,6 +1704,7 @@ class AgentAccessibilityService : AccessibilityService() {
         lastStepWasPassiveWait = false
         lastStepWasBlocked = false
         sameUiStreak = 0
+        waitUserSkipRequested = true
         incomingMessageSignal?.complete(Unit)
         AgentState.addLog("Условия задачи изменены пользователем: «$cleanGoal». Учти новые условия и продолжай с текущего экрана.")
         if (resumeImmediately) {
@@ -1691,14 +1721,11 @@ class AgentAccessibilityService : AccessibilityService() {
                 if (AgentState.isKeyProvisioningActive) {
                     AgentState.addDetailedOnly("[KEYBOT] Продолжаю автополучение")
                     AgentState.setStatus(Status.PROVISIONING_KEY, "Продолжаю автополучение ключа...")
-                } else {
-                    refreshDiffBaselineAfterPause()
-                    AgentState.addLog("Продолжаю выполнение с шага ${AgentState.stepCount}")
-                    AgentState.setStatus(Status.RUNNING, "Продолжаю работу...")
-                }
+                } else { resumeAgentFromPause() }
             }
             Status.RUNNING -> {
                 userMiniWindowPauseUntilMs = 0L
+                waitUserSkipRequested = true
                 uiUpdateSignal?.complete(Unit)
                 incomingMessageSignal?.complete(Unit)
                 AgentState.addDetailedOnly("Принудительный переход к следующему шагу")
@@ -1720,6 +1747,7 @@ class AgentAccessibilityService : AccessibilityService() {
         }
         if (AgentState.status.value == Status.RUNNING) {
             AgentState.setStatus(Status.PAUSED, "Откат последнего действия...")
+            cancelActiveApiForPause()
         }
         serviceScope.launch {
             var undoDesc = "Откатил действие: ${last.action}"
@@ -1727,13 +1755,18 @@ class AgentAccessibilityService : AccessibilityService() {
                 "type" -> {
                     val root = getActiveRootWindow()
                     val focused = root?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-                    if (focused != null) {
-                        val args = Bundle().apply {
-                            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "")
-                        }
-                        focused.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
-                        lastTypedText = ""
-                        undoDesc = "Очистил введённый текст «${last.text.take(25)}»"
+                    if (focused != null && focused.isEditable) {
+                        val curText = focused.text?.toString().orEmpty()
+                        val pref = (lastTypedText.ifEmpty { last.text }).trim().take(24)
+                        if (pref.isEmpty() || curText.contains(pref, ignoreCase = true)) {
+                            val args = Bundle().apply {
+                                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "")
+                            }
+                            if (focused.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
+                                lastTypedText = ""
+                                undoDesc = "Очистил введённый текст «${last.text.take(25)}»"
+                            } else undoDesc = "Не удалось очистить поле ввода"
+                        } else undoDesc = "Пропустил очистку: в фокусе другое поле или текст изменён"
                     }
                 }
                 "click", "open_app", "web_search" -> {
@@ -1769,7 +1802,7 @@ class AgentAccessibilityService : AccessibilityService() {
         }
         val wasActive = hasActiveAgentTask()
         stopUiDiffWatch(clearLog = false)
-        gemini.cancelActiveRequest()
+        if (::gemini.isInitialized) gemini.cancelActiveRequest()
         activeApiJob?.cancel()
         loopJob?.cancel()
         nodeMap.clear()
@@ -1956,8 +1989,13 @@ class AgentAccessibilityService : AccessibilityService() {
             val needVision = forceNextVision || isCanvasGame || uiUnchanged || nodeCount < 2 || hasBlindListRows || (isBrowser && informativeTextCount < 4)
             forceNextVision = false
             lastCapturedVisualSamples = null
+            if (AgentState.status.value == Status.PAUSED) {
+                AgentState.stepCount = (AgentState.stepCount - 1).coerceAtLeast(0)
+                forceNextVision = true
+                continue
+            }
             if (needVision && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                AgentState.setStatus(Status.RUNNING, "Шаг ${AgentState.stepCount}: Vision-анализ...")
+                AgentState.setProgressMessage("Шаг ${AgentState.stepCount}: Vision-анализ...")
                 val t0 = System.currentTimeMillis()
                 val cropCandidate = if (
                     activePkg != "com.android.systemui" &&
@@ -1972,6 +2010,7 @@ class AgentAccessibilityService : AccessibilityService() {
                 lastVisualDiffPkg = activePkg
                 visualNoiseFloor = 0f
                 recentFailedCoords.clear()
+                blockedPrematureDoneCount = 0
             }
             val diffRep = if (screenshotB64 != null) {
                 analyzeVisualDiff(prevVisualSamples, lastCapturedVisualSamples, lastActionTargetX, lastActionTargetY)
@@ -2079,8 +2118,8 @@ class AgentAccessibilityService : AccessibilityService() {
                 continue
             }
 
-            val historyText = AgentState.getActionLogSnapshot().takeLast(12).joinToString("\n")
-            AgentState.setStatus(Status.RUNNING, "Шаг ${AgentState.stepCount}: думаю...")
+            val historyText = AgentState.getActionLogTail(12).joinToString("\n")
+            AgentState.setProgressMessage("Шаг ${AgentState.stepCount}: думаю...")
 
             AgentState.addDetailedOnly(
                 "[STEP #${AgentState.stepCount}] pkg=$activePkg | rect=${activeRect.left},${activeRect.top}-${activeRect.right},${activeRect.bottom} | nodes=$nodeCount | blind=$hasBlindListRows | json=${uiJson.length}ch | vision=${screenshotB64 != null}(${screenshotB64?.length ?: 0}ch, ${shotMs}ms) | visDiff=$diffPts(thr=$adaptiveGlobalThr,tile=${diffRep.maxTileChanged},roi=${diffRep.roiChanged},noise=${visualNoiseFloor.toInt()}) | noEff=$consecutiveNoEffectSteps"
@@ -2098,6 +2137,12 @@ class AgentAccessibilityService : AccessibilityService() {
             if (nodeCount == 0) {
                 AgentState.addDetailedOnly("[WINS] ${describeOpenWindows()}")
             }
+            if (++totalApiRequestsInTask > 800) {
+                stopAgent("Достигнут лимит API-запросов (800) для безопасности.")
+                return
+            }
+            val reqPauseCanceled = java.util.concurrent.atomic.AtomicBoolean(false)
+            apiCanceledByPause = false
             val result = try {
                 kotlinx.coroutines.coroutineScope {
                     val reqDeferred = async {
@@ -2118,15 +2163,17 @@ class AgentAccessibilityService : AccessibilityService() {
                         )
                     }
                     activeApiJob = reqDeferred
+                    activeApiPauseCancelFlag = reqPauseCanceled
                     try {
                         reqDeferred.await()
                     } finally {
                         if (activeApiJob === reqDeferred) activeApiJob = null
+                        if (activeApiPauseCancelFlag === reqPauseCanceled) activeApiPauseCancelFlag = null
                     }
                 }
             } catch (ce: kotlinx.coroutines.CancellationException) {
                 if (!currentCoroutineContext().isActive) throw ce
-                if (goalEditedWhilePaused || apiCanceledByPause || AgentState.status.value == Status.PAUSED) {
+                if (reqPauseCanceled.get() || goalEditedWhilePaused || apiCanceledByPause || AgentState.status.value == Status.PAUSED) {
                     val cancelMsg = if (goalEditedWhilePaused) {
                         "[GOAL] Прервал устаревший API-запрос — пересчитываю с обновлённой задачей"
                     } else {
@@ -2139,14 +2186,17 @@ class AgentAccessibilityService : AccessibilityService() {
                     continue
                 }
                 throw ce
+            } catch (e: Exception) {
+                Result.failure(e)
             }
-            replyContext = null
-            if (AgentState.status.value == Status.PAUSED) {
+            if (reqPauseCanceled.get() || AgentState.status.value == Status.PAUSED) {
+                apiCanceledByPause = false
                 AgentState.addDetailedOnly("[PAUSE] Ответ API пришёл уже на паузе — отбрасываю и пересчитаю после продолжения")
                 AgentState.stepCount = (AgentState.stepCount - 1).coerceAtLeast(0)
                 forceNextVision = true
                 continue
             }
+            replyContext = null
 
             val actionsBatch = result.getOrElse { err ->
                 stopAgent("Ошибка API: ${err.message}")
@@ -2169,6 +2219,13 @@ class AgentAccessibilityService : AccessibilityService() {
                 consecutiveGameWaits = 0
             }
 
+            if (actionsBatch.isEmpty()) {
+                consecutiveNoEffectSteps++
+                forceNextVision = true
+                AgentState.addDetailedOnly("[API] Пустой список действий — перечитываю экран")
+                delay(500L)
+                continue
+            }
             val isPassiveBatch = actionsBatch.all { it.action == "wait" || it.action == "done" || it.action == "wait_reply" }
             val batchSig = actionsBatch.joinToString("|") { act ->
                 when (act.action) {
@@ -2305,8 +2362,13 @@ class AgentAccessibilityService : AccessibilityService() {
                     AgentState.addDetailedOnly("[PAUSE] Пропускаю устаревший пакет после паузы — перечитываю свежий экран")
                     break
                 }
-while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMiniWindowPauseUntilMs) {
+            while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMiniWindowPauseUntilMs) {
                 delay(150L)
+            }
+            if (AgentState.status.value == Status.PAUSED || goalEditedWhilePaused) {
+                forceNextVision = true
+                AgentState.addDetailedOnly("[PAUSE] Пауза или смена цели во время ожидания — пропускаю шаг")
+                break
             }
             val actStartMs = System.currentTimeMillis()
             isAgentPerformingAction = true
@@ -2427,7 +2489,16 @@ while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMi
                     AgentState.addLog("Нет прикреплённых файлов для отправки")
                     return true
                 }
-                val idx = action.text.trim().toIntOrNull()?.minus(1)?.coerceIn(0, files.lastIndex) ?: 0
+                val rawIdx = action.text.trim()
+                val parsedNum = rawIdx.toIntOrNull()
+                val idx = when {
+                    parsedNum != null && parsedNum in 1..files.size -> parsedNum - 1
+                    rawIdx.isEmpty() && files.size == 1 -> 0
+                    else -> {
+                        AgentState.addLog("Вложение не выбрано: некорректный номер «$rawIdx» (1..${files.size})")
+                        return true
+                    }
+                }
                 val att = files[idx]
                 val file = java.io.File(att.localPath)
                 if (!file.exists()) {
@@ -2639,21 +2710,36 @@ while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMi
                 return true
             }
             "wait_reply" -> {
-                // Если перед wait_reply в поле ввода остался неотправленный текст — сначала отправляем его!
                 val rootNow = getActiveRootWindow()
                 if (lastTypedText.isNotEmpty() && rootNow != null) {
                     val sendNode = findSendButtonNode(rootNow)
-                    if (sendNode != null) {
-                        val r = Rect()
-                        sendNode.getBoundsInScreen(r)
-                        if (r.width() > 0 && r.height() > 0) {
-                            if (!sendNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
-                                dispatchGestureTap(r.centerX(), r.centerY())
+                    if (!prefs.autoSendMessages) {
+                        if (sendNode != null) {
+                            val r = Rect().also { sendNode.getBoundsInScreen(it) }
+                            if (r.width() > 0 && r.height() > 0) {
+                                AgentState.addDetailedOnly("[GUARD] wait_reply при autoSend=false — запрашиваю подтверждение")
+                                AgentState.setPendingAction(AgentAction("click", x = r.centerX(), y = r.centerY(), text = lastTypedText))
+                                AgentState.setStatus(Status.AWAITING_APPROVAL, "Жду подтверждения отправки")
+                                return false
                             }
-                            AgentState.addLog("Доотправил сообщение перед ожиданием ответа")
-                    hasSentMessageInTask = true
-                            lastTypedText = ""
-                            waitForUiUpdate(800L, 250L)
+                        }
+                        AgentState.addLog("Ожидание отложено: проверьте и отправьте черновик вручную")
+                        AgentState.setStatus(Status.PAUSED, "Проверьте черновик сообщения")
+                        return true
+                    }
+                    if (sendNode != null) {
+                        val r = Rect().also { sendNode.getBoundsInScreen(it) }
+                        if (r.width() > 0 && r.height() > 0) {
+                            val ok = sendNode.performAction(AccessibilityNodeInfo.ACTION_CLICK) || dispatchGestureTapSuspend(r.centerX(), r.centerY())
+                            if (ok) {
+                                AgentState.addLog("Доотправил сообщение перед ожиданием ответа")
+                                hasSentMessageInTask = true
+                                lastTypedText = ""
+                                waitForUiUpdate(800L, 250L)
+                            } else {
+                                AgentState.addLog("Не удалось доотправить сообщение перед ожиданием ответа")
+                                return true
+                            }
                         }
                     }
                 }

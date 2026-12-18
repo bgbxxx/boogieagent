@@ -57,6 +57,8 @@ data class AgentAction(
 object AgentState {
     private val logLock = Any()
     private const val MAX_DETAILED_LOG_LINES = 1200
+    private const val MAX_ACTION_LOG_LINES = 600
+    private val wsRegex = Regex("\\s+")
     private val tsFmt = object : ThreadLocal<java.text.SimpleDateFormat>() {
         override fun initialValue() = java.text.SimpleDateFormat("HH:mm:ss.SSS", java.util.Locale.getDefault())
     }
@@ -111,9 +113,11 @@ object AgentState {
 
     fun setStatus(newStatus: Status, stepDesc: String = "") {
         _status.value = newStatus
-        if (stepDesc.isNotEmpty()) {
-            _currentStepText.value = stepDesc
-        }
+        if (stepDesc.isNotEmpty()) _currentStepText.value = stepDesc
+    }
+
+    fun setProgressMessage(stepDesc: String) {
+        if (_status.value == Status.RUNNING && stepDesc.isNotEmpty()) _currentStepText.value = stepDesc
     }
 
     fun setPendingAction(action: AgentAction?) {
@@ -143,8 +147,12 @@ object AgentState {
             low.contains("собеседник печатает")
     }
 
-    fun getActionLogSnapshot(): List<String> = synchronized(logLock) {
-        actionLog.toList()
+    fun getActionLogSnapshot(): List<String> = synchronized(logLock) { actionLog.toList() }
+
+    fun getActionLogTail(limit: Int): List<String> = synchronized(logLock) {
+        if (limit <= 0 || actionLog.isEmpty()) emptyList()
+        else if (actionLog.size <= limit) actionLog.toList()
+        else actionLog.subList(actionLog.size - limit, actionLog.size).toList()
     }
 
     fun getDetailedLogSnapshot(): String = synchronized(logLock) {
@@ -173,6 +181,7 @@ object AgentState {
                 return
             }
             actionLog.add(entry)
+            if (actionLog.size > MAX_ACTION_LOG_LINES) actionLog.removeAt(0)
             _logs.value = actionLog.toList()
         }
     }
@@ -212,7 +221,7 @@ object AgentState {
     }
 
     fun appendScratchpad(note: String) {
-        val clean = note.replace("\n", " ").replace(Regex("\\s+"), " ").trim().take(360)
+        val clean = note.replace("\n", " ").replace(wsRegex, " ").trim().take(360)
         if (clean.isEmpty()) return
         synchronized(logLock) {
             val lines = taskScratchpad.lines().map { it.trim() }.filter { it.isNotEmpty() }.toMutableList()
