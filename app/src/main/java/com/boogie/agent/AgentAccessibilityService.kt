@@ -446,7 +446,7 @@ class AgentAccessibilityService : AccessibilityService() {
         }
 
         if (mode == WindowMode.GESTURE) {
-            var (realW, realH) = getRealScreenSize()
+            val (realW, realH) = getRealScreenSize()
             val rom = RomAdapter.current
             val spec = rom.buildFloatingGesture(realW, realH)
             if (spec == null) {
@@ -1949,7 +1949,7 @@ class AgentAccessibilityService : AccessibilityService() {
         lastActionTargetX = -1
         lastActionTargetY = -1
         recentFailedCoords.clear()
-        val (realW, realH) = getRealScreenSize()
+        var (realW, realH) = getRealScreenSize()
         val taskStartMs = System.currentTimeMillis()
         val seenDownloadFiles = HashSet<String>()
         var prevBrowserTabCount = -1
