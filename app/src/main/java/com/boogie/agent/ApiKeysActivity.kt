@@ -266,7 +266,12 @@ class ApiKeysActivity : AppCompatActivity() {
         content.addView(customCard, 1)
 
         // Карточка сворачиваемого списка ключей
-        val listCard = makeCard()
+        val listCard = makeCard().apply {
+            layoutTransition = android.animation.LayoutTransition().apply {
+                enableTransitionType(android.animation.LayoutTransition.CHANGING)
+                setDuration(200L)
+            }
+        }
         listCardRef = listCard
         val collapseHeader = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL

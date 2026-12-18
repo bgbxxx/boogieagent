@@ -139,6 +139,7 @@ class MainActivity : AppCompatActivity() {
     private var isFocusMenuOpen: Boolean = false
     private var focusHiddenBubble: View? = null
     private var focusBlurAnimator: android.animation.ValueAnimator? = null
+    private var currentFocusBlurRadius: Float = 0f
 
     private var isSelectionMode: Boolean = false
     private val selectedMessageIds = linkedSetOf<Int>()
@@ -1830,7 +1831,19 @@ class MainActivity : AppCompatActivity() {
     private fun exitSelectionMode() {
         isSelectionMode = false
         selectedMessageIds.clear()
-        selectionTopBar.visibility = View.GONE
+        selectionTopBar.animate().cancel()
+        selectionTopBar.animate()
+            .alpha(0f)
+            .translationY(-dp(10).toFloat())
+            .setDuration(150L)
+            .setInterpolator(DecelerateInterpolator(1.8f))
+            .withEndAction {
+                selectionTopBar.visibility = View.GONE
+                selectionTopBar.alpha = 1f
+                selectionTopBar.translationY = 0f
+            }
+            .start()
+        normalTopBar.animate().cancel()
         normalTopBar.visibility = View.VISIBLE
         normalTopBar.alpha = 0f
         normalTopBar.animate()
@@ -1839,8 +1852,24 @@ class MainActivity : AppCompatActivity() {
             .setInterpolator(DecelerateInterpolator(1.8f))
             .start()
         messageItems.forEach { item ->
-            item.checkBoxView.visibility = View.GONE
             item.rowView.setBackgroundColor(Color.TRANSPARENT)
+            val cb = item.checkBoxView
+            if (cb.visibility == View.VISIBLE) {
+                cb.animate().cancel()
+                cb.animate()
+                    .scaleX(0.5f)
+                    .scaleY(0.5f)
+                    .alpha(0f)
+                    .setDuration(150L)
+                    .setInterpolator(DecelerateInterpolator(1.8f))
+                    .withEndAction {
+                        cb.visibility = View.GONE
+                        cb.scaleX = 1f
+                        cb.scaleY = 1f
+                        cb.alpha = 1f
+                    }
+                    .start()
+            }
         }
     }
 
@@ -1916,6 +1945,7 @@ class MainActivity : AppCompatActivity() {
                 interpolator = DecelerateInterpolator(1.8f)
                 addUpdateListener { va ->
                     val r = va.animatedValue as Float
+                    currentFocusBlurRadius = r
                     mainLayer.setRenderEffect(RenderEffect.createBlurEffect(r, r, Shader.TileMode.CLAMP))
                 }
                 start()
@@ -2327,16 +2357,19 @@ class MainActivity : AppCompatActivity() {
         isFocusMenuOpen = false
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             focusBlurAnimator?.cancel()
-            if (immediate) {
+            if (immediate || currentFocusBlurRadius <= 0.35f) {
+                currentFocusBlurRadius = 0f
                 mainLayer.setRenderEffect(null)
             } else {
-                val startR = dp(18).toFloat()
+                val startR = currentFocusBlurRadius
                 focusBlurAnimator = android.animation.ValueAnimator.ofFloat(startR, 0f).apply {
-                    duration = 150L
+                    duration = 160L
                     interpolator = DecelerateInterpolator(1.5f)
                     addUpdateListener { va ->
                         val r = va.animatedValue as Float
+                        currentFocusBlurRadius = r
                         if (r <= 0.35f) {
+                            currentFocusBlurRadius = 0f
                             mainLayer.setRenderEffect(null)
                         } else {
                             mainLayer.setRenderEffect(RenderEffect.createBlurEffect(r, r, Shader.TileMode.CLAMP))
@@ -2354,12 +2387,13 @@ class MainActivity : AppCompatActivity() {
             focusOverlay.visibility = View.GONE
             return
         }
+        hidden?.alpha = 1f
         focusOverlay.animate().cancel()
         focusOverlay.animate()
             .alpha(0f)
-            .setDuration(150L)
+            .setDuration(160L)
+            .setInterpolator(DecelerateInterpolator(1.6f))
             .withEndAction {
-                hidden?.alpha = 1f
                 focusOverlay.alpha = 1f
                 focusOverlay.removeAllViews()
                 focusOverlay.visibility = View.GONE

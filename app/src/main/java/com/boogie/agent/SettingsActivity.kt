@@ -546,7 +546,12 @@ class SettingsActivity : AppCompatActivity() {
         val modelSec = makeSection(
             "Модель (${prefs.activeProvider.shortName})",
             "Выбери пресет или впиши название модели вручную"
-        )
+        ).apply {
+            layoutTransition = android.animation.LayoutTransition().apply {
+                enableTransitionType(android.animation.LayoutTransition.CHANGING)
+                setDuration(200L)
+            }
+        }
         val modelSecTitleTv = modelSec.getChildAt(0) as? TextView
         val geminiPresets = listOf(
             "Быстрая" to "gemini-3.5-flash-lite",

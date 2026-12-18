@@ -723,15 +723,20 @@ class AssistOverlayActivity : AppCompatActivity() {
         isLassoActive = active
         (lassoBtn.background as? GradientDrawable)?.setColor(if (active) pal.primary else pal.surfaceContainerHigh)
         lassoIcon.setColorFilter(if (active) pal.onPrimary else pal.onSurface)
+        lassoView.animate().cancel()
+        lassoHintPill.animate().cancel()
         if (active) {
             lassoView.resetPath()
+            lassoView.alpha = 0f
             lassoView.visibility = View.VISIBLE
+            lassoView.animate().alpha(1f).setDuration(180L).start()
             lassoHintPill.visibility = View.VISIBLE
             lassoHintPill.translationY = -dpF(24f)
             lassoHintPill.alpha = 0f
             lassoHintPill.animate().alpha(1f).translationY(0f).setDuration(220L).start()
         } else {
-            lassoView.visibility = View.GONE
+            lassoView.animate().alpha(0f).setDuration(180L)
+                .withEndAction { lassoView.visibility = View.GONE; lassoView.alpha = 1f }.start()
             lassoHintPill.animate().alpha(0f).translationY(-dpF(18f)).setDuration(180L)
                 .withEndAction { lassoHintPill.visibility = View.GONE }.start()
         }
@@ -759,7 +764,7 @@ class AssistOverlayActivity : AppCompatActivity() {
                     AttachmentManager.importCameraFile(this@AssistOverlayActivity, tmp)
                 } catch (_: Exception) { null }
             }
-            delay(200L)
+            delay(280L)
             setLassoMode(false)
             if (att != null) {
                 if (pendingAttachments.size >= 6) pendingAttachments.removeAt(0)

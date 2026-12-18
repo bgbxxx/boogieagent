@@ -98,6 +98,10 @@ class OnboardingActivity : AppCompatActivity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
             setPadding(0, dp(12), 0, dp(14))
+            layoutTransition = android.animation.LayoutTransition().apply {
+                enableTransitionType(android.animation.LayoutTransition.CHANGING)
+                setDuration(200L)
+            }
         }
         for (i in 0 until totalPages) {
             val dot = View(this).apply {
@@ -217,10 +221,20 @@ class OnboardingActivity : AppCompatActivity() {
         }
 
         val nextView = buildPageScroll(currentPage)
-        slideHost.removeAllViews()
-        slideHost.addView(nextView)
-
-        if (animate) {
+        if (animate && slideHost.childCount > 0) {
+            val prevViews = (0 until slideHost.childCount).map { slideHost.getChildAt(it) }
+            val exitOffset = (if (forward) -dp(28) else dp(28)).toFloat()
+            prevViews.forEach { oldV ->
+                oldV.animate().cancel()
+                oldV.animate()
+                    .alpha(0f)
+                    .translationX(exitOffset)
+                    .setInterpolator(DecelerateInterpolator(1.8f))
+                    .setDuration(160L)
+                    .withEndAction { slideHost.removeView(oldV) }
+                    .start()
+            }
+            slideHost.addView(nextView)
             val offset = (if (forward) dp(36) else -dp(36)).toFloat()
             nextView.alpha = 0f
             nextView.translationX = offset
@@ -230,6 +244,9 @@ class OnboardingActivity : AppCompatActivity() {
                 .setInterpolator(DecelerateInterpolator(2.0f))
                 .setDuration(220L)
                 .start()
+        } else {
+            slideHost.removeAllViews()
+            slideHost.addView(nextView)
         }
     }
 

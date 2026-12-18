@@ -358,7 +358,8 @@ class OverlayService : Service() {
         private fun startDragMode() {
             if (!isDragging) {
                 isDragging = true
-                alpha = 0.94f
+                animate().cancel()
+                animate().alpha(0.94f).setDuration(110L).start()
             }
         }
 
@@ -380,7 +381,8 @@ class OverlayService : Service() {
         private fun finishDrag() {
             if (!isDragging) return
             isDragging = false
-            alpha = 1.0f
+            animate().cancel()
+            animate().alpha(1.0f).setDuration(140L).start()
             Choreographer.getInstance().removeFrameCallback(frameCallback)
             frameUpdateScheduled = false
 
@@ -658,6 +660,10 @@ class OverlayService : Service() {
             setPadding(dp(14), dp(10), dp(12), dp(10))
             background = rootBg
             elevation = dp(10).toFloat()
+            layoutTransition = android.animation.LayoutTransition().apply {
+                enableTransitionType(android.animation.LayoutTransition.CHANGING)
+                setDuration(180L)
+            }
             addOnLayoutChangeListener { v, _, top, _, bottom, _, oldTop, _, oldBottom ->
                 val newH = bottom - top
                 val oldH = oldBottom - oldTop
