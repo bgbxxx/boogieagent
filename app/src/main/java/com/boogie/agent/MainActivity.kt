@@ -843,11 +843,12 @@ class MainActivity : AppCompatActivity() {
             }
         })
 
-        val initialSession = ChatHistoryStore.getOrCreateActiveSession(this, prefs.lastSessionId)
+        val initialSession = ChatHistoryStore.createNewSession(this)
         activeSessionId = initialSession.id
         prefs.lastSessionId = activeSessionId
         renderSession(initialSession)
         drawerController.refreshSessions(activeSessionId)
+        window.decorView.post { if (!isFinishing && !isDestroyed) UpdateChecker.checkOnLaunchIfDue(this) }
         updateModeUi()
 
         lifecycleScope.launch {

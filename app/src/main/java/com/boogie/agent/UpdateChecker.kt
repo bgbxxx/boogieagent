@@ -35,6 +35,8 @@ object UpdateChecker {
     private const val RELEASES_API = "https://api.github.com/repos/bgbxxx/boogieagent/releases/latest"
     private const val PREFS_NAME = "niobi_updater_prefs"
     private const val KEY_LAST_SEEN_VERSION = "last_seen_version"
+    private const val KEY_LAST_AUTO_CHECK_MS = "last_auto_check_ms"
+    private const val AUTO_CHECK_COOLDOWN_MS = 6L * 60L * 60L * 1000L
 
     @Volatile
     private var isDownloading = false
@@ -103,7 +105,21 @@ object UpdateChecker {
         }.start()
     }
 
-    fun checkAndShow(activity: AppCompatActivity, onDone: (() -> Unit)? = null) {
+    fun checkOnLaunchIfDue(activity: AppCompatActivity) {
+        if (isDownloading) return
+        val appCtx = activity.applicationContext
+        val sp = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val now = android.os.SystemClock.elapsedRealtime()
+        val last = sp.getLong(KEY_LAST_AUTO_CHECK_MS, Long.MIN_VALUE)
+        if (last != Long.MIN_VALUE && now >= last && (now - last) < AUTO_CHECK_COOLDOWN_MS) return
+        sp.edit().putLong(KEY_LAST_AUTO_CHECK_MS, now).apply()
+        checkAndShow(activity = activity, silent = true, onDone = null)
+    }
+
+    fun checkAndShow(activity: AppCompatActivity, onDone: (() -> Unit)? = null) =
+        checkAndShow(activity = activity, silent = false, onDone = onDone)
+
+    private fun checkAndShow(activity: AppCompatActivity, silent: Boolean, onDone: (() -> Unit)? = null) {
         Thread {
             try {
                 val req = Request.Builder()
@@ -119,7 +135,9 @@ object UpdateChecker {
                         activity.runOnUiThread {
                             if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
                             onDone?.invoke()
-                            Toast.makeText(activity, "Не удалось проверить обновления (HTTP ${resp.code})", Toast.LENGTH_SHORT).show()
+                            if (!silent) {
+                                Toast.makeText(activity, "Не удалось проверить обновления (HTTP ${resp.code})", Toast.LENGTH_SHORT).show()
+                            }
                         }
                         return@use
                     }
@@ -166,6 +184,7 @@ object UpdateChecker {
                     activity.runOnUiThread {
                         if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
                         onDone?.invoke()
+                        if (silent && isSame) return@runOnUiThread
                         showResultDialog(
                             activity = activity,
                             currentVer = currentVer,
@@ -182,7 +201,9 @@ object UpdateChecker {
                 activity.runOnUiThread {
                     if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
                     onDone?.invoke()
-                    Toast.makeText(activity, "Ошибка сети: ${e.message}", Toast.LENGTH_SHORT).show()
+                    if (!silent) {
+                        Toast.makeText(activity, "Ошибка сети: ${e.message}", Toast.LENGTH_SHORT).show()
+                    }
                 }
             }
         }.start()
