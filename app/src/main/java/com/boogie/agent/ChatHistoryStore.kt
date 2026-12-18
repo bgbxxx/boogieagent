@@ -50,7 +50,7 @@ object ChatHistoryStore {
     private val AGENT_200_REGEX = Regex("""\[API\]\s*<-\s*HTTP\s+200\s*\((\d+)ms\)\s*;\s*([^;\n]+)""")
     private val SEARCH_Q_REGEX = Regex("""\[CHAT-SEARCH\]\s*запросы:\s*(.+)""")
     private val DONE_STEPS_REGEX = Regex("""\[(?:DONE|STOP)\]\s*(?:reason=[^|]+\|\s*)?steps=(\d+)""")
-    private val WHITESPACE_REGEX = WHITESPACE_REGEX
+    private val WHITESPACE_REGEX: Regex = Regex("\\s+")
 
     fun parseMetaFromLogs(logs: String): ParsedLogMeta {
         if (logs.isBlank()) return ParsedLogMeta()
@@ -426,7 +426,7 @@ object ChatHistoryStore {
                 .let { if (it.length > 42) it.take(42) + "…" else it }
                 .ifEmpty {
                     val firstUser = messages.firstOrNull { it.role == "user" }?.body
-                        ?.replace("\n", " ")?.replace(Regex("\\s+"), " ")?.trim().orEmpty()
+                        ?.replace("\n", " ")?.replace(WHITESPACE_REGEX, " ")?.trim().orEmpty()
                     if (firstUser.length > 38) firstUser.take(38) + "…" else firstUser.ifEmpty { "Импорт из Gemini" }
                 }
             val session = ChatSession(
