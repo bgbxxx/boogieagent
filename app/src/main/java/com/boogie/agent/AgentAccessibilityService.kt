@@ -115,7 +115,21 @@ class AgentAccessibilityService : AccessibilityService() {
     private var totalApiRequestsInTask: Int = 0
     @Volatile private var lastIncomingMessageMs: Long = 0L
     @Volatile private var lastScreenDumpMs: Long = 0L
-    private val seenIncomingKeys = HashSet<String>()
+    private val seenIncomingKeys = LinkedHashSet<String>()
+    @Volatile private var actionAlreadyWaitedUi: Boolean = false
+    private val diffWsRegex = Regex("\\s+")
+    private val noisyTimeRangeRegex = Regex("\\b\\d{1,2}:\\d{2}\\s*/\\s*\\d{1,2}:\\d{2}\\b")
+    private val msgTsRegex = Regex("(?:получено в|received at)[\\u200d\\s]*(\\d{1,2}):(\\d{2})(?::(\\d{2}))?(?:\\s*([ap]m))?", RegexOption.IGNORE_CASE)
+    private val uiPreviewRegex = Regex("\"[td]\":\"([^\"]{1,36})\"")
+    private val ignoredDiffChrome = setOf(
+        "отправить", "прикрепить медиа", "прикрепить", "голосовое сообщение",
+        "видеосообщение", "записать видеосообщение", "записать голосовое сообщение", "команды бота", "эмодзи", "стикеры",
+        "эмодзи, стикеры и gif", "веб-вкладки", "ии-редактор", "расширенный редактор",
+        "ответ для", "отмена ответа", "нажмите для вызова меню", "фотография профиля",
+        "назад", "поиск", "ещё", "другие параметры", "дополнительные параметры",
+        "перейти вниз", "отложенная отправка", "send", "attach media", "attach", "voice message",
+        "video message", "emoji", "back", "search", "more options"
+    )
     private var lastPauseLogMs: Long = 0L
     private var effectsOverlay: AgentEffectsOverlay? = null
     private var effectsWatcherJob: Job? = null
@@ -432,7 +446,7 @@ class AgentAccessibilityService : AccessibilityService() {
         }
 
         if (mode == WindowMode.GESTURE) {
-            val (realW, realH) = getRealScreenSize()
+            var (realW, realH) = getRealScreenSize()
             val rom = RomAdapter.current
             val spec = rom.buildFloatingGesture(realW, realH)
             if (spec == null) {
@@ -730,15 +744,7 @@ class AgentAccessibilityService : AccessibilityService() {
         if (root == null) return emptyList()
         val items = mutableListOf<Pair<String, Int>>()
         val seen = HashSet<String>()
-        val ignoredChrome = setOf(
-            "отправить", "прикрепить медиа", "прикрепить", "голосовое сообщение",
-            "видеосообщение", "записать видеосообщение", "записать голосовое сообщение", "команды бота", "эмодзи", "стикеры",
-            "эмодзи, стикеры и gif", "веб-вкладки", "ии-редактор", "расширенный редактор",
-            "ответ для", "отмена ответа", "нажмите для вызова меню", "фотография профиля",
-            "назад", "поиск", "ещё", "другие параметры", "дополнительные параметры",
-            "перейти вниз", "отложенная отправка", "send", "attach media", "attach", "voice message",
-            "video message", "emoji", "back", "search", "more options"
-        )
+        val tempRect = Rect()
         fun walk(n: AccessibilityNodeInfo?, depth: Int) {
             if (n == null || depth > 26 || !n.isVisibleToUser) return
             val cls = n.className?.toString() ?: ""
@@ -747,22 +753,17 @@ class AgentAccessibilityService : AccessibilityService() {
             val rawDesc = n.contentDescription?.toString()?.trim() ?: ""
             val candidate = when {
                 rawText.isNotEmpty() -> rawText
-                rawDesc.length >= 2 && rawDesc.lowercase() !in ignoredChrome -> rawDesc
+                rawDesc.length >= 2 && rawDesc.lowercase() !in ignoredDiffChrome -> rawDesc
                 else -> ""
             }
             val lowCand = candidate.lowercase()
-            if (candidate.isNotEmpty() && lowCand !in ignoredChrome && lowCand != "null" && !lowCand.startsWith("отправить от имени") && !lowCand.startsWith("send as")) {
-                val normFull = candidate.replace("\n", " ").replace(Regex("\\s+"), " ").trim()
-                val norm = if (normFull.length > 220) {
-                    normFull.take(155) + " … " + normFull.takeLast(60)
-                } else {
-                    normFull
-                }
-                if (norm.isNotEmpty() && seen.add(norm)) {
-                    val r = Rect()
-                    n.getBoundsInScreen(r)
-                    if (r.width() > 0 && r.height() > 0) {
-                        items.add(Pair(norm, r.bottom))
+            if (candidate.isNotEmpty() && lowCand !in ignoredDiffChrome && lowCand != "null" && !lowCand.startsWith("отправить от имени") && !lowCand.startsWith("send as")) {
+                val normFull = candidate.replace("\n", " ").replace(diffWsRegex, " ").trim()
+                val norm = if (normFull.length > 220) normFull.take(155) + " … " + normFull.takeLast(60) else normFull
+                if (norm.isNotEmpty()) {
+                    n.getBoundsInScreen(tempRect)
+                    if (tempRect.width() > 0 && tempRect.height() > 0 && seen.add(norm)) {
+                        items.add(Pair(norm, tempRect.bottom))
                     }
                 }
             }
@@ -958,16 +959,19 @@ class AgentAccessibilityService : AccessibilityService() {
             low.contains("выбирает стикер")) return true
         if (low.contains("участник") && low.contains("в сети")) return true
         if (low.contains("загружено ") && low.contains(" из ")) return true
-        if (Regex("\\b\\d{1,2}:\\d{2}\\s*/\\s*\\d{1,2}:\\d{2}\\b").containsMatchIn(low)) return true
+        if (noisyTimeRangeRegex.containsMatchIn(low)) return true
         if (low.contains("мин.") && low.contains("сек.") && low.contains(" из ")) return true
-        if (low.contains("был(а) ") || low.startsWith("был ") || low.startsWith("была ") || low.contains("last seen")) return true
+        val isLastSeen = low.contains("был(а) ") || low.contains("last seen") ||
+            ((low.startsWith("был ") || low.startsWith("была ")) &&
+                (low.contains("в сети") || low.contains("недавно") || low.contains("только что") ||
+                    low.contains("давно") || low.contains("вчера в ") || low.contains("сегодня в ") || low.contains("в ")))
+        if (isLastSeen) return true
         if (low == "отложенная отправка" || low == "соединение..." || low == "обновление..." || low == "подключение..." || low.endsWith(" соединение...") || low.endsWith(" обновление...")) return true
         return false
     }
 
     private fun isMessageTimestampStale(text: String): Boolean {
-        val m = Regex("(?:получено в|received at)[\\u200d\\s]*(\\d{1,2}):(\\d{2})(?::(\\d{2}))?(?:\\s*([ap]m))?", RegexOption.IGNORE_CASE)
-            .find(text) ?: return false
+        val m = msgTsRegex.find(text) ?: return false
         var h = m.groupValues[1].toIntOrNull() ?: return false
         val min = m.groupValues[2].toIntOrNull() ?: return false
         val sec = m.groupValues[3].toIntOrNull() ?: 0
@@ -1003,11 +1007,19 @@ class AgentAccessibilityService : AccessibilityService() {
         }
     }
 
+    private fun rememberIncomingKey(core: String): Boolean {
+        if (core.isEmpty() || !seenIncomingKeys.add(core)) return false
+        while (seenIncomingKeys.size > 300) {
+            val it = seenIncomingKeys.iterator()
+            if (it.hasNext()) { it.next(); it.remove() } else break
+        }
+        return true
+    }
+
     private fun seedSeenIncoming(items: List<Pair<String, Int>>) {
         for ((txt, _) in items) {
             if (isIncomingChatMessage(txt)) {
-                val core = normalizeMessageCore(txt)
-                if (core.isNotEmpty()) seenIncomingKeys.add(core)
+                rememberIncomingKey(normalizeMessageCore(txt))
             }
         }
     }
@@ -1113,6 +1125,8 @@ class AgentAccessibilityService : AccessibilityService() {
         synchronized(diffLock) {
             if (lastDiffPkg.isNotEmpty() && pkg != lastDiffPkg) {
                 lastDiffPkg = pkg
+                uiDiffTimeline.clear()
+                diffWatchStartMs = now
                 lastObservedTexts = curItems
                 seedSeenIncoming(curItems)
                 return
@@ -1123,8 +1137,9 @@ class AgentAccessibilityService : AccessibilityService() {
             val curSet = curItems.map { it.first }.toHashSet()
             val added = curItems.filter { it.first !in prevSet }
             val removed = lastObservedTexts.filter { it.first !in curSet }
+            val keptCount = curItems.count { it.first in prevSet }
 
-            if (added.size >= 14) {
+            if (added.size >= 14 && keptCount < 2) {
                 lastObservedTexts = curItems
                 seedSeenIncoming(curItems)
                 return
@@ -1161,7 +1176,7 @@ class AgentAccessibilityService : AccessibilityService() {
 
                     if (isIncomingChatMessage(newTxt)) {
                         val core = normalizeMessageCore(newTxt)
-                        if (core.isNotEmpty() && seenIncomingKeys.add(core)) {
+                        if (rememberIncomingKey(core)) {
                             gotIncomingMsg = true
                         }
                     }
@@ -1199,7 +1214,14 @@ class AgentAccessibilityService : AccessibilityService() {
                 ""
             } else {
                 uiDiffTimeline.takeLast(8)
-                    .map { if (it.length > 110) it.take(107) + "…" else it }
+                    .map { line ->
+                        if (line.length <= 165) line
+                        else {
+                            val arrow = line.indexOf(" -> ")
+                            if (arrow > 45) line.take(42) + "…" + line.substring(arrow).take(120)
+                            else line.take(162) + "…"
+                        }
+                    }
                     .joinToString("\n")
             }
         }
@@ -1399,6 +1421,7 @@ class AgentAccessibilityService : AccessibilityService() {
     }
 
     private suspend fun waitForUiUpdate(maxWaitMs: Long, minSettleMs: Long = 360L) {
+        actionAlreadyWaitedUi = true
         val deferred = CompletableDeferred<Unit>()
         uiUpdateSignal = deferred
         try {
@@ -1878,7 +1901,9 @@ class AgentAccessibilityService : AccessibilityService() {
                     val iN = c.getColumnIndex(android.provider.MediaStore.MediaColumns.DISPLAY_NAME)
                     val iS = c.getColumnIndex(android.provider.MediaStore.MediaColumns.SIZE)
                     var cnt = 0
-                    while (c.moveToNext() && cnt < 15) {
+                    var scanned = 0
+                    while (cnt < 15 && scanned < 60 && c.moveToNext()) {
+                        scanned++
                         val name = if (iN >= 0) c.getString(iN)?.trim().orEmpty() else ""
                         val sz = if (iS >= 0) c.getLong(iS) else 0L
                         if (name.isNotEmpty() && sz > 0L && !isTemp(name) && !found.containsKey(name)) {
@@ -1943,6 +1968,7 @@ class AgentAccessibilityService : AccessibilityService() {
                 AgentState.addDetailedOnly("[GOAL] Продолжаю с обновлёнными условиями задачи")
             }
             AgentState.stepCount++
+            getRealScreenSize().let { realW = it.first; realH = it.second }
             var settledRoot = getActiveRootWindow()
             val settledRect = Rect().also { settledRoot?.getBoundsInScreen(it) }
             if (!isWindowFloating(lastMiniWindowBounds)) {
@@ -1986,19 +2012,20 @@ class AgentAccessibilityService : AccessibilityService() {
             }
 
             // Подключаем Vision, если дерево UI пустое, есть слепые строки списка или браузер не отдал текст страницы
-            val uiUnchanged = uiJson.isNotEmpty() && uiJson == prevStepUiJson
-            prevStepUiJson = uiJson
+            val prevUiSnap = prevStepUiJson
+            var uiUnchanged = uiJson.isNotEmpty() && uiJson == prevUiSnap
             if (activePkg.contains("chess") && !uiUnchanged && !lastStepWasPassiveWait && lastExecutedSummary.startsWith("click")) {
                 delay(3000L)
                 val redumpChess = dumpScreenUi()
                 uiJson = redumpChess.first
                 nodeCount = redumpChess.second
                 lastScreenDumpMs = System.currentTimeMillis()
-                prevStepUiJson = uiJson
+                uiUnchanged = uiJson.isNotEmpty() && uiJson == prevUiSnap
             }
+            prevStepUiJson = uiJson
             if (activePkg == "com.android.systemui") openedNotificationsInGoal = true
             val isCanvasGame = activePkg.lowercase().let { it.contains("chess") || it.contains("lichess") }
-            val needVision = forceNextVision || isCanvasGame || uiUnchanged || nodeCount < 2 || hasBlindListRows || (isBrowser && informativeTextCount < 4)
+            val needVision = forceNextVision || isCanvasGame || (uiUnchanged && !lastStepWasPassiveWait) || nodeCount < 2 || hasBlindListRows || (isBrowser && informativeTextCount < 4)
             forceNextVision = false
             lastCapturedVisualSamples = null
             if (AgentState.status.value == Status.PAUSED) {
@@ -2020,9 +2047,11 @@ class AgentAccessibilityService : AccessibilityService() {
             }
             if (activePkg != lastVisualDiffPkg) {
                 lastVisualDiffPkg = activePkg
+                prevVisualSamples = null
                 visualNoiseFloor = 0f
                 recentFailedCoords.clear()
                 blockedPrematureDoneCount = 0
+                consecutiveGameWaits = 0
             }
             val diffRep = if (screenshotB64 != null) {
                 analyzeVisualDiff(prevVisualSamples, lastCapturedVisualSamples, lastActionTargetX, lastActionTargetY)
@@ -2041,13 +2070,12 @@ class AgentAccessibilityService : AccessibilityService() {
                 (diffRep.roiChanged >= adaptiveRoiThr && diffRep.maxTileChanged >= 2)
             val visualChanged = diffPts < 0 || diffPts >= adaptiveGlobalThr || hasLocalReaction
 
-            if (lastStepWasBlocked || wasPaused) {
+            if (wasPaused) {
+                lastStepWasBlocked = false
+            } else if (lastStepWasBlocked) {
                 if (diffPts >= 0) {
-                    visualNoiseFloor = if (visualNoiseFloor <= 0.1f) {
-                        diffPts.toFloat()
-                    } else {
-                        (visualNoiseFloor * 0.55f + diffPts * 0.45f).coerceIn(0f, 30f)
-                    }
+                    visualNoiseFloor = if (visualNoiseFloor <= 0.1f) diffPts.toFloat().coerceIn(0f, 30f)
+                    else (visualNoiseFloor * 0.55f + diffPts * 0.45f).coerceIn(0f, 30f)
                 }
                 lastStepWasBlocked = false
             } else if (AgentState.stepCount > 1 && !lastStepWasPassiveWait) {
@@ -2099,8 +2127,8 @@ class AgentAccessibilityService : AccessibilityService() {
             }
             val goalWantsDl = AgentState.currentGoal.contains("скач", true) || AgentState.currentGoal.contains("download", true)
             val newDlLabels = mutableListOf<String>()
-            if (isBrowser || goalWantsDl) {
-                val curDls = scanRecentDownloads(taskStartMs - 1000L)
+            if (goalWantsDl || lastStepClickedDownload) {
+                val curDls = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { scanRecentDownloads(taskStartMs - 1000L) }
                 for ((fname, label) in curDls) {
                     if (seenDownloadFiles.add(fname)) newDlLabels.add(label)
                 }
@@ -2136,7 +2164,8 @@ class AgentAccessibilityService : AccessibilityService() {
             AgentState.addDetailedOnly(
                 "[STEP #${AgentState.stepCount}] pkg=$activePkg | rect=${activeRect.left},${activeRect.top}-${activeRect.right},${activeRect.bottom} | nodes=$nodeCount | blind=$hasBlindListRows | json=${uiJson.length}ch | vision=${screenshotB64 != null}(${screenshotB64?.length ?: 0}ch, ${shotMs}ms) | visDiff=$diffPts(thr=$adaptiveGlobalThr,tile=${diffRep.maxTileChanged},roi=${diffRep.roiChanged},noise=${visualNoiseFloor.toInt()}) | noEff=$consecutiveNoEffectSteps"
             )
-            val uiPreview = Regex("\"[td]\":\"([^\"]{1,36})\"")
+            if (lastStepFeedback.length > 700) lastStepFeedback = lastStepFeedback.takeLast(700)
+            val uiPreview = uiPreviewRegex
                 .findAll(uiJson)
                 .map { it.groupValues[1].trim() }
                 .filter { it.isNotEmpty() }
@@ -2384,6 +2413,7 @@ class AgentAccessibilityService : AccessibilityService() {
             }
             val actStartMs = System.currentTimeMillis()
             isAgentPerformingAction = true
+            actionAlreadyWaitedUi = false
             val shouldContinue = try {
                 executeAction(action, bypassedApproval = false)
             } finally {
@@ -2423,14 +2453,13 @@ class AgentAccessibilityService : AccessibilityService() {
                 }
                 if (mustBreakBatch) {
                     AgentState.addDetailedOnly("[BATCH] Обрываю хвост пакета после ${action.action} (пропущено ${actionsBatch.lastIndex - idx}, след.=$nextAct), перечитываю свежий UI")
-                    waitForUiUpdate(550L, 200L)
+                    if (!actionAlreadyWaitedUi && action.action != "wait") waitForUiUpdate(550L, 200L)
                     break
                 }
 
-                if (idx < actionsBatch.lastIndex) {
-                    waitForUiUpdate(350L, 100L)
-                } else {
-                    waitForUiUpdate(850L, 360L)
+                if (!actionAlreadyWaitedUi && action.action != "wait") {
+                    if (idx < actionsBatch.lastIndex) waitForUiUpdate(350L, 100L)
+                    else waitForUiUpdate(850L, 360L)
                 }
             }
         }

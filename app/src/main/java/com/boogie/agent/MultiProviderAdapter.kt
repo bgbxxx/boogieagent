@@ -195,6 +195,7 @@ object MultiProviderAdapter {
 
             var overloadErrors = 0
             var rateLimitErrors = 0
+            var concurrent429Keys = 0
             var deadKeyErrors = 0
             var modelBlocked = false
             var longModelBlock = false
@@ -291,8 +292,9 @@ object MultiProviderAdapter {
                                 }
                                 429 -> {
                                     consecutiveGatewayErrors = 0
-                                    rateLimitErrors++
-                                    GeminiApiClient.keyRateLimitedUntilMs[keySlot] = System.currentTimeMillis() + GeminiApiClient.KEY_429_COOLDOWN_MS
+                                    val isConc = low.contains("concurrent") || low.contains("parallel")
+                                    if (isConc) concurrent429Keys++ else rateLimitErrors++
+                                    GeminiApiClient.keyRateLimitedUntilMs[keySlot] = System.currentTimeMillis() + if (isConc) 12_000L else GeminiApiClient.KEY_429_COOLDOWN_MS
                                 }
                                 502, 504, in 520..524 -> {
                                     overloadErrors++
@@ -467,6 +469,10 @@ object MultiProviderAdapter {
                 }
                 delay(200L)
             }
+            if (concurrent429Keys >= activeKeys.size) {
+                log("[CHAT-PROVIDER] $provLabel: лимит параллельных запросов (429) — пропускаю остальные модели")
+                break
+            }
         }
 
         ProviderStreamResult(error = lastErr)
@@ -526,6 +532,7 @@ object MultiProviderAdapter {
 
             var overloadErrors = 0
             var rateLimitErrors = 0
+            var concurrent429Keys = 0
             var deadKeyErrors = 0
             var modelBlocked = false
             var longModelBlock = false
@@ -662,8 +669,9 @@ object MultiProviderAdapter {
                             }
                             if (resp.code == 429) {
                                 consecutiveGatewayErrors = 0
-                                rateLimitErrors++
-                                GeminiApiClient.keyRateLimitedUntilMs[keySlot] = System.currentTimeMillis() + GeminiApiClient.KEY_429_COOLDOWN_MS
+                                val isConc = low.contains("concurrent") || low.contains("parallel")
+                                if (isConc) concurrent429Keys++ else rateLimitErrors++
+                                GeminiApiClient.keyRateLimitedUntilMs[keySlot] = System.currentTimeMillis() + if (isConc) 12_000L else GeminiApiClient.KEY_429_COOLDOWN_MS
                                 lastError = Exception("HTTP 429 ($provLabel/$model)")
                                 AgentState.addDetailedOnly("[API] <- HTTP 429 (${durMs}ms) ; $provLabel/$model ; ${summarizeErr(bodyStr)}")
                                 return@use
@@ -778,6 +786,10 @@ object MultiProviderAdapter {
                     break
                 }
                 delay(250L)
+            }
+            if (concurrent429Keys >= activeKeys.size) {
+                AgentState.addDetailedOnly("[API-PROVIDER] $provLabel: лимит параллельных запросов (429) — пропускаю остальные модели")
+                break
             }
         }
         Result.failure(lastError)
