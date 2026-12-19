@@ -58,6 +58,65 @@ object WebSearchEngine {
     private val CITY_SPLIT_REGEX = Regex("""[\s,?!.;:]+""")
     private val DEDUP_NON_ALNUM_REGEX = Regex("""[^\p{L}\p{N}]+""")
     private val SHORT_DATE_REGEX = Regex("""(\d{1,2}\s+[A-Za-z]{3}\s+\d{4})""")
+    private val SCRIPT_STYLE_REGEX = Regex("""<(?:script|style|noscript|svg)\b[^>]*>.*?</(?:script|style|noscript|svg)>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+    private val PRICE_QUERY_REGEX = Regex("""(цен[аыу]|стоим|тариф|подписк|курс|рубл|price|cost|plan)""", RegexOption.IGNORE_CASE)
+    private val NOISE_HOSTS = setOf("ya.ru", "www.ya.ru", "yandex.ru", "www.yandex.ru", "google.com", "www.google.com")
+
+    private val pageClient = GeminiKeyValidator.sharedHttpClient.newBuilder()
+        .connectTimeout(2, TimeUnit.SECONDS)
+        .readTimeout(2, TimeUnit.SECONDS)
+        .callTimeout(3, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .build()
+
+    private fun isNoiseUrl(url: String): Boolean {
+        val low = url.lowercase()
+        if (low.isBlank()) return true
+        val host = low.substringAfter("://", "").substringBefore("/").substringBefore(":")
+        if (host in NOISE_HOSTS) return true
+        val path = low.substringAfter("://", "").substringAfter("/", "")
+        return host.endsWith(".ru") && path.isEmpty() && host.count { it == '.' } == 1
+    }
+
+    private suspend fun fetchPageExcerpt(url: String, query: String): String {
+        if (url.isBlank() || url.contains("news.google.com/rss") || isNoiseUrl(url)) return ""
+        return try {
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", UA)
+                .header("Accept-Language", "ru-RU,ru;q=0.9,en;q=0.7")
+                .get()
+                .build()
+            GeminiKeyValidator.executeCancellable(pageClient, req) { resp ->
+                if (!resp.isSuccessful) return@executeCancellable ""
+                val ct = resp.header("Content-Type").orEmpty().lowercase()
+                if (ct.isNotEmpty() && !ct.contains("text/html") && !ct.contains("text/plain")) return@executeCancellable ""
+                val raw = resp.body?.string()?.take(180_000).orEmpty()
+                if (raw.isBlank()) return@executeCancellable ""
+                val noScript = SCRIPT_STYLE_REGEX.replace(raw, " ")
+                val text = cleanText(noScript)
+                if (text.length < 80) return@executeCancellable ""
+                val terms = query.lowercase().split(CITY_SPLIT_REGEX).filter { it.length >= 3 }
+                val sentences = text.split(Regex("""(?<=[.!?…])\s+|\s+\|\s+"""))
+                val scored = sentences.filter { it.length in 25..420 }.sortedByDescending { seg ->
+                    val l = seg.lowercase()
+                    var score = 0
+                    for (t in terms) if (l.contains(t)) score += 2
+                    if (l.contains("руб") || l.contains("₽") || l.contains("мес") || l.contains("год") || l.contains("тариф") || l.contains("бесплат")) score += 3
+                    score
+                }
+                val pick = (if (scored.isNotEmpty()) scored.take(4) else sentences.take(3))
+                    .joinToString(" ")
+                    .replace(MULTI_WS_REGEX, " ")
+                    .trim()
+                pick.take(700)
+            }
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            ""
+        }
+    }
     private val xmlTagRegexCache = java.util.concurrent.ConcurrentHashMap<String, Regex>()
 
     private fun extractWeatherCity(query: String): String {
@@ -181,12 +240,12 @@ object WebSearchEngine {
                 engines.add("OpenMeteo")
             }
 
-            val buckets = listOf(
-                bingNewsDef.await(),
-                gNewsDef.await(),
-                bingWebDef.await(),
-                ddgDef.await()
-            )
+            val isPriceQuery = PRICE_QUERY_REGEX.containsMatchIn(cleanQuery)
+            val buckets = if (isPriceQuery) {
+                listOf(ddgDef.await(), bingWebDef.await(), bingNewsDef.await(), gNewsDef.await())
+            } else {
+                listOf(bingNewsDef.await(), gNewsDef.await(), bingWebDef.await(), ddgDef.await())
+            }
             // Собираем сбалансированно: сначала по 2 лучших с каждого движка, затем остаток
             for (round in 0 until 4) {
                 for (b in buckets) {
@@ -208,12 +267,32 @@ object WebSearchEngine {
         val seenKeys = HashSet<String>()
         val deduped = mutableListOf<WebSearchHit>()
         for (h in combined) {
+            if (h.engine != "OpenMeteo" && isNoiseUrl(h.url)) continue
             val titleKey = h.title.lowercase().replace(DEDUP_NON_ALNUM_REGEX, "").take(48)
             val urlKey = h.url.substringBefore("?").lowercase().trimEnd('/')
             val key = if (titleKey.length >= 8) titleKey else urlKey
             if (key.isEmpty() || !seenKeys.add(key)) continue
             deduped.add(h)
             if (deduped.size >= maxResults) break
+        }
+
+        val needEnrich = deduped.withIndex()
+            .filter { (_, h) -> h.engine != "OpenMeteo" && !h.url.contains("news.google.com/rss") && !isNoiseUrl(h.url) }
+            .take(2)
+        if (needEnrich.isNotEmpty()) {
+            coroutineScope {
+                val jobs = needEnrich.map { (idx, h) ->
+                    idx to async { withTimeoutOrNull(2200L) { fetchPageExcerpt(h.url, cleanQuery) } }
+                }
+                for ((idx, def) in jobs) {
+                    val ex = def.await().orEmpty()
+                    if (ex.isNotBlank()) {
+                        val cur = deduped[idx]
+                        val merged = if (cur.snippet.isBlank()) ex else "${cur.snippet} | $ex"
+                        deduped[idx] = cur.copy(snippet = merged.take(900))
+                    }
+                }
+            }
         }
 
         val durMs = android.os.SystemClock.uptimeMillis() - startMs

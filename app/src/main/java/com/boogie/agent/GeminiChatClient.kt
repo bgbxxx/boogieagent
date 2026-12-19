@@ -124,7 +124,7 @@ object GeminiChatClient {
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(7, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(11, TimeUnit.SECONDS)
         .writeTimeout(18, TimeUnit.SECONDS)
         .callTimeout(85, TimeUnit.SECONDS)
         .build()
@@ -336,8 +336,9 @@ object GeminiChatClient {
             extraLogs.appendLine("[${ts()}] $msg")
         }
         val webBlock = WebSearchEngine.formatForPrompt(webResp)
+        val cleanUserQuestion = userPrompt.substringAfter("Запрос пользователя:", userPrompt).trim().ifEmpty { userPrompt.trim() }
         val augmentedPrompt = buildString {
-            appendLine(userPrompt.trim())
+            appendLine(cleanUserQuestion)
             appendLine()
             appendLine(webBlock)
             appendLine()
@@ -897,17 +898,23 @@ object GeminiChatClient {
                                 }
                                 if (attemptSearch && (code == 400 || code == 403 || code == 429)) {
                                     log("[CHAT-SEARCH] $effModel вернула HTTP $code с google_search — отключаю поиск на этот запрос")
-                                    if (code == 400) modelAllowsSearch = false
+                                    if (code == 400) {
+                                        modelAllowsSearch = false
+                                        searchFailedThisRequest = true
+                                        attemptSearch = false
+                                        fellBackFromSearch = true
+                                        retryWithoutSearch = true
+                                        return@use
+                                    }
                                     if (code == 429) {
                                         searchDisabledUntilMs[searchBucket] = maxOf(
                                             searchDisabledUntilMs[searchBucket] ?: 0L,
                                             System.currentTimeMillis() + SEARCH_COOLDOWN_MS
                                         )
+                                        keyRateLimitedUntilMs[keySlot] = System.currentTimeMillis() + KEY_429_COOLDOWN_MS
+                                        rateLimitErrors++
                                     }
                                     searchFailedThisRequest = true
-                                    attemptSearch = false
-                                    fellBackFromSearch = true
-                                    retryWithoutSearch = true
                                     return@use
                                 }
                                 lastError = "HTTP $code ($effModel): $errSnippet"
