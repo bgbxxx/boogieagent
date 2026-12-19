@@ -636,7 +636,7 @@ class AssistOverlayActivity : AppCompatActivity() {
                 setStroke(dp(1), pal.outlineVariant)
             }
             layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = dp(8); marginEnd = dp(26) }
         }
         val hTv = TextView(this).apply {
@@ -645,13 +645,24 @@ class AssistOverlayActivity : AppCompatActivity() {
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             setTextColor(pal.primary)
             setPadding(0, 0, 0, dp(4))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            )
         }
-        val contentBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val contentBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
         val streamTv = TextView(this).apply {
             textSize = 14.5f
             setTextColor(pal.onSurface)
             setLineSpacing(dpF(2f), 1.08f)
             setTextIsSelectable(true)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            )
         }
         contentBox.addView(streamTv)
         card.addView(hTv)
