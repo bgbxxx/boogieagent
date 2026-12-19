@@ -1,3 +1,4 @@
+import java.util.concurrent.TimeUnit
 import java.util.Base64
 
 plugins {
@@ -13,7 +14,7 @@ fun getShortCommitHash(): String {
     return try {
         val process = ProcessBuilder("git", "rev-parse", "--short=7", "HEAD").start()
         val hash = process.inputStream.bufferedReader().use { it.readText().trim() }
-        val finished = process.waitFor(3, java.util.concurrent.TimeUnit.SECONDS)
+        val finished = process.waitFor(3, TimeUnit.SECONDS)
         if (!finished) {
             process.destroyForcibly()
             "local"
