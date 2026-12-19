@@ -639,12 +639,23 @@ class AssistOverlayActivity : AppCompatActivity() {
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = dp(8); marginEnd = dp(26) }
         }
+        val maxHeaderW = (resources.displayMetrics.widthPixels - dp(120)).coerceAtLeast(dp(120))
+        val headerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, dp(4))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
         val hTv = TextView(this).apply {
             text = header
             textSize = 12f
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             setTextColor(pal.primary)
-            setPadding(0, 0, 0, dp(4))
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            maxWidth = maxHeaderW
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
             )
@@ -655,6 +666,36 @@ class AssistOverlayActivity : AppCompatActivity() {
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
             )
         }
+        val copyBtn = ImageView(this).apply {
+            tag = "ai_copy_btn"
+            setImageResource(R.drawable.ic_copy)
+            setColorFilter(pal.onSurfaceVariant)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            contentDescription = "Скопировать ответ"
+            setPadding(dp(5), dp(5), dp(5), dp(5))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(pal.surfaceContainerHigh)
+            }
+            visibility = if (header.contains("думаю", ignoreCase = true)) View.GONE else View.VISIBLE
+            layoutParams = LinearLayout.LayoutParams(dp(26), dp(26)).apply { marginStart = dp(8) }
+            setOnClickListener {
+                val txt = (contentBox.tag as? String)?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: extractCardText(contentBox).trim()
+                if (txt.isEmpty() || txt == "•••") return@setOnClickListener
+                val cm = getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                cm.setPrimaryClip(android.content.ClipData.newPlainText("Niobi Reply", txt))
+                setImageResource(R.drawable.ic_check)
+                setColorFilter(pal.primary)
+                Toast.makeText(this@AssistOverlayActivity, "Ответ скопирован", Toast.LENGTH_SHORT).show()
+                postDelayed({
+                    if (!isFinishing && !isDestroyed) {
+                        setImageResource(R.drawable.ic_copy)
+                        setColorFilter(pal.onSurfaceVariant)
+                    }
+                }, 1300L)
+            }
+        }
         val streamTv = TextView(this).apply {
             textSize = 14.5f
             setTextColor(pal.onSurface)
@@ -664,13 +705,29 @@ class AssistOverlayActivity : AppCompatActivity() {
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
             )
         }
+        headerRow.addView(hTv)
+        headerRow.addView(copyBtn)
         contentBox.addView(streamTv)
-        card.addView(hTv)
+        card.addView(headerRow)
         card.addView(contentBox)
         feedList.addView(card)
         if (animate) animateBubbleEntry(card)
         scrollFeedToBottom()
         return Triple(hTv, contentBox, streamTv)
+    }
+
+    private fun extractCardText(view: View): String {
+        if (view.tag == "agent_switch_btn") return ""
+        if (view is TextView) return view.text?.toString().orEmpty()
+        if (view is android.view.ViewGroup) {
+            val parts = mutableListOf<String>()
+            for (i in 0 until view.childCount) {
+                val t = extractCardText(view.getChildAt(i)).trim()
+                if (t.isNotEmpty()) parts.add(t)
+            }
+            return parts.joinToString("\n")
+        }
+        return ""
     }
 
     private fun updateModeChip() {
@@ -960,10 +1017,14 @@ class AssistOverlayActivity : AppCompatActivity() {
             val header = if (res.modelUsed.isNotBlank()) "${res.providerName} • ${res.modelUsed}" else res.providerName
             hTv.text = header
             val finalReply = res.reply.ifBlank { lastSnap }
+            contentBox.tag = finalReply
+            (hTv.parent as? android.view.ViewGroup)?.findViewWithTag<View>("ai_copy_btn")?.visibility =
+                if (finalReply.isNotBlank()) View.VISIBLE else View.GONE
             MarkdownRenderer.renderInto(this@AssistOverlayActivity, contentBox, finalReply, pal, isSelectable = true)
             if (res.suggestSwitchToAgent) {
                 val goalToRun = res.suggestedAgentGoal.ifBlank { prompt }
                 contentBox.addView(TextView(this@AssistOverlayActivity).apply {
+                    tag = "agent_switch_btn"
                     text = "Запустить задачу в Агенте →"
                     textSize = 12.5f
                     typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
