@@ -609,7 +609,11 @@ class AssistOverlayActivity : AppCompatActivity() {
                 this.text = text
                 textSize = 14.5f
                 setTextColor(pal.onPrimary)
-                maxWidth = maxW
+                maxWidth = (maxW - dp(26)).coerceAtLeast(dp(120))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                )
             })
         }
         row.addView(box)

@@ -2782,9 +2782,10 @@ class MainActivity : AppCompatActivity() {
                                 }
                             }
                             layoutParams = LinearLayout.LayoutParams(
-                                LinearLayout.LayoutParams.MATCH_PARENT,
+                                LinearLayout.LayoutParams.WRAP_CONTENT,
                                 LinearLayout.LayoutParams.WRAP_CONTENT
                             ).apply {
+                                gravity = Gravity.CENTER_HORIZONTAL
                                 if (fileAtts.isNotEmpty() || promptText.isNotBlank()) bottomMargin = dp(8)
                             }
                             setOnClickListener { AttachmentManager.openAttachment(this@MainActivity, att, pal) }
@@ -2795,7 +2796,7 @@ class MainActivity : AppCompatActivity() {
                             maxWidth = maxBubbleW - dp(24)
                             maxHeight = dp(280)
                             layoutParams = FrameLayout.LayoutParams(
-                                FrameLayout.LayoutParams.MATCH_PARENT,
+                                FrameLayout.LayoutParams.WRAP_CONTENT,
                                 FrameLayout.LayoutParams.WRAP_CONTENT,
                                 Gravity.CENTER
                             )
@@ -3117,7 +3118,7 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
                     layoutParams = LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
                         LinearLayout.LayoutParams.WRAP_CONTENT
                     ).apply {
                         if (idx < imgAtts.lastIndex || fileAtts.isNotEmpty()) bottomMargin = dp(8)
@@ -3127,9 +3128,10 @@ class MainActivity : AppCompatActivity() {
                 val iv = ImageView(this).apply {
                     adjustViewBounds = true
                     scaleType = ImageView.ScaleType.FIT_CENTER
+                    maxWidth = (resources.displayMetrics.widthPixels * 0.78f).toInt()
                     maxHeight = dp(280)
                     layoutParams = FrameLayout.LayoutParams(
-                        FrameLayout.LayoutParams.MATCH_PARENT,
+                        FrameLayout.LayoutParams.WRAP_CONTENT,
                         FrameLayout.LayoutParams.WRAP_CONTENT
                     )
                 }
