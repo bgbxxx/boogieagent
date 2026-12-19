@@ -288,13 +288,18 @@ class AgentAccessibilityService : AccessibilityService() {
         while (cur != null && !cur.isClickable) {
             cur = cur.parent
         }
-        if (cur != null && cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
-            if (shouldShowCursorEffect()) {
-                val rr = Rect()
-                node.getBoundsInScreen(rr)
-                if (rr.width() > 0 && rr.height() > 0) effectsOverlay?.showTap(rr.centerX().toFloat(), rr.centerY().toFloat())
+        if (cur != null) {
+            val rr = Rect().also { node.getBoundsInScreen(it) }
+            if (rr.width() > 0 && rr.height() > 0) {
+                OverlayService.instance?.peekScreenRect(rr, 620L)
+                effectsOverlay?.dimEdgeNear(rr.centerX().toFloat(), rr.centerY().toFloat())
             }
-            return true
+            if (cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                if (shouldShowCursorEffect() && rr.width() > 0 && rr.height() > 0) {
+                    effectsOverlay?.showTap(rr.centerX().toFloat(), rr.centerY().toFloat())
+                }
+                return true
+            }
         }
         val r = Rect()
         node.getBoundsInScreen(r)
@@ -345,6 +350,8 @@ class AgentAccessibilityService : AccessibilityService() {
     ): Boolean {
         val overlay = OverlayService.instance
         val needPass = overlay?.intersectsSegment(x1, y1, x2, y2) == true
+        if (needPass) overlay?.peekScreenSegment(x1, y1, x2, y2, holdMs = moveMs + holdMs + 400L)
+        effectsOverlay?.dimEdgeNear(x1.toFloat(), y1.toFloat())
         return try {
             if (needPass) overlay?.setPassThroughSync(true)
             val movePath = Path().apply {
@@ -375,6 +382,7 @@ class AgentAccessibilityService : AccessibilityService() {
         } finally {
             if (needPass) kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
                 overlay?.setPassThroughSync(false)
+                overlay?.endPeekSoon()
             }
         }
     }
@@ -3012,7 +3020,7 @@ class AgentAccessibilityService : AccessibilityService() {
                 val cand = rootInActiveWindow
                 if (cand != null && cand.packageName?.toString() != packageName) root = cand
             }
-            if (root == null) return listOf(Rect(targetRect))
+            if (root == null) return emptyList()
             val hits = ArrayList<Rect>()
             var totalNodes = 0
             val tmp = Rect()
@@ -3027,9 +3035,8 @@ class AgentAccessibilityService : AccessibilityService() {
                     val cls = node.className?.toString().orEmpty()
                     val isMedia = cls.endsWith("ImageView") || cls.endsWith("WebView") || cls.endsWith("SurfaceView") || cls.endsWith("TextureView") || cls.endsWith("VideoView")
                     val cc = node.childCount
-                    if ((hasLabel && area < screenArea * 45L / 100L) ||
-                        (isInter && cc <= 2 && area < screenArea * 12L / 100L) ||
-                        (cc == 0 && isMedia && area < screenArea * 75L / 100L)
+                    if ((hasLabel && cc <= 2 && area < screenArea * 8L / 100L) ||
+                        (isInter && cc <= 2 && area < screenArea * 6L / 100L)
                     ) {
                         val cl = Rect(maxOf(tmp.left, targetRect.left), maxOf(tmp.top, targetRect.top), minOf(tmp.right, targetRect.right), minOf(tmp.bottom, targetRect.bottom))
                         if (cl.width() > 8 && cl.height() > 8) hits.add(cl)
@@ -3042,19 +3049,12 @@ class AgentAccessibilityService : AccessibilityService() {
                 }
             }
             walk(root, 0)
-            if (hits.isEmpty() && totalNodes < 8) listOf(Rect(targetRect)) else hits
-        } catch (_: Exception) { listOf(Rect(targetRect)) }
+            hits
+        } catch (_: Exception) { emptyList() }
     }
 
     suspend fun captureRawScreenshot(): Bitmap? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
-        val hidEffects = effectsOverlay?.isShowing() == true
-        if (hidEffects) {
-            effectsOverlay?.setScreenshotHidden(true)
-            delay(35L)
-        }
-        val overlay = OverlayService.instance
-        overlay?.setHiddenForCapture(true)
         return try {
             withTimeoutOrNull(2200L) {
                 suspendCancellableCoroutine { cont ->
@@ -3092,21 +3092,15 @@ class AgentAccessibilityService : AccessibilityService() {
                 }
             }
         } finally {
-            overlay?.setHiddenForCapture(false)
-            if (hidEffects) effectsOverlay?.setScreenshotHidden(false)
+            Unit
         }
     }
 
     private suspend fun captureScreenshotBase64(cropRect: Rect? = null): String? {
-        val hidEffects = effectsOverlay?.isShowing() == true
-        if (hidEffects) {
-            effectsOverlay?.setScreenshotHidden(true)
-            delay(35L)
-        }
         try {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
         val overlay = OverlayService.instance
-        overlay?.setHiddenForCapture(true)
+        overlay?.setHiddenForCapture(true, cropRect)
         return try {
             withTimeoutOrNull(2200L) {
             suspendCancellableCoroutine { cont ->
@@ -3257,7 +3251,7 @@ class AgentAccessibilityService : AccessibilityService() {
         }
     
         } finally {
-            if (hidEffects) effectsOverlay?.setScreenshotHidden(false)
+            Unit
         }
     }
 
@@ -3616,6 +3610,8 @@ class AgentAccessibilityService : AccessibilityService() {
                 forceNextVision
             if (clickable != null && !preferGesture) {
                 if (mRect.width() > 0 && mRect.height() > 0) {
+                    OverlayService.instance?.peekScreenRect(mRect, 620L)
+                    effectsOverlay?.dimEdgeNear(mRect.centerX().toFloat(), mRect.centerY().toFloat())
                     flyCursorBeforeAction(mRect.centerX(), mRect.centerY())
                 }
                 if (clickable.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
@@ -3647,10 +3643,13 @@ class AgentAccessibilityService : AccessibilityService() {
     }
 
     private suspend fun dispatchGestureTapSuspend(x: Int, y: Int): Boolean {
+        val overlay = OverlayService.instance
+        val needPass = overlay?.intersectsPoint(x, y) == true
+        if (needPass) overlay?.peekScreenPoint(x, y, holdMs = 680L)
+        effectsOverlay?.dimEdgeNear(x.toFloat(), y.toFloat())
         flyCursorBeforeAction(x, y)
         if (shouldShowCursorEffect()) effectsOverlay?.showTap(x.toFloat(), y.toFloat())
-        val needPass = OverlayService.instance?.intersectsPoint(x, y) == true
-        if (needPass) OverlayService.instance?.setPassThroughSync(true)
+        if (needPass) overlay?.setPassThroughSync(true)
         return try {
             val path = Path().apply { moveTo(x.toFloat(), y.toFloat()) }
             val gesture = GestureDescription.Builder()
@@ -3659,12 +3658,15 @@ class AgentAccessibilityService : AccessibilityService() {
             dispatchGestureSuspend(gesture)
         } finally {
             if (needPass) kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
-                OverlayService.instance?.setPassThroughSync(false)
+                overlay?.setPassThroughSync(false)
+                overlay?.endPeekSoon()
             }
         }
     }
 
     private fun dispatchGestureTap(x: Int, y: Int) {
+        OverlayService.instance?.peekScreenPoint(x, y, holdMs = 650L)
+        effectsOverlay?.dimEdgeNear(x.toFloat(), y.toFloat())
         if (shouldShowCursorEffect()) effectsOverlay?.showTap(x.toFloat(), y.toFloat())
         val needPass = OverlayService.instance?.intersectsPoint(x, y) == true
         if (needPass) OverlayService.instance?.setPassThrough(true)
@@ -3674,14 +3676,15 @@ class AgentAccessibilityService : AccessibilityService() {
             .build()
         val dispatched = dispatchGesture(gesture, object : GestureResultCallback() {
             override fun onCompleted(gestureDescription: GestureDescription?) {
-                if (needPass) OverlayService.instance?.setPassThrough(false)
+                if (needPass) { OverlayService.instance?.setPassThrough(false); OverlayService.instance?.endPeekSoon() }
             }
             override fun onCancelled(gestureDescription: GestureDescription?) {
-                if (needPass) OverlayService.instance?.setPassThrough(false)
+                if (needPass) { OverlayService.instance?.setPassThrough(false); OverlayService.instance?.endPeekSoon() }
             }
         }, null)
         if (!dispatched && needPass) {
             OverlayService.instance?.setPassThrough(false)
+            OverlayService.instance?.endPeekSoon()
         }
     }
 
@@ -3796,7 +3799,11 @@ class AgentAccessibilityService : AccessibilityService() {
         AgentState.addDetailedOnly("[SWIPE] ($sx1,$sy1)->($sx2,$sy2) dx=$dx dy=$dy [$dir]")
         if (shouldShowCursorEffect()) effectsOverlay?.showSwipe(sx1.toFloat(), sy1.toFloat(), sx2.toFloat(), sy2.toFloat(), 320L)
         val needPass = OverlayService.instance?.intersectsSegment(sx1, sy1, sx2, sy2) == true
-        if (needPass) OverlayService.instance?.setPassThrough(true)
+        if (needPass) {
+            OverlayService.instance?.peekScreenSegment(sx1, sy1, sx2, sy2, holdMs = 750L)
+            OverlayService.instance?.setPassThrough(true)
+        }
+        effectsOverlay?.dimEdgeNear(sx1.toFloat(), sy1.toFloat())
         val path = Path().apply {
             moveTo(sx1.toFloat(), sy1.toFloat())
             lineTo(sx2.toFloat(), sy2.toFloat())
@@ -3806,10 +3813,10 @@ class AgentAccessibilityService : AccessibilityService() {
             .build()
         val dispatched = dispatchGesture(gesture, object : GestureResultCallback() {
             override fun onCompleted(gestureDescription: GestureDescription?) {
-                if (needPass) OverlayService.instance?.setPassThrough(false)
+                if (needPass) { OverlayService.instance?.setPassThrough(false); OverlayService.instance?.endPeekSoon() }
             }
             override fun onCancelled(gestureDescription: GestureDescription?) {
-                if (needPass) OverlayService.instance?.setPassThrough(false)
+                if (needPass) { OverlayService.instance?.setPassThrough(false); OverlayService.instance?.endPeekSoon() }
             }
         }, null)
         if (!dispatched && needPass) {

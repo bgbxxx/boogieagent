@@ -45,8 +45,19 @@ class AgentEffectsOverlay(private val context: Context) {
     }
 
     fun setScreenshotHidden(hidden: Boolean) {
-        screenshotHidden = hidden
-        mainHandler.post { effectView?.setCaptureDim(hidden) }
+        screenshotHidden = false
+    }
+
+    fun dimEdgeNear(x: Float, y: Float, holdMs: Long = 680L) {
+        if (!active || destroyed) return
+        val dm = context.resources.displayMetrics
+        val w = dm.widthPixels.toFloat().coerceAtLeast(1f)
+        val h = dm.heightPixels.toFloat().coerceAtLeast(1f)
+        val margin = 34f * dm.density
+        if (x >= margin && x <= (w - margin) && y >= margin && y <= (h - margin)) return
+        mainHandler.post {
+            effectView?.triggerEdgeLocalDim(x, y, holdMs)
+        }
     }
 
     fun moveCursorTo(x: Float, y: Float): Long {
@@ -239,6 +250,17 @@ class AgentEffectsOverlay(private val context: Context) {
         private var captureDim = 0f
         private var captureHoldUntilMs = 0L
         private val releaseDimRunnable = Runnable { captureDimActive = false; postInvalidateOnAnimation() }
+        private var edgeDimX = 0f
+        private var edgeDimY = 0f
+        private var edgeDimAlpha = 0f
+        private var edgeDimActive = false
+        private var edgeDimUntilMs = 0L
+        private var lastEdgeDimX = -1f
+        private var lastEdgeDimY = -1f
+        private var edgeDimShader: RadialGradient? = null
+        private val edgeDimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_OUT)
+        }
 
         private val stars = ArrayList<StarCursor>()
         private val taps = ArrayList<TapRipple>()
@@ -318,6 +340,14 @@ class AgentEffectsOverlay(private val context: Context) {
                     postInvalidateOnAnimation()
                 }
             }
+        }
+
+        fun triggerEdgeLocalDim(x: Float, y: Float, holdMs: Long) {
+            edgeDimX = x
+            edgeDimY = y
+            edgeDimActive = true
+            edgeDimUntilMs = SystemClock.uptimeMillis() + holdMs
+            postInvalidateOnAnimation()
         }
 
         fun setGlowTarget(on: Boolean, anchors: List<PointF>) {
@@ -509,13 +539,16 @@ class AgentEffectsOverlay(private val context: Context) {
             val target = if (glowTarget) 1f else 0f
             glowAlpha = if (glowAlpha < target) min(target, glowAlpha + dtSec * 2.6f) else max(target, glowAlpha - dtSec * 2.4f)
             if (actionBoost > 0f) actionBoost = max(0f, actionBoost - dtSec * 2.4f)
-            val dimTgt = if (captureDimActive) 1f else 0f
-            captureDim = if (captureDim < dimTgt) min(dimTgt, captureDim + dtSec * 5.8f) else max(dimTgt, captureDim - dtSec * 3.1f)
-            val edgeDimMul = 1f - 0.55f * captureDim
-            val starDimMul = 1f - 0.86f * captureDim
+            if (edgeDimActive && now >= edgeDimUntilMs) edgeDimActive = false
+            val edgeDimTgt = if (edgeDimActive) 1f else 0f
+            edgeDimAlpha = if (edgeDimAlpha < edgeDimTgt) min(edgeDimTgt, edgeDimAlpha + dtSec * 7.5f) else max(edgeDimTgt, edgeDimAlpha - dtSec * 3.2f)
+            val edgeDimMul = 1f
+            val starDimMul = 1f
 
             // 1. Обводка экрана — плавно выезжает из-за краёв и уезжает обратно
             if (glowAlpha > 0.005f) {
+                val useEdgeCutout = edgeDimAlpha > 0.005f
+                val borderLayer = if (useEdgeCutout) canvas.saveLayer(0f, 0f, w.toFloat(), h.toFloat(), null) else -1
                 val edgeEase = if (glowTarget) {
                     val inv = 1f - glowAlpha
                     1f - inv * inv * inv
@@ -551,6 +584,23 @@ class AgentEffectsOverlay(private val context: Context) {
                 rectF.set(edgeInset, edgeInset, w - edgeInset, h - edgeInset)
                 val edgeR = (cornerRadiusPx - slideOffset * 0.5f).coerceAtLeast(dp(12f))
                 canvas.drawRoundRect(rectF, edgeR, edgeR, borderPaint)
+                if (useEdgeCutout) {
+                    val rad = dp(54f)
+                    if (edgeDimShader == null || lastEdgeDimX != edgeDimX || lastEdgeDimY != edgeDimY) {
+                        lastEdgeDimX = edgeDimX
+                        lastEdgeDimY = edgeDimY
+                        edgeDimShader = RadialGradient(
+                            edgeDimX, edgeDimY, rad,
+                            intArrayOf(Color.argb(235, 0, 0, 0), Color.argb(140, 0, 0, 0), Color.TRANSPARENT),
+                            floatArrayOf(0f, 0.55f, 1f),
+                            Shader.TileMode.CLAMP
+                        )
+                    }
+                    edgeDimPaint.shader = edgeDimShader
+                    edgeDimPaint.alpha = (edgeDimAlpha * 255f).toInt().coerceIn(0, 255)
+                    canvas.drawCircle(edgeDimX, edgeDimY, rad, edgeDimPaint)
+                    canvas.restoreToCount(borderLayer)
+                }
             }
 
 
@@ -726,7 +776,7 @@ class AgentEffectsOverlay(private val context: Context) {
                 drawPhantomDot(canvas, s.curX, s.curY, a, scale, primaryBright, primaryCore)
             }
 
-            if (glowTarget || glowAlpha > 0.005f || taps.isNotEmpty() || swipes.isNotEmpty() || anyStarBusy || captureDim > 0.005f || captureDimActive) {
+            if (glowTarget || glowAlpha > 0.005f || taps.isNotEmpty() || swipes.isNotEmpty() || anyStarBusy || edgeDimAlpha > 0.005f || edgeDimActive) {
                 postInvalidateOnAnimation()
             } else {
                 stars.clear()

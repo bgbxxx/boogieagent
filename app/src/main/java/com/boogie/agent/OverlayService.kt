@@ -267,15 +267,17 @@ class OverlayService : Service() {
             }
         }
 
-        fun startPeek(rects: List<android.graphics.RectF>, fadeInMs: Long = 200L) {
+        fun startPeek(rects: List<android.graphics.RectF>, fadeInMs: Long = 140L, holdMs: Long = 580L) {
             removeCallbacks(peekReleaseRun)
             if (visibility != View.VISIBLE) visibility = View.VISIBLE
             peekLocalRects = rects
-            peekHoldUntilMs = android.os.SystemClock.uptimeMillis() + 920L
+            peekHoldUntilMs = android.os.SystemClock.uptimeMillis() + holdMs
             animatePeekTo(1f, fadeInMs)
+            postDelayed(peekReleaseRun, holdMs + 300L)
         }
 
-        fun scheduleEndPeek(fadeOutMs: Long = 320L) {
+        fun scheduleEndPeek(fadeOutMs: Long = 260L) {
+            if (peekStrength <= 0.005f && peekLocalRects.isEmpty()) return
             removeCallbacks(peekReleaseRun)
             val wait = (peekHoldUntilMs - android.os.SystemClock.uptimeMillis()).coerceAtLeast(0L)
             if (wait > 0L) postDelayed(peekReleaseRun, wait) else animatePeekTo(0f, fadeOutMs)
@@ -312,9 +314,9 @@ class OverlayService : Service() {
             }
             val sx = mw.toFloat() / w.toFloat()
             val sy = mh.toFloat() / h.toFloat()
-            val feather = (dp(18) * sx).coerceAtLeast(2f)
-            val pad = dp(12).toFloat()
-            val rad = (dp(14) * sx).coerceAtLeast(2f)
+            val feather = (dp(10) * sx).coerceAtLeast(2f)
+            val pad = dp(6).toFloat()
+            val rad = (dp(10) * sx).coerceAtLeast(2f)
             if (peekBlurFilter == null || peekBlurFeather != feather) {
                 peekBlurFeather = feather
                 peekBlurFilter = android.graphics.BlurMaskFilter(feather, android.graphics.BlurMaskFilter.Blur.NORMAL)
@@ -1151,13 +1153,46 @@ class OverlayService : Service() {
         else mainHandler.post { applyPassThroughOnMain(passThrough) }
     }
 
-    suspend fun setHiddenForCapture(hidden: Boolean) {
+    fun peekScreenRect(screenRect: Rect, holdMs: Long = 640L) {
+        val run = Runnable {
+            val view = overlayView ?: return@Runnable
+            if (!view.isAttachedToWindow || isDragging || isEditingGoal || view.width <= 0 || view.height <= 0) return@Runnable
+            val loc = IntArray(2).also { view.getLocationOnScreen(it) }
+            val w = view.width.toFloat()
+            val h = view.height.toFloat()
+            val l = (screenRect.left - loc[0]).toFloat().coerceIn(0f, w)
+            val t = (screenRect.top - loc[1]).toFloat().coerceIn(0f, h)
+            val r = (screenRect.right - loc[0]).toFloat().coerceIn(0f, w)
+            val b = (screenRect.bottom - loc[1]).toFloat().coerceIn(0f, h)
+            if (r - l <= 4f || b - t <= 4f) return@Runnable
+            view.startPeek(listOf(android.graphics.RectF(l, t, r, b)), fadeInMs = 130L, holdMs = holdMs)
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) run.run() else mainHandler.post(run)
+    }
+
+    fun peekScreenPoint(x: Int, y: Int, radiusDp: Int = 26, holdMs: Long = 680L) {
+        val r = dp(radiusDp)
+        peekScreenRect(Rect(x - r, y - r, x + r, y + r), holdMs)
+    }
+
+    fun peekScreenSegment(x1: Int, y1: Int, x2: Int, y2: Int, padDp: Int = 20, holdMs: Long = 750L) {
+        val p = dp(padDp)
+        peekScreenRect(Rect(minOf(x1, x2) - p, minOf(y1, y2) - p, maxOf(x1, x2) + p, maxOf(y1, y2) + p), holdMs)
+    }
+
+    fun endPeekSoon(fadeOutMs: Long = 260L) {
+        if (Looper.myLooper() == Looper.getMainLooper()) overlayView?.scheduleEndPeek(fadeOutMs)
+        else mainHandler.post { overlayView?.scheduleEndPeek(fadeOutMs) }
+    }
+
+    suspend fun setHiddenForCapture(hidden: Boolean, captureBounds: Rect? = null) {
         if (!hidden) {
             withContext(Dispatchers.Main) {
-                overlayView?.scheduleEndPeek(320L)
+                overlayView?.scheduleEndPeek(260L)
             }
             return
         }
+        if (captureBounds == null) return
         val info = withContext(Dispatchers.Main) {
             val view = overlayView ?: return@withContext null
             if (!view.isAttachedToWindow || isDragging || isEditingGoal || view.width <= 0 || view.height <= 0) return@withContext null
@@ -1165,8 +1200,10 @@ class OverlayService : Service() {
             Triple(view, Rect(loc[0], loc[1], loc[0] + view.width, loc[1] + view.height), Pair(view.width.toFloat(), view.height.toFloat()))
         } ?: return
         val (view, ovRect, dims) = info
+        val overlap = Rect(ovRect)
+        if (!overlap.intersect(captureBounds)) return
         val screenHits = withContext(Dispatchers.Default) {
-            AgentAccessibilityService.instance?.findContentRectsUnder(ovRect).orEmpty()
+            AgentAccessibilityService.instance?.findContentRectsUnder(overlap).orEmpty()
         }
         if (screenHits.isEmpty()) return
         val localRects = screenHits.mapNotNull { r ->
@@ -1179,10 +1216,10 @@ class OverlayService : Service() {
         if (localRects.isEmpty()) return
         val started = withContext(Dispatchers.Main) {
             if (!view.isAttachedToWindow || isDragging || isEditingGoal) return@withContext false
-            view.startPeek(localRects, 200L)
+            view.startPeek(localRects, fadeInMs = 140L, holdMs = 360L)
             true
         }
-        if (started) delay(230L)
+        if (started) delay(155L)
     }
 
     suspend fun setPassThroughSync(passThrough: Boolean) {
