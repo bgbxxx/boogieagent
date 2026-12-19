@@ -12,7 +12,16 @@ fun getShortCommitHash(): String {
     }
     return try {
         val process = ProcessBuilder("git", "rev-parse", "--short=7", "HEAD").start()
-        process.inputStream.bufferedReader().readText().trim().ifEmpty { "local" }
+        val hash = process.inputStream.bufferedReader().use { it.readText().trim() }
+        val finished = process.waitFor(3, java.util.concurrent.TimeUnit.SECONDS)
+        if (!finished) {
+            process.destroyForcibly()
+            "local"
+        } else if (process.exitValue() == 0 && hash.isNotEmpty()) {
+            hash
+        } else {
+            "local"
+        }
     } catch (e: Exception) {
         "local"
     }

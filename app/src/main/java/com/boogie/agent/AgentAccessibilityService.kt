@@ -154,14 +154,14 @@ class AgentAccessibilityService : AccessibilityService() {
                 lastMiniWindowBounds = getMiniWindowBounds()
             }
             pendingMiniWindowApply = true
-            modeChangedAtMs = System.currentTimeMillis()
+            modeChangedAtMs = android.os.SystemClock.elapsedRealtime()
         }
         AgentState.addLog("Режим окна: ${mode.label}")
     }
 
     private suspend fun applyPendingMiniWindowIfReady(fromPauseResume: Boolean) {
         if (!pendingMiniWindowApply) return
-        if (!fromPauseResume && (System.currentTimeMillis() - modeChangedAtMs) < 1200L) return
+        if (!fromPauseResume && (android.os.SystemClock.elapsedRealtime() - modeChangedAtMs) < 1200L) return
         pendingMiniWindowApply = false
         if (AgentState.windowMode != WindowMode.FULLSCREEN) {
             isAgentPerformingAction = true
@@ -169,7 +169,7 @@ class AgentAccessibilityService : AccessibilityService() {
                 ensureMiniWindowIfNeeded()
             } finally {
                 isAgentPerformingAction = false
-                agentActionFinishedAtMs = System.currentTimeMillis()
+                agentActionFinishedAtMs = android.os.SystemClock.elapsedRealtime()
             }
         }
     }
@@ -926,26 +926,37 @@ class AgentAccessibilityService : AccessibilityService() {
     private fun isCurrentWindowMessenger(): Boolean =
         isMessengerPackage(getActiveRootWindow()?.packageName?.toString() ?: "")
 
+    private val normDlRuRegex = Regex("загружено\\s+[\\d.,]+\\s*(?:kb|mb|gb|кб|мб|гб)?\\s*из\\s+[\\d.,]+\\s*(?:kb|mb|gb|кб|мб|гб)?,?", RegexOption.IGNORE_CASE)
+    private val normDlEnRegex = Regex("downloaded\\s+[\\d.,]+\\s*(?:kb|mb|gb)?\\s*of\\s+[\\d.,]+\\s*(?:kb|mb|gb)?,?", RegexOption.IGNORE_CASE)
+    private val normReceivedAtRegex = Regex("((?:получено в|received at)[\\u200d\\s]*\\d{1,2}:\\d{2}(?::\\d{2})?(?:\\s*[ap]m)?).*$", RegexOption.IGNORE_CASE)
+    private val normReactionsRegex = Regex("реакции:.*$", RegexOption.IGNORE_CASE)
+    private val normWsRegex = Regex("\\s+")
+    private val lastSeenTimeRegex = Regex("\\bв\\s+\\d{1,2}:\\d{2}\\b")
+
     private fun isCurrentChatGroup(root: AccessibilityNodeInfo? = getActiveRootWindow()): Boolean {
+        val winRect = Rect().also { root?.getBoundsInScreen(it) }
+        val headerMaxY = if (!winRect.isEmpty) {
+            winRect.top + maxOf((winRect.height() * 0.22f).toInt(), 220)
+        } else Int.MAX_VALUE
         val items = extractScreenTextItems(root)
-        return items.any { (txt, _) ->
+        return items.any { (txt, bottom) ->
+            if (bottom > headerMaxY || txt.length > 90) return@any false
             val low = txt.lowercase()
             low.contains("участник") || low.contains("подписчик") ||
                 low.contains("members") || low.contains("subscribers") ||
-                low.contains("печатают") || low.contains("и ещё ") ||
-                low.contains("записывают") || low.contains("отправляют")
+                low.contains("печатают") || low.contains("записывают") || low.contains("отправляют") ||
+                (low.contains("и ещё ") && (low.contains("печата") || low.contains("записыва") || low.contains("отправля")))
         }
     }
 
     private fun normalizeMessageCore(text: String): String {
         return text.lowercase()
-            .replace(Regex("загружено\\s+[\\d.,]+\\s*(?:kb|mb|gb|кб|мб|гб)?\\s*из\\s+[\\d.,]+\\s*(?:kb|mb|gb|кб|мб|гб)?,?", RegexOption.IGNORE_CASE), "")
-            .replace(Regex("downloaded\\s+[\\d.,]+\\s*(?:kb|mb|gb)?\\s*of\\s+[\\d.,]+\\s*(?:kb|mb|gb)?,?", RegexOption.IGNORE_CASE), "")
-            .replace(Regex("\\b[\\d.,]+\\s*(?:kb|mb|gb|кб|мб|гб)\\b", RegexOption.IGNORE_CASE), "")
-            .replace(Regex("((?:получено в|received at)[\\u200d\\s]*\\d{1,2}:\\d{2}(?::\\d{2})?(?:\\s*[ap]m)?).*$", RegexOption.IGNORE_CASE), "$1")
-            .replace(Regex("реакции:.*$", RegexOption.IGNORE_CASE), "")
+            .replace(normDlRuRegex, "")
+            .replace(normDlEnRegex, "")
+            .replace(normReceivedAtRegex, "$1")
+            .replace(normReactionsRegex, "")
             .replace(",", " ")
-            .replace(Regex("\\s+"), " ")
+            .replace(normWsRegex, " ")
             .trim()
     }
 
@@ -961,10 +972,10 @@ class AgentAccessibilityService : AccessibilityService() {
         if (low.contains("загружено ") && low.contains(" из ")) return true
         if (noisyTimeRangeRegex.containsMatchIn(low)) return true
         if (low.contains("мин.") && low.contains("сек.") && low.contains(" из ")) return true
-        val isLastSeen = low.contains("был(а) ") || low.contains("last seen") ||
+        val isLastSeen = low.length <= 56 && (low.contains("был(а) ") || low.contains("last seen") ||
             ((low.startsWith("был ") || low.startsWith("была ")) &&
                 (low.contains("в сети") || low.contains("недавно") || low.contains("только что") ||
-                    low.contains("давно") || low.contains("вчера в ") || low.contains("сегодня в ") || low.contains("в ")))
+                    low.contains("давно") || low.contains("назад") || lastSeenTimeRegex.containsMatchIn(low))))
         if (isLastSeen) return true
         if (low == "отложенная отправка" || low == "соединение..." || low == "обновление..." || low == "подключение..." || low.endsWith(" соединение...") || low.endsWith(" обновление...")) return true
         return false
@@ -1058,9 +1069,9 @@ class AgentAccessibilityService : AccessibilityService() {
         synchronized(diffLock) {
             if (reset) {
                 uiDiffTimeline.clear()
-                diffWatchStartMs = System.currentTimeMillis()
+                diffWatchStartMs = android.os.SystemClock.elapsedRealtime()
             } else if (diffWatchStartMs == 0L) {
-                diffWatchStartMs = System.currentTimeMillis()
+                diffWatchStartMs = android.os.SystemClock.elapsedRealtime()
             }
             if (validPkg) {
                 lastDiffPkg = pkg
@@ -1107,7 +1118,7 @@ class AgentAccessibilityService : AccessibilityService() {
     private fun sampleUiDiffIfNeeded(force: Boolean = false) {
         if (!isDiffWatchActive) return
         if (AgentState.status.value == Status.PAUSED) return
-        val now = System.currentTimeMillis()
+        val now = android.os.SystemClock.elapsedRealtime()
         if (!force && (now - lastDiffSampleMs) < 160L) return
         lastDiffSampleMs = now
 
@@ -1267,7 +1278,7 @@ class AgentAccessibilityService : AccessibilityService() {
             val sig = CompletableDeferred<Unit>()
             incomingMessageSignal = sig
             val slice = minOf(remainingMs, 400L)
-            val stepStart = System.currentTimeMillis()
+            val stepStart = android.os.SystemClock.elapsedRealtime()
             withTimeoutOrNull(slice) {
                 sig.await()
             }
@@ -1285,7 +1296,7 @@ class AgentAccessibilityService : AccessibilityService() {
                     break
                 }
             }
-            val elapsed = (System.currentTimeMillis() - stepStart).coerceAtLeast(1L)
+            val elapsed = (android.os.SystemClock.elapsedRealtime() - stepStart).coerceAtLeast(1L)
             remainingMs -= elapsed
         }
 
@@ -1295,16 +1306,16 @@ class AgentAccessibilityService : AccessibilityService() {
             var lastSeenMsgMs = lastIncomingMessageMs
             val settleLimitMs = if (inGroup) 3200L else 14000L
             val quietTargetMs = if (inGroup) 1100L else 1800L
-            val settleDeadline = System.currentTimeMillis() + settleLimitMs
-            var quietSinceMs = System.currentTimeMillis()
-            while (currentCoroutineContext().isActive && System.currentTimeMillis() < settleDeadline) {
+            val settleDeadline = android.os.SystemClock.elapsedRealtime() + settleLimitMs
+            var quietSinceMs = android.os.SystemClock.elapsedRealtime()
+            while (currentCoroutineContext().isActive && android.os.SystemClock.elapsedRealtime() < settleDeadline) {
                 if (AgentState.status.value == Status.PAUSED) {
                     delay(250L)
-                    quietSinceMs = System.currentTimeMillis()
+                    quietSinceMs = android.os.SystemClock.elapsedRealtime()
                     continue
                 }
                 delay(400L)
-                val nowMs = System.currentTimeMillis()
+                val nowMs = android.os.SystemClock.elapsedRealtime()
                 if (lastIncomingMessageMs > lastSeenMsgMs) {
                     lastSeenMsgMs = lastIncomingMessageMs
                     quietSinceMs = nowMs
@@ -1374,7 +1385,7 @@ class AgentAccessibilityService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         val type = event?.eventType ?: return
-        val now = System.currentTimeMillis()
+        val now = android.os.SystemClock.elapsedRealtime()
         val evPkg = event.packageName?.toString() ?: ""
         if (!isAgentPerformingAction &&
             (now - agentActionFinishedAtMs) > 650L &&
@@ -1955,6 +1966,8 @@ class AgentAccessibilityService : AccessibilityService() {
         var prevBrowserTabCount = -1
         var lastStepClickedDownload = false
         var lastStepActionName = ""
+        var totalApiCalls = 0
+        val maxTotalApiCalls = MAX_STEPS + 100
         while (currentCoroutineContext().isActive && AgentState.stepCount < MAX_STEPS) {
             var wasPaused = false
             while (currentCoroutineContext().isActive && AgentState.status.value == Status.PAUSED) {
@@ -1991,7 +2004,7 @@ class AgentAccessibilityService : AccessibilityService() {
             val activePkg = activeRoot?.packageName?.toString() ?: "null"
             val activeRect = settledRect
             var (uiJson, nodeCount) = dumpScreenUi()
-            lastScreenDumpMs = System.currentTimeMillis()
+            lastScreenDumpMs = android.os.SystemClock.elapsedRealtime()
             var screenshotB64: String? = null
             var shotMs = 0L
 
@@ -2001,14 +2014,14 @@ class AgentAccessibilityService : AccessibilityService() {
                 val redump = dumpScreenUi()
                 uiJson = redump.first
                 nodeCount = redump.second
-                lastScreenDumpMs = System.currentTimeMillis()
+                lastScreenDumpMs = android.os.SystemClock.elapsedRealtime()
             }
             if (isBrowser && lastStepClickedDownload && uiJson.isNotEmpty() && uiJson == prevStepUiJson) {
                 delay(1600L)
                 val redumpDl = dumpScreenUi()
                 uiJson = redumpDl.first
                 nodeCount = redumpDl.second
-                lastScreenDumpMs = System.currentTimeMillis()
+                lastScreenDumpMs = android.os.SystemClock.elapsedRealtime()
             }
 
             // Подключаем Vision, если дерево UI пустое, есть слепые строки списка или браузер не отдал текст страницы
@@ -2019,7 +2032,7 @@ class AgentAccessibilityService : AccessibilityService() {
                 val redumpChess = dumpScreenUi()
                 uiJson = redumpChess.first
                 nodeCount = redumpChess.second
-                lastScreenDumpMs = System.currentTimeMillis()
+                lastScreenDumpMs = android.os.SystemClock.elapsedRealtime()
                 uiUnchanged = uiJson.isNotEmpty() && uiJson == prevUiSnap
             }
             prevStepUiJson = uiJson
@@ -2035,7 +2048,7 @@ class AgentAccessibilityService : AccessibilityService() {
             }
             if (needVision && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 AgentState.setProgressMessage("Шаг ${AgentState.stepCount}: Vision-анализ...")
-                val t0 = System.currentTimeMillis()
+                val t0 = android.os.SystemClock.elapsedRealtime()
                 val cropCandidate = if (
                     activePkg != "com.android.systemui" &&
                     isWindowFloating(activeRect) &&
@@ -2043,7 +2056,7 @@ class AgentAccessibilityService : AccessibilityService() {
                     activeRect.height() >= 180
                 ) Rect(activeRect) else null
                 screenshotB64 = captureScreenshotBase64(cropCandidate)
-                shotMs = System.currentTimeMillis() - t0
+                shotMs = android.os.SystemClock.elapsedRealtime() - t0
             }
             if (activePkg != lastVisualDiffPkg) {
                 lastVisualDiffPkg = activePkg
@@ -2158,6 +2171,11 @@ class AgentAccessibilityService : AccessibilityService() {
                 continue
             }
 
+            if (totalApiCalls >= maxTotalApiCalls) {
+                stopAgent("Достигнут общий лимит запросов к ИИ ($totalApiCalls)")
+                return
+            }
+            totalApiCalls++
             val historyText = AgentState.getActionLogTail(12).joinToString("\n")
             AgentState.setProgressMessage("Шаг ${AgentState.stepCount}: думаю...")
 
@@ -2403,7 +2421,7 @@ class AgentAccessibilityService : AccessibilityService() {
                     AgentState.addDetailedOnly("[PAUSE] Пропускаю устаревший пакет после паузы — перечитываю свежий экран")
                     break
                 }
-            while (currentCoroutineContext().isActive && System.currentTimeMillis() < userMiniWindowPauseUntilMs) {
+            while (currentCoroutineContext().isActive && android.os.SystemClock.elapsedRealtime() < userMiniWindowPauseUntilMs) {
                 delay(150L)
             }
             if (AgentState.status.value == Status.PAUSED || goalEditedWhilePaused) {
@@ -2411,16 +2429,16 @@ class AgentAccessibilityService : AccessibilityService() {
                 AgentState.addDetailedOnly("[PAUSE] Пауза или смена цели во время ожидания — пропускаю шаг")
                 break
             }
-            val actStartMs = System.currentTimeMillis()
+            val actStartMs = android.os.SystemClock.elapsedRealtime()
             isAgentPerformingAction = true
             actionAlreadyWaitedUi = false
             val shouldContinue = try {
                 executeAction(action, bypassedApproval = false)
             } finally {
                 isAgentPerformingAction = false
-                agentActionFinishedAtMs = System.currentTimeMillis()
+                agentActionFinishedAtMs = android.os.SystemClock.elapsedRealtime()
             }
-            val actDurMs = System.currentTimeMillis() - actStartMs
+            val actDurMs = android.os.SystemClock.elapsedRealtime() - actStartMs
             if (action.action != "done" && action.action != "wait_reply") {
                 AgentState.lastExecutedAction = action
             }
@@ -2596,8 +2614,8 @@ class AgentAccessibilityService : AccessibilityService() {
                     stopUiDiffWatch(clearLog = true)
                     val strictPkg = action.packageName.contains('.')
                     var openedTarget = false
-                    val waitStart = System.currentTimeMillis()
-                    while (System.currentTimeMillis() - waitStart < 1600L) {
+                    val waitStart = android.os.SystemClock.elapsedRealtime()
+                    while (android.os.SystemClock.elapsedRealtime() - waitStart < 1600L) {
                         val curPkg = getActiveRootWindow()?.packageName?.toString().orEmpty()
                         if (curPkg.isNotEmpty() && curPkg != packageName &&
                             curPkg != "com.android.systemui" && !RomAdapter.isLauncherPackage(curPkg) &&
@@ -2641,9 +2659,12 @@ class AgentAccessibilityService : AccessibilityService() {
                 }
                 val resolvedText = if (action.text.contains("{{PAYLOAD}}") && AgentState.attachedPayload.isNotBlank()) {
                     val rawPayload = AgentState.attachedPayload
-                    val safePayload = if (rawPayload.length > 3900) {
-                        val cut = rawPayload.length - 3600
-                        rawPayload.take(1800) + "\n...\n[сокращено $cut симв.]\n...\n" + rawPayload.takeLast(1800)
+                    val maxPayloadLen = if (isChatAppCheck) 3900 else 24_000
+                    val safePayload = if (rawPayload.length > maxPayloadLen) {
+                        val half = (maxPayloadLen - 200) / 2
+                        val cut = rawPayload.length - half * 2
+                        AgentState.addLog("Внимание: текст вложения (${rawPayload.length} симв.) сокращён на $cut симв. под лимит поля ввода")
+                        rawPayload.take(half) + "\n...\n[сокращено $cut симв.]\n...\n" + rawPayload.takeLast(half)
                     } else {
                         rawPayload
                     }
@@ -4013,7 +4034,7 @@ class AgentAccessibilityService : AccessibilityService() {
             } finally {
                 isGhostEasterEggRunning = false
                 isAgentPerformingAction = false
-                agentActionFinishedAtMs = System.currentTimeMillis()
+                agentActionFinishedAtMs = android.os.SystemClock.elapsedRealtime()
                 refreshEffectsOverlayState()
             }
         }
