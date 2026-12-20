@@ -315,7 +315,7 @@ object GeminiChatClient {
         attachments: List<ChatAttachment> = emptyList(),
         onDelta: (String) -> Unit
     ): DirectChatResult {
-        val searchApiKeys = prefs.getSearchApiKeysList()
+        val searchProviderKeys = prefs.getSearchKeyCandidates()
         val cleanUserQuestion = userPrompt.substringAfter("Запрос пользователя:", userPrompt).trim().ifEmpty { userPrompt.trim() }
         val primaryProv = prefs.getProviderCandidateOrder().firstOrNull() ?: prefs.activeProvider
 
@@ -333,7 +333,7 @@ object GeminiChatClient {
             withContext(Dispatchers.Main) {
                 onDelta("${CloudRevealController.BREATHE_MARK_STR}Ищу в интернете…")
             }
-            val webResp = WebSearchEngine.search(searchQuery, maxResults = 8, apiKeys = searchApiKeys) { msg ->
+            val webResp = WebSearchEngine.search(searchQuery, maxResults = 8, providerKeys = searchProviderKeys) { msg ->
                 preLogs.appendLine("[${ts()}] $msg")
             }
             if (webResp.hits.isNotEmpty()) {
@@ -413,7 +413,7 @@ object GeminiChatClient {
             onDelta("${CloudRevealController.BREATHE_MARK_STR}Ищу в интернете…")
         }
 
-        val webResp = WebSearchEngine.search(searchQuery, maxResults = 8, apiKeys = searchApiKeys) { msg ->
+        val webResp = WebSearchEngine.search(searchQuery, maxResults = 8, providerKeys = searchProviderKeys) { msg ->
             extraLogs.appendLine("[${ts()}] $msg")
         }
         val webBlock = WebSearchEngine.formatForPrompt(webResp)

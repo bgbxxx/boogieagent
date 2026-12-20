@@ -918,18 +918,47 @@ class SettingsActivity : AppCompatActivity() {
         memSec.addView(memInput)
         content.addView(memSec)
 
-        // 5.5 Поиск в интернете (Tavily / Brave Search API)
+        // 5.5 Поиск в интернете (Search API)
         val searchApiSec = makeSection(
             "Поиск в интернете (API)",
-            "Опционально: ключи Tavily (tvly-...) или Brave Search (BSA...) по одному на строку. Ускоряют веб-поиск; если пусто, работает встроенный бесплатный поиск."
+            "Tavily, Exa, TinySearch, LangSearch и Serper — с гайдами и автоподхватом ключей. Без ключей работает встроенный бесплатный поиск."
         )
-        val searchApiInput = makeStyledEdit(
-            "tvly-... или BSA... (необязательно)",
-            prefs.searchApiKeysRaw,
-            2,
-            4
-        )
-        searchApiSec.addView(searchApiInput)
+        val searchSummaryTv = TextView(this).apply {
+            textSize = 12.5f
+            setTextColor(onSurfaceVariant)
+            setPadding(dp(2), 0, dp(2), dp(10))
+        }
+        val refreshSearchSummary: () -> Unit = {
+            val active = prefs.getSearchProviderCandidateOrder()
+            searchSummaryTv.text = if (active.isEmpty()) {
+                "Ключи поиска не добавлены • активен встроенный поиск (DDG + Bing)"
+            } else {
+                val total = prefs.getAllSearchKeysCount()
+                val names = active.joinToString(", ") { it.shortName }
+                "Ключей: $total • приоритет: $names"
+            }
+        }
+        refreshSearchSummary()
+        searchSummaryTv.viewTreeObserver.addOnWindowFocusChangeListener { hasFocus ->
+            if (hasFocus) refreshSearchSummary()
+        }
+        val openSearchKeysBtn = createPillButton("Управлять ключами поиска", secondaryContainer, onSecondaryContainer).apply {
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+            setOnClickListener {
+                startActivity(
+                    android.content.Intent(this@SettingsActivity, ApiKeysActivity::class.java).apply {
+                        putExtra(ApiKeysActivity.EXTRA_TAB, ApiKeysActivity.TAB_SEARCH)
+                        putExtra(ApiKeysActivity.EXTRA_SEARCH_PROVIDER_ID, prefs.activeSearchProviderId)
+                    }
+                )
+            }
+        }
+        searchApiSec.addView(searchSummaryTv)
+        searchApiSec.addView(openSearchKeysBtn)
         content.addView(searchApiSec)
 
         // 6. Резервное копирование
@@ -955,7 +984,6 @@ class SettingsActivity : AppCompatActivity() {
                 marginEnd = dp(8)
             }
             setOnClickListener {
-                prefs.searchApiKeysRaw = searchApiInput.text.toString().trim()
                 val curProv = prefs.activeProvider
                 val chosenModel = modelInput.text.toString().trim().ifEmpty { prefs.getProviderModel(curProv) }
                 pendingExportJson = BackupManager.buildBackupJson(
@@ -1085,7 +1113,7 @@ class SettingsActivity : AppCompatActivity() {
             selectedThinkingMode = prefs.thinkingMode.takeIf { it in listOf("auto", "always", "off") } ?: "auto"
             refreshThinkingPills()
             memInput.setText(prefs.userMemory)
-            searchApiInput.setText(prefs.searchApiKeysRaw)
+            refreshSearchSummary()
             visualEffectsSwitch.isChecked = prefs.agentVisualEffectsEnabled
             onResumeSyncProviders?.invoke()
             updateApiKeysSummary()
@@ -1099,7 +1127,6 @@ class SettingsActivity : AppCompatActivity() {
             prefs.thinkingMode = selectedThinkingMode
             // ключи управляются через ApiKeysActivity: prefs.apiKeysRaw = keysInput.text.toString()
             prefs.userMemory = memInput.text.toString()
-            prefs.searchApiKeysRaw = searchApiInput.text.toString().trim()
             prefs.autoSendMessages = autoSendSwitch.isChecked
             prefs.hideWaitsInReport = hideWaitsSwitch.isChecked
             prefs.backupIncludeApiKeys = includeKeysSwitch.isChecked

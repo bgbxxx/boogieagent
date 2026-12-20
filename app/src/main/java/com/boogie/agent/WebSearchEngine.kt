@@ -12,6 +12,7 @@ import okhttp3.FormBody
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLDecoder
 import java.net.URLEncoder
@@ -42,6 +43,10 @@ object WebSearchEngine {
     private data class CachedSearch(val savedAtMs: Long, val resp: WebSearchResponse)
     private val searchCache = ConcurrentHashMap<String, CachedSearch>()
     private val apiKeyCooldownUntilMs = ConcurrentHashMap<String, Long>()
+
+    fun clearApiKeyCooldown(provider: SearchProvider, apiKey: String) {
+        apiKeyCooldownUntilMs.remove("${provider.id}|${apiKey.trim()}")
+    }
 
     private val client = GeminiKeyValidator.sharedHttpClient.newBuilder()
         .connectTimeout(4, TimeUnit.SECONDS)
@@ -104,6 +109,7 @@ object WebSearchEngine {
     )
     private val NOISE_HOSTS = setOf("ya.ru", "www.ya.ru", "yandex.ru", "www.yandex.ru", "google.com", "www.google.com")
     private val xmlTagRegexCache = ConcurrentHashMap<String, Regex>()
+    private val jsonMedia = "application/json; charset=utf-8".toMediaType()
 
     private fun isNoiseUrl(url: String): Boolean {
         val low = url.lowercase()
@@ -126,6 +132,10 @@ object WebSearchEngine {
         val syntaxChars = segment.count { it == '{' || it == '}' || it == ';' }
         if (syntaxChars >= 4 && syntaxChars * 14 >= segment.length) return true
         return false
+    }
+
+    private fun markCooldown(provider: SearchProvider, apiKey: String, ms: Long) {
+        apiKeyCooldownUntilMs["${provider.id}|$apiKey"] = System.currentTimeMillis() + ms
     }
 
     private suspend fun fetchPageExcerpt(url: String, query: String): String {
@@ -278,19 +288,19 @@ object WebSearchEngine {
             .url("https://api.tavily.com/search")
             .header("Authorization", "Bearer $apiKey")
             .header("Content-Type", "application/json")
-            .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+            .post(payload.toRequestBody(jsonMedia))
             .build()
         return try {
             GeminiKeyValidator.executeCancellable(apiClient, req) { resp ->
                 val code = resp.code
                 val body = resp.body?.string().orEmpty()
                 if (code == 429 || code == 432 || code == 433) {
-                    apiKeyCooldownUntilMs[apiKey] = System.currentTimeMillis() + 300_000L
+                    markCooldown(SearchProvider.TAVILY, apiKey, 300_000L)
                     log?.invoke("[WEB-SEARCH] Tavily HTTP $code (лимит) — пробую резерв")
                     return@executeCancellable null
                 }
                 if (code == 401 || code == 402 || code == 403) {
-                    apiKeyCooldownUntilMs[apiKey] = System.currentTimeMillis() + 1_800_000L
+                    markCooldown(SearchProvider.TAVILY, apiKey, 1_800_000L)
                     log?.invoke("[WEB-SEARCH] Tavily HTTP $code (ключ отклонён) — пробую резерв")
                     return@executeCancellable null
                 }
@@ -341,68 +351,72 @@ object WebSearchEngine {
         }
     }
 
-    private suspend fun fetchBrave(
+    private suspend fun fetchExa(
         query: String,
         apiKey: String,
         maxResults: Int,
-        isRu: Boolean,
         log: ((String) -> Unit)?
     ): List<WebSearchHit>? {
-        val q = URLEncoder.encode(query, "UTF-8")
-        val lang = if (isRu) "ru" else "en"
-        val url = "https://api.search.brave.com/res/v1/web/search?q=$q&count=${maxResults.coerceIn(3, 10)}&search_lang=$lang&text_decorations=false"
+        val payload = JSONObject().apply {
+            put("query", query)
+            put("numResults", maxResults.coerceIn(3, 10))
+            put("type", "auto")
+            put("contents", JSONObject().put("text", JSONObject().put("maxCharacters", 520)))
+        }.toString()
         val req = Request.Builder()
-            .url(url)
+            .url("https://api.exa.ai/search")
+            .header("x-api-key", apiKey)
+            .header("Content-Type", "application/json")
             .header("Accept", "application/json")
-            .header("X-Subscription-Token", apiKey)
-            .get()
+            .post(payload.toRequestBody(jsonMedia))
             .build()
         return try {
             GeminiKeyValidator.executeCancellable(apiClient, req) { resp ->
                 val code = resp.code
                 val body = resp.body?.string().orEmpty()
                 if (code == 429) {
-                    apiKeyCooldownUntilMs[apiKey] = System.currentTimeMillis() + 300_000L
-                    log?.invoke("[WEB-SEARCH] Brave HTTP 429 (лимит) — пробую резерв")
+                    markCooldown(SearchProvider.EXA, apiKey, 300_000L)
+                    log?.invoke("[WEB-SEARCH] Exa HTTP 429 (лимит) — пробую резерв")
                     return@executeCancellable null
                 }
                 if (code == 401 || code == 402 || code == 403) {
-                    apiKeyCooldownUntilMs[apiKey] = System.currentTimeMillis() + 1_800_000L
-                    log?.invoke("[WEB-SEARCH] Brave HTTP $code (ключ отклонён) — пробую резерв")
+                    markCooldown(SearchProvider.EXA, apiKey, 1_800_000L)
+                    log?.invoke("[WEB-SEARCH] Exa HTTP $code (ключ/кредиты) — пробую резерв")
                     return@executeCancellable null
                 }
                 if (!resp.isSuccessful || body.isBlank()) {
-                    log?.invoke("[WEB-SEARCH] Brave HTTP $code — пробую резерв")
+                    log?.invoke("[WEB-SEARCH] Exa HTTP $code — пробую резерв")
                     return@executeCancellable null
                 }
-                val root = JSONObject(body)
-                val arr = root.optJSONObject("web")?.optJSONArray("results") ?: return@executeCancellable null
+                val arr = JSONObject(body).optJSONArray("results") ?: return@executeCancellable null
                 val hits = mutableListOf<WebSearchHit>()
                 for (i in 0 until arr.length()) {
                     val o = arr.optJSONObject(i) ?: continue
                     val title = cleanText(o.optString("title", "")).take(160)
-                    val desc = cleanText(o.optString("description", ""))
-                    val extras = mutableListOf<String>()
-                    val exArr = o.optJSONArray("extra_snippets")
-                    if (exArr != null) {
-                        for (j in 0 until minOf(2, exArr.length())) {
-                            val es = cleanText(exArr.optString(j, ""))
-                            if (es.isNotBlank() && !desc.contains(es.take(40), ignoreCase = true)) {
-                                extras.add(es)
+                    val url = o.optString("url", "").trim().take(240)
+                    val text = cleanText(o.optString("text", ""))
+                    val highlights = buildString {
+                        val hArr = o.optJSONArray("highlights")
+                        if (hArr != null) {
+                            for (j in 0 until minOf(2, hArr.length())) {
+                                val hs = cleanText(hArr.optString(j, ""))
+                                if (hs.isNotBlank()) {
+                                    if (isNotEmpty()) append(" | ")
+                                    append(hs)
+                                }
                             }
                         }
                     }
-                    val snippet = (listOf(desc) + extras).filter { it.isNotBlank() }.joinToString(" | ").take(560)
-                    val hitUrl = o.optString("url", "").trim().take(240)
-                    val age = cleanText(o.optString("page_age", "").ifBlank { o.optString("age", "") }).take(20)
+                    val snippet = text.ifBlank { highlights }.ifBlank { cleanText(o.optString("summary", "")) }.take(540)
+                    val date = formatShortDate(o.optString("publishedDate", ""))
                     if (title.isEmpty() && snippet.isEmpty()) continue
                     hits.add(
                         WebSearchHit(
-                            title = title.ifEmpty { hitUrl.substringAfter("://").substringBefore("/") },
+                            title = title.ifEmpty { url.substringAfter("://").substringBefore("/") },
                             snippet = snippet,
-                            url = hitUrl,
-                            engine = "Brave",
-                            date = age
+                            url = url,
+                            engine = "Exa",
+                            date = date
                         )
                     )
                     if (hits.size >= maxResults) break
@@ -411,7 +425,276 @@ object WebSearchEngine {
             }
         } catch (e: Exception) {
             if (e is CancellationException) throw e
-            log?.invoke("[WEB-SEARCH] Brave err: ${e.javaClass.simpleName} — пробую резерв")
+            log?.invoke("[WEB-SEARCH] Exa err: ${e.javaClass.simpleName} — пробую резерв")
+            null
+        }
+    }
+
+    private suspend fun fetchTinySearch(
+        query: String,
+        apiKey: String,
+        maxResults: Int,
+        log: ((String) -> Unit)?
+    ): List<WebSearchHit>? {
+        val q = URLEncoder.encode(query, "UTF-8")
+        val req = Request.Builder()
+            .url("https://api.search.tinyfish.ai?query=$q")
+            .header("X-API-Key", apiKey)
+            .header("Accept", "application/json")
+            .get()
+            .build()
+        return try {
+            GeminiKeyValidator.executeCancellable(apiClient, req) { resp ->
+                val code = resp.code
+                val body = resp.body?.string().orEmpty()
+                if (code == 429) {
+                    markCooldown(SearchProvider.TINYSEARCH, apiKey, 120_000L)
+                    log?.invoke("[WEB-SEARCH] TinySearch HTTP 429 (лимит) — пробую резерв")
+                    return@executeCancellable null
+                }
+                if (code == 401 || code == 402 || code == 403) {
+                    markCooldown(SearchProvider.TINYSEARCH, apiKey, 1_800_000L)
+                    log?.invoke("[WEB-SEARCH] TinySearch HTTP $code (ключ отклонён) — пробую резерв")
+                    return@executeCancellable null
+                }
+                if (!resp.isSuccessful || body.isBlank()) {
+                    log?.invoke("[WEB-SEARCH] TinySearch HTTP $code — пробую резерв")
+                    return@executeCancellable null
+                }
+                val trimmed = body.trim()
+                val arr: JSONArray? = if (trimmed.startsWith("[")) {
+                    JSONArray(trimmed)
+                } else {
+                    val root = JSONObject(trimmed)
+                    root.optJSONArray("results")
+                        ?: root.optJSONObject("data")?.optJSONArray("results")
+                        ?: root.optJSONArray("data")
+                        ?: root.optJSONObject("web")?.optJSONArray("results")
+                        ?: root.optJSONArray("items")
+                }
+                if (arr == null) return@executeCancellable null
+                val hits = mutableListOf<WebSearchHit>()
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val title = cleanText(o.optString("title", "").ifBlank { o.optString("name", "") }).take(160)
+                    val url = o.optString("url", "").ifBlank { o.optString("link", "") }.trim().take(240)
+                    val snippet = cleanText(
+                        o.optString("snippet", "")
+                            .ifBlank { o.optString("description", "") }
+                            .ifBlank { o.optString("content", "") }
+                            .ifBlank { o.optString("text", "") }
+                            .ifBlank { o.optString("summary", "") }
+                    ).take(540)
+                    val date = formatShortDate(
+                        o.optString("published_date", "")
+                            .ifBlank { o.optString("publishedDate", "") }
+                            .ifBlank { o.optString("date", "") }
+                            .ifBlank { o.optString("age", "") }
+                    )
+                    if (title.isEmpty() && snippet.isEmpty()) continue
+                    hits.add(
+                        WebSearchHit(
+                            title = title.ifEmpty { url.substringAfter("://").substringBefore("/") },
+                            snippet = snippet,
+                            url = url,
+                            engine = "TinySearch",
+                            date = date
+                        )
+                    )
+                    if (hits.size >= maxResults) break
+                }
+                hits.takeIf { it.isNotEmpty() }
+            }
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            log?.invoke("[WEB-SEARCH] TinySearch err: ${e.javaClass.simpleName} — пробую резерв")
+            null
+        }
+    }
+
+    private suspend fun fetchLangSearch(
+        query: String,
+        apiKey: String,
+        maxResults: Int,
+        log: ((String) -> Unit)?
+    ): List<WebSearchHit>? {
+        val payload = JSONObject().apply {
+            put("query", query)
+            put("freshness", "noLimit")
+            put("summary", true)
+            put("count", maxResults.coerceIn(3, 10))
+        }.toString()
+        val req = Request.Builder()
+            .url("https://api.langsearch.com/v1/web-search")
+            .header("Authorization", "Bearer $apiKey")
+            .header("Content-Type", "application/json")
+            .header("Accept", "application/json")
+            .post(payload.toRequestBody(jsonMedia))
+            .build()
+        return try {
+            GeminiKeyValidator.executeCancellable(apiClient, req) { resp ->
+                val code = resp.code
+                val body = resp.body?.string().orEmpty()
+                if (code == 429) {
+                    markCooldown(SearchProvider.LANGSEARCH, apiKey, 300_000L)
+                    log?.invoke("[WEB-SEARCH] LangSearch HTTP 429 (лимит) — пробую резерв")
+                    return@executeCancellable null
+                }
+                if (code == 401 || code == 402 || code == 403) {
+                    markCooldown(SearchProvider.LANGSEARCH, apiKey, 1_800_000L)
+                    log?.invoke("[WEB-SEARCH] LangSearch HTTP $code (ключ отклонён) — пробую резерв")
+                    return@executeCancellable null
+                }
+                if (!resp.isSuccessful || body.isBlank()) {
+                    log?.invoke("[WEB-SEARCH] LangSearch HTTP $code — пробую резерв")
+                    return@executeCancellable null
+                }
+                val root = JSONObject(body)
+                val apiCode = root.optInt("code", 200)
+                if (apiCode == 429) {
+                    markCooldown(SearchProvider.LANGSEARCH, apiKey, 300_000L)
+                    log?.invoke("[WEB-SEARCH] LangSearch code 429 (лимит) — пробую резерв")
+                    return@executeCancellable null
+                }
+                if (apiCode == 401 || apiCode == 403) {
+                    markCooldown(SearchProvider.LANGSEARCH, apiKey, 1_800_000L)
+                    log?.invoke("[WEB-SEARCH] LangSearch code $apiCode (ключ отклонён) — пробую резерв")
+                    return@executeCancellable null
+                }
+                val arr = root.optJSONObject("data")?.optJSONObject("webPages")?.optJSONArray("value")
+                    ?: root.optJSONObject("webPages")?.optJSONArray("value")
+                    ?: root.optJSONArray("results")
+                    ?: return@executeCancellable null
+                val hits = mutableListOf<WebSearchHit>()
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val title = cleanText(o.optString("name", "").ifBlank { o.optString("title", "") }).take(160)
+                    val url = o.optString("url", "").trim().take(240)
+                    val snippet = cleanText(
+                        o.optString("summary", "")
+                            .ifBlank { o.optString("snippet", "") }
+                            .ifBlank { o.optString("description", "") }
+                    ).take(540)
+                    val date = formatShortDate(
+                        o.optString("datePublished", "")
+                            .ifBlank { o.optString("dateLastCrawled", "") }
+                            .ifBlank { o.optString("date", "") }
+                    )
+                    if (title.isEmpty() && snippet.isEmpty()) continue
+                    hits.add(
+                        WebSearchHit(
+                            title = title.ifEmpty { url.substringAfter("://").substringBefore("/") },
+                            snippet = snippet,
+                            url = url,
+                            engine = "LangSearch",
+                            date = date
+                        )
+                    )
+                    if (hits.size >= maxResults) break
+                }
+                hits.takeIf { it.isNotEmpty() }
+            }
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            log?.invoke("[WEB-SEARCH] LangSearch err: ${e.javaClass.simpleName} — пробую резерв")
+            null
+        }
+    }
+
+    private suspend fun fetchSerper(
+        query: String,
+        apiKey: String,
+        maxResults: Int,
+        isRu: Boolean,
+        log: ((String) -> Unit)?
+    ): List<WebSearchHit>? {
+        val payload = JSONObject().apply {
+            put("q", query)
+            put("num", maxResults.coerceIn(3, 10))
+            put("gl", if (isRu) "ru" else "us")
+            put("hl", if (isRu) "ru" else "en")
+        }.toString()
+        val req = Request.Builder()
+            .url("https://google.serper.dev/search")
+            .header("X-API-KEY", apiKey)
+            .header("Content-Type", "application/json")
+            .header("Accept", "application/json")
+            .post(payload.toRequestBody(jsonMedia))
+            .build()
+        return try {
+            GeminiKeyValidator.executeCancellable(apiClient, req) { resp ->
+                val code = resp.code
+                val body = resp.body?.string().orEmpty()
+                if (code == 429) {
+                    markCooldown(SearchProvider.SERPER, apiKey, 300_000L)
+                    log?.invoke("[WEB-SEARCH] Serper HTTP 429 (лимит) — пробую резерв")
+                    return@executeCancellable null
+                }
+                if (code == 400 || code == 401 || code == 402 || code == 403) {
+                    markCooldown(SearchProvider.SERPER, apiKey, 1_800_000L)
+                    log?.invoke("[WEB-SEARCH] Serper HTTP $code (ключ/кредиты) — пробую резерв")
+                    return@executeCancellable null
+                }
+                if (!resp.isSuccessful || body.isBlank()) {
+                    log?.invoke("[WEB-SEARCH] Serper HTTP $code — пробую резерв")
+                    return@executeCancellable null
+                }
+                val root = JSONObject(body)
+                val hits = mutableListOf<WebSearchHit>()
+                root.optJSONObject("answerBox")?.let { ab ->
+                    val ansText = cleanText(ab.optString("answer", "").ifBlank { ab.optString("snippet", "") }).take(520)
+                    val abTitle = cleanText(ab.optString("title", "").ifBlank { "Быстрый ответ (Google)" }).take(140)
+                    if (ansText.isNotBlank()) {
+                        hits.add(
+                            WebSearchHit(
+                                title = abTitle,
+                                snippet = ansText,
+                                url = ab.optString("link", "").trim().take(240),
+                                engine = "Serper"
+                            )
+                        )
+                    }
+                }
+                root.optJSONObject("knowledgeGraph")?.let { kg ->
+                    val desc = cleanText(kg.optString("description", "")).take(420)
+                    val kgTitle = cleanText(kg.optString("title", "")).take(140)
+                    if (kgTitle.isNotBlank() && desc.isNotBlank()) {
+                        hits.add(
+                            WebSearchHit(
+                                title = kgTitle,
+                                snippet = desc,
+                                url = kg.optString("website", "").trim().take(240),
+                                engine = "Serper"
+                            )
+                        )
+                    }
+                }
+                val arr = root.optJSONArray("organic")
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val o = arr.optJSONObject(i) ?: continue
+                        val title = cleanText(o.optString("title", "")).take(160)
+                        val snippet = cleanText(o.optString("snippet", "")).take(460)
+                        val url = o.optString("link", "").trim().take(240)
+                        val date = formatShortDate(o.optString("date", ""))
+                        if (title.isEmpty() && snippet.isEmpty()) continue
+                        hits.add(
+                            WebSearchHit(
+                                title = title.ifEmpty { url.substringAfter("://").substringBefore("/") },
+                                snippet = snippet,
+                                url = url,
+                                engine = "Serper",
+                                date = date
+                            )
+                        )
+                        if (hits.size >= maxResults) break
+                    }
+                }
+                hits.takeIf { it.isNotEmpty() }
+            }
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            log?.invoke("[WEB-SEARCH] Serper err: ${e.javaClass.simpleName} — пробую резерв")
             null
         }
     }
@@ -419,7 +702,7 @@ object WebSearchEngine {
     suspend fun search(
         query: String,
         maxResults: Int = 8,
-        apiKeys: List<String> = emptyList(),
+        providerKeys: List<Pair<SearchProvider, String>> = emptyList(),
         log: ((String) -> Unit)? = null
     ): WebSearchResponse = withContext(Dispatchers.IO) {
         val cleanQuery = query.trim().replace(MULTI_WS_REGEX, " ").take(180)
@@ -428,9 +711,14 @@ object WebSearchEngine {
         }
 
         val nowMs = System.currentTimeMillis()
-        val activeApiKeys = apiKeys.map { it.trim() }
-            .filter { it.length >= 8 && (apiKeyCooldownUntilMs[it] ?: 0L) <= nowMs }
-        val cacheKey = "${if (activeApiKeys.isNotEmpty()) "api" else "free"}|${cleanQuery.lowercase()}"
+        val activePairs = providerKeys.mapNotNull { (prov, rawKey) ->
+            val k = rawKey.trim()
+            if (k.length < 10) return@mapNotNull null
+            if ((apiKeyCooldownUntilMs["${prov.id}|$k"] ?: 0L) > nowMs) return@mapNotNull null
+            prov to k
+        }
+        val cacheScope = if (activePairs.isNotEmpty()) "api:${activePairs.first().first.id}" else "free"
+        val cacheKey = "$cacheScope|${cleanQuery.lowercase()}"
         val cached = searchCache[cacheKey]
         if (cached != null && nowMs - cached.savedAtMs <= CACHE_TTL_MS) {
             log?.invoke("[WEB-SEARCH] \"$cleanQuery\" -> ${cached.resp.hits.size} рез. из кэша (${cached.resp.enginesUsed.joinToString("+")})")
@@ -443,19 +731,21 @@ object WebSearchEngine {
         val combined = mutableListOf<WebSearchHit>()
         val engines = LinkedHashSet<String>()
 
-        // 1. Быстрый путь через Tavily / Brave Search API, если добавлен ключ
-        if (activeApiKeys.isNotEmpty()) {
+        // 1. Быстрый путь через настроенные Search API (в порядке приоритета)
+        if (activePairs.isNotEmpty()) {
             var apiHits: List<WebSearchHit>? = null
             var liveWeather: WebSearchHit? = null
             coroutineScope {
                 val weatherDef = if (isWeatherQuery) {
                     async { withTimeoutOrNull(2600L) { fetchLiveWeatherHit(cleanQuery) } }
                 } else null
-                for (key in activeApiKeys) {
-                    val res = if (key.startsWith("tvly-", ignoreCase = true)) {
-                        fetchTavily(cleanQuery, key, maxResults, log)
-                    } else {
-                        fetchBrave(cleanQuery, key, maxResults, isRu, log)
+                for ((prov, key) in activePairs) {
+                    val res = when (prov) {
+                        SearchProvider.TAVILY -> fetchTavily(cleanQuery, key, maxResults, log)
+                        SearchProvider.EXA -> fetchExa(cleanQuery, key, maxResults, log)
+                        SearchProvider.TINYSEARCH -> fetchTinySearch(cleanQuery, key, maxResults, log)
+                        SearchProvider.LANGSEARCH -> fetchLangSearch(cleanQuery, key, maxResults, log)
+                        SearchProvider.SERPER -> fetchSerper(cleanQuery, key, maxResults, isRu, log)
                     }
                     if (!res.isNullOrEmpty()) {
                         apiHits = res
@@ -546,7 +836,6 @@ object WebSearchEngine {
         val buckets = if (isNewsQuery) {
             listOf(bingNewsHits, gNewsHits, ddgHits, bingWebHits)
         } else {
-            // По умолчанию веб-выдача выше новостей, новости не забивают техзапросы
             val newsCap = if (hasWebHits) 2 else 4
             listOf(ddgHits, bingWebHits, bingNewsHits.take(newsCap), gNewsHits.take(newsCap))
         }
@@ -582,7 +871,6 @@ object WebSearchEngine {
             if (deduped.size >= maxResults) break
         }
 
-        // Подгружаем выдержку страницы только для хитов со слабым сниппетом
         val needEnrich = deduped.withIndex()
             .filter { (_, h) ->
                 h.engine != "OpenMeteo" &&

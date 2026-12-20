@@ -440,16 +440,83 @@ class PrefsManager(context: Context) {
         return ""
     }
 
-    var searchApiKeysRaw: String
-        get() = prefs.getString("search_api_keys", "") ?: ""
-        set(value) = prefs.edit().putString("search_api_keys", value).apply()
+    @Volatile private var legacySearchMigrated: Boolean = false
 
-    fun getSearchApiKeysList(): List<String> {
-        return searchApiKeysRaw.lines()
+    private fun migrateLegacySearchKeysIfNeeded() {
+        if (legacySearchMigrated) return
+        synchronized(memoryLock) {
+            if (legacySearchMigrated) return
+            val legacy = prefs.getString("search_api_keys", "").orEmpty().trim()
+            if (legacy.isNotEmpty()) {
+                val tvly = legacy.lines()
+                    .map { it.trim() }
+                    .filter { it.startsWith("tvly-", ignoreCase = true) }
+                if (tvly.isNotEmpty()) {
+                    val existing = prefs.getString("search_keys_tavily", "").orEmpty()
+                        .lines().map { it.trim() }.filter { it.isNotEmpty() }
+                    val merged = (existing + tvly).distinct()
+                    prefs.edit().putString("search_keys_tavily", merged.joinToString("\n")).apply()
+                }
+                // Очищаем старое общее поле (включая убранный Brave)
+                prefs.edit().remove("search_api_keys").apply()
+            }
+            legacySearchMigrated = true
+        }
+    }
+
+    var activeSearchProviderId: String
+        get() = prefs.getString("active_search_provider", SearchProvider.TAVILY.id) ?: SearchProvider.TAVILY.id
+        set(value) = prefs.edit().putString("active_search_provider", SearchProvider.fromId(value).id).apply()
+
+    var activeSearchProvider: SearchProvider
+        get() = SearchProvider.fromId(activeSearchProviderId)
+        set(value) { activeSearchProviderId = value.id }
+
+    fun getSearchProviderKeysRaw(provider: SearchProvider): String {
+        migrateLegacySearchKeysIfNeeded()
+        return prefs.getString("search_keys_${provider.id}", "") ?: ""
+    }
+
+    fun setSearchProviderKeysRaw(provider: SearchProvider, raw: String) {
+        migrateLegacySearchKeysIfNeeded()
+        val cleaned = raw.lines().map { it.trim() }.filter { it.isNotEmpty() }.distinct().joinToString("\n")
+        prefs.edit().putString("search_keys_${provider.id}", cleaned).apply()
+    }
+
+    fun getSearchProviderKeysList(provider: SearchProvider): List<String> {
+        return getSearchProviderKeysRaw(provider).lines()
             .map { it.trim() }
             .filter { it.isNotEmpty() }
             .distinct()
     }
+
+    fun getAllSearchKeysCount(): Int {
+        migrateLegacySearchKeysIfNeeded()
+        return SearchProvider.values().sumOf { getSearchProviderKeysList(it).size }
+    }
+
+    fun getSearchProviderCandidateOrder(): List<SearchProvider> {
+        migrateLegacySearchKeysIfNeeded()
+        val act = activeSearchProvider
+        val ordered = listOf(act) + SearchProvider.values().filter { it != act }
+        return ordered.filter { getSearchProviderKeysList(it).isNotEmpty() }
+    }
+
+    fun getSearchKeyCandidates(): List<Pair<SearchProvider, String>> {
+        val out = mutableListOf<Pair<SearchProvider, String>>()
+        for (prov in getSearchProviderCandidateOrder()) {
+            for (k in getSearchProviderKeysList(prov)) {
+                out.add(prov to k)
+            }
+        }
+        return out
+    }
+
+    var searchApiKeysRaw: String
+        get() = getSearchProviderKeysRaw(SearchProvider.TAVILY)
+        set(value) = setSearchProviderKeysRaw(SearchProvider.TAVILY, value)
+
+    fun getSearchApiKeysList(): List<String> = getSearchKeyCandidates().map { it.second }
 
     fun getApiKeysList(): List<String> {
         return apiKeysRaw.lines()

@@ -25,6 +25,10 @@ class ApiKeysActivity : AppCompatActivity() {
         const val EXTRA_CAPTURED_KEY = "extra_captured_key"
         const val EXTRA_READ_CLIPBOARD = "extra_read_clipboard"
         const val EXTRA_PROVIDER_ID = "extra_provider_id"
+        const val EXTRA_TAB = "extra_tab"
+        const val EXTRA_SEARCH_PROVIDER_ID = "extra_search_provider_id"
+        const val TAB_AI = "ai"
+        const val TAB_SEARCH = "search"
     }
 
     private lateinit var prefs: PrefsManager
@@ -42,10 +46,25 @@ class ApiKeysActivity : AppCompatActivity() {
 
     private val validationCache = linkedMapOf<String, KeyValidationResult>()
     private fun cacheKey(prov: AiProvider, key: String): String = "${prov.id}|$key"
+    private fun searchCacheKey(prov: SearchProvider, key: String): String = "search|${prov.id}|$key"
+
     private var isListExpanded: Boolean = true
     private var isCheckingAll: Boolean = false
     private var pendingClipboardCheckFromIntent: Boolean = false
+    private var isSearchTab: Boolean = false
     private var selectedProvider: AiProvider = AiProvider.GEMINI
+    private var selectedSearchProvider: SearchProvider = SearchProvider.TAVILY
+    private var awaitingSearchClipboardProvider: SearchProvider? = null
+
+    private var tabAiBtn: TextView? = null
+    private var tabSearchBtn: TextView? = null
+    private var providerCardTitleTv: TextView? = null
+    private var actionsCardTitleTv: TextView? = null
+    private var searchGuideCardRef: LinearLayout? = null
+    private var searchGuideTitleTv: TextView? = null
+    private var searchGuideBadgeTv: TextView? = null
+    private var searchGuideStepsTv: TextView? = null
+
     private var providerChipsRow: LinearLayout? = null
     private var makeActiveProvBtn: TextView? = null
     private var actionsCardRef: LinearLayout? = null
@@ -62,6 +81,20 @@ class ApiKeysActivity : AppCompatActivity() {
         window.navigationBarColor = pal.bgSurface
         prefs = PrefsManager(this)
         selectedProvider = AiProvider.fromId(intent?.getStringExtra(EXTRA_PROVIDER_ID) ?: prefs.activeProviderId)
+        selectedSearchProvider = SearchProvider.fromId(
+            intent?.getStringExtra(EXTRA_SEARCH_PROVIDER_ID) ?: prefs.activeSearchProviderId
+        )
+        isSearchTab = intent?.getStringExtra(EXTRA_TAB)?.equals(TAB_SEARCH, ignoreCase = true) == true
+
+        if (savedInstanceState != null) {
+            isSearchTab = savedInstanceState.getBoolean("state_is_search_tab", isSearchTab)
+            savedInstanceState.getString("state_search_prov_id")?.let {
+                selectedSearchProvider = SearchProvider.fromId(it)
+            }
+            savedInstanceState.getString("state_awaiting_search_prov")?.let {
+                awaitingSearchClipboardProvider = SearchProvider.fromId(it)
+            }
+        }
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -74,7 +107,7 @@ class ApiKeysActivity : AppCompatActivity() {
         val topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(2), 0, dp(14))
+            setPadding(0, dp(2), 0, dp(10))
         }
 
         val backBtn = TextView(this).apply {
@@ -115,6 +148,52 @@ class ApiKeysActivity : AppCompatActivity() {
         topBar.addView(titleCol)
         root.addView(topBar)
 
+        // Компактный переключатель [ Нейросети | Поиск ]
+        val modeSwitchWrap = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+            background = GradientDrawable().apply {
+                setColor(pal.surfaceContainerHigh)
+                cornerRadius = dp(22).toFloat()
+                setStroke(dp(1), pal.outlineVariant)
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(12) }
+        }
+        tabAiBtn = TextView(this).apply {
+            text = "Нейросети"
+            textSize = 13.5f
+            gravity = Gravity.CENTER
+            setPadding(dp(10), dp(9), dp(10), dp(9))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            applySpringTouch(this)
+            setOnClickListener {
+                if (!isSearchTab) return@setOnClickListener
+                isSearchTab = false
+                updateAutoButtonState()
+                refreshUi()
+            }
+        }
+        tabSearchBtn = TextView(this).apply {
+            text = "Поиск"
+            textSize = 13.5f
+            gravity = Gravity.CENTER
+            setPadding(dp(10), dp(9), dp(10), dp(9))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            applySpringTouch(this)
+            setOnClickListener {
+                if (isSearchTab) return@setOnClickListener
+                isSearchTab = true
+                updateAutoButtonState()
+                refreshUi()
+            }
+        }
+        modeSwitchWrap.addView(tabAiBtn)
+        modeSwitchWrap.addView(tabSearchBtn)
+        root.addView(modeSwitchWrap)
+
         // Прокручиваемое содержимое
         val scroll = ScrollView(this).apply {
             isVerticalScrollBarEnabled = false
@@ -128,13 +207,14 @@ class ApiKeysActivity : AppCompatActivity() {
         // Карточка действий (автополучение + ручное добавление + проверка)
         val actionsCard = makeCard()
         actionsCardRef = actionsCard
-        actionsCard.addView(TextView(this).apply {
+        actionsCardTitleTv = TextView(this).apply {
             text = "Добавление и проверка"
             textSize = 13.5f
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             setTextColor(pal.primary)
             setPadding(0, 0, 0, dp(8))
-        })
+        }
+        actionsCard.addView(actionsCardTitleTv)
 
         autoBtn = makePill("Получить через Google (Авто)", pal.primary, pal.onPrimary).apply {
             gravity = Gravity.CENTER
@@ -194,20 +274,35 @@ class ApiKeysActivity : AppCompatActivity() {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(0, 0, 0, dp(8))
         }
-        provTopRow.addView(TextView(this).apply {
+        providerCardTitleTv = TextView(this).apply {
             text = "API-провайдер"
             textSize = 14.5f
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             setTextColor(pal.onSurface)
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        })
+        }
+        provTopRow.addView(providerCardTitleTv)
         makeActiveProvBtn = makePill("Сделать основным", pal.secondaryContainer, pal.onSecondaryContainer).apply {
             textSize = 12f
             setPadding(dp(11), dp(6), dp(11), dp(6))
             setOnClickListener {
-                prefs.activeProvider = selectedProvider
-                refreshProviderTabsUi()
-                Toast.makeText(this@ApiKeysActivity, "Основной провайдер: ${selectedProvider.displayName}", Toast.LENGTH_SHORT).show()
+                if (isSearchTab) {
+                    prefs.activeSearchProvider = selectedSearchProvider
+                    refreshProviderTabsUi()
+                    Toast.makeText(
+                        this@ApiKeysActivity,
+                        "Основной поисковик: ${selectedSearchProvider.displayName}",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                } else {
+                    prefs.activeProvider = selectedProvider
+                    refreshProviderTabsUi()
+                    Toast.makeText(
+                        this@ApiKeysActivity,
+                        "Основной провайдер: ${selectedProvider.displayName}",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
             }
         }
         provTopRow.addView(makeActiveProvBtn)
@@ -224,7 +319,7 @@ class ApiKeysActivity : AppCompatActivity() {
         content.addView(providerCard, 0)
 
         val customCard = makeCard().apply {
-            visibility = if (selectedProvider == AiProvider.CUSTOM) View.VISIBLE else View.GONE
+            visibility = if (!isSearchTab && selectedProvider == AiProvider.CUSTOM) View.VISIBLE else View.GONE
         }
         val customHdr = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -264,6 +359,49 @@ class ApiKeysActivity : AppCompatActivity() {
         customCard.addView(customEndpointsList)
         customEndpointsCard = customCard
         content.addView(customCard, 1)
+
+        // Карточка гайда для выбранного поискового API
+        val guideCard = makeCard().apply {
+            visibility = if (isSearchTab) View.VISIBLE else View.GONE
+        }
+        val guideTopRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, dp(7))
+        }
+        searchGuideTitleTv = TextView(this).apply {
+            text = ""
+            textSize = 14f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setTextColor(pal.onSurface)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(8)
+            }
+        }
+        searchGuideBadgeTv = TextView(this).apply {
+            text = ""
+            textSize = 11f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setTextColor(pal.onSecondaryContainer)
+            setPadding(dp(9), dp(3), dp(9), dp(3))
+            background = GradientDrawable().apply {
+                setColor(pal.secondaryContainer)
+                cornerRadius = dp(12).toFloat()
+            }
+        }
+        guideTopRow.addView(searchGuideTitleTv)
+        guideTopRow.addView(searchGuideBadgeTv)
+        guideCard.addView(guideTopRow)
+
+        searchGuideStepsTv = TextView(this).apply {
+            text = ""
+            textSize = 12.4f
+            setLineSpacing(dp(2).toFloat(), 1.12f)
+            setTextColor(pal.onSurfaceVariant)
+        }
+        guideCard.addView(searchGuideStepsTv)
+        searchGuideCardRef = guideCard
+        content.addView(guideCard, 2)
 
         // Карточка сворачиваемого списка ключей
         val listCard = makeCard().apply {
@@ -340,6 +478,15 @@ class ApiKeysActivity : AppCompatActivity() {
         refreshUi()
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean("state_is_search_tab", isSearchTab)
+        outState.putString("state_search_prov_id", selectedSearchProvider.id)
+        awaitingSearchClipboardProvider?.let {
+            outState.putString("state_awaiting_search_prov", it.id)
+        }
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -357,7 +504,9 @@ class ApiKeysActivity : AppCompatActivity() {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) {
             consumePendingCapturedKey()
-            if (pendingClipboardCheckFromIntent || AgentState.awaitingClipboardKey) {
+            if (awaitingSearchClipboardProvider != null) {
+                tryImportSearchFromClipboard()
+            } else if (pendingClipboardCheckFromIntent || AgentState.awaitingClipboardKey) {
                 pendingClipboardCheckFromIntent = false
                 tryImportFromClipboard()
             }
@@ -366,6 +515,16 @@ class ApiKeysActivity : AppCompatActivity() {
 
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return
+        val tab = intent.getStringExtra(EXTRA_TAB)?.trim().orEmpty()
+        if (tab.isNotEmpty()) {
+            intent.removeExtra(EXTRA_TAB)
+            isSearchTab = tab.equals(TAB_SEARCH, ignoreCase = true)
+        }
+        val searchProvId = intent.getStringExtra(EXTRA_SEARCH_PROVIDER_ID)?.trim().orEmpty()
+        if (searchProvId.isNotEmpty()) {
+            intent.removeExtra(EXTRA_SEARCH_PROVIDER_ID)
+            selectedSearchProvider = SearchProvider.fromId(searchProvId)
+        }
         val provId = intent.getStringExtra(EXTRA_PROVIDER_ID)?.trim().orEmpty()
         if (provId.isNotEmpty()) {
             intent.removeExtra(EXTRA_PROVIDER_ID)
@@ -375,6 +534,7 @@ class ApiKeysActivity : AppCompatActivity() {
         if (captured.isNotEmpty()) {
             intent.removeExtra(EXTRA_CAPTURED_KEY)
             if (captured.startsWith("AIza") || captured.startsWith("AQ.")) {
+                isSearchTab = false
                 selectedProvider = AiProvider.GEMINI
             }
             AgentState.pendingCapturedKey = captured
@@ -397,12 +557,37 @@ class ApiKeysActivity : AppCompatActivity() {
         AgentState.awaitingClipboardKey = false
         AgentState.isKeyProvisioningActive = false
         if (captured.startsWith("AIza") || captured.startsWith("AQ.")) {
+            isSearchTab = false
             selectedProvider = AiProvider.GEMINI
         }
         if (AgentState.status.value == Status.PROVISIONING_KEY || AgentState.status.value == Status.PAUSED) {
             AgentState.setStatus(Status.IDLE, "Готов к работе")
         }
         addKeysAndValidate(listOf(captured), sourceLabel = "Автополучение")
+    }
+
+    private fun tryImportSearchFromClipboard() {
+        val sp = awaitingSearchClipboardProvider ?: return
+        val cm = getSystemService(CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+        val clip = cm.primaryClip ?: return
+        val buf = StringBuilder()
+        for (i in 0 until clip.itemCount) {
+            clip.getItemAt(i)?.coerceToText(this)?.let { buf.appendLine(it.toString()) }
+        }
+        val extracted = sp.extractKeysFromText(buf.toString())
+        val existing = prefs.getSearchProviderKeysList(sp).toSet()
+        val fresh = extracted.filter { it !in existing }
+        if (fresh.isNotEmpty()) {
+            awaitingSearchClipboardProvider = null
+            isSearchTab = true
+            selectedSearchProvider = sp
+            addSearchKeysAndValidate(fresh, sp, sourceLabel = "Автоподхват")
+        } else if (extracted.isNotEmpty()) {
+            awaitingSearchClipboardProvider = null
+            Toast.makeText(this, "Скопированный ключ ${sp.shortName} уже есть в списке", Toast.LENGTH_SHORT).show()
+        } else {
+            awaitingSearchClipboardProvider = null
+        }
     }
 
     private fun tryImportFromClipboard() {
@@ -431,6 +616,26 @@ class ApiKeysActivity : AppCompatActivity() {
     }
 
     private fun onAutoProvisionClick() {
+        if (isSearchTab) {
+            val sp = selectedSearchProvider
+            awaitingSearchClipboardProvider = sp
+            try {
+                val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse(sp.keysPageUrl)).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                startActivity(browserIntent)
+                Toast.makeText(
+                    this,
+                    "Создай и скопируй ключ ${sp.shortName}, затем вернись в Niobi — он добавится сам",
+                    Toast.LENGTH_LONG
+                ).show()
+            } catch (_: Exception) {
+                awaitingSearchClipboardProvider = null
+                Toast.makeText(this, "Не удалось открыть браузер", Toast.LENGTH_SHORT).show()
+            }
+            return
+        }
+
         if (AgentState.isKeyProvisioningActive || AgentState.status.value == Status.PROVISIONING_KEY) {
             AgentAccessibilityService.instance?.stopKeyProvisioning()
             AgentState.awaitingClipboardKey = false
@@ -493,7 +698,6 @@ class ApiKeysActivity : AppCompatActivity() {
             }
             svc.startKeyProvisioning(browserAlreadyOpened = openedFromUi)
         } else {
-            // Полуавтомат без Accessibility: открываем AI Studio в браузере и перехватываем буфер при возврате
             AgentState.awaitingClipboardKey = true
             try {
                 val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse(selectedProvider.keysPageUrl)).apply {
@@ -514,6 +718,16 @@ class ApiKeysActivity : AppCompatActivity() {
 
     private fun updateAutoButtonState() {
         if (!::autoBtn.isInitialized) return
+        if (isSearchTab) {
+            val sp = selectedSearchProvider
+            autoBtn.visibility = View.VISIBLE
+            autoHintTv.visibility = View.VISIBLE
+            autoBtn.text = "Получить ключ ${sp.shortName} (Автоподхват)"
+            autoBtn.setTextColor(pal.onPrimary)
+            (autoBtn.background as? GradientDrawable)?.setColor(pal.primary)
+            autoHintTv.text = "Откроет страницу ключей ${sp.shortName} в браузере — создай и скопируй ключ (${sp.keyHint}), затем вернись в Niobi."
+            return
+        }
         if (selectedProvider != AiProvider.GEMINI) {
             if (selectedProvider.keysPageUrl.isBlank()) {
                 autoBtn.visibility = View.GONE
@@ -584,6 +798,34 @@ class ApiKeysActivity : AppCompatActivity() {
         added.forEach { validateSingleKey(it, prov) }
     }
 
+    private fun addSearchKeysAndValidate(candidates: List<String>, sp: SearchProvider, sourceLabel: String) {
+        val current = prefs.getSearchProviderKeysList(sp).toMutableList()
+        val added = mutableListOf<String>()
+        for (raw in candidates) {
+            val clean = raw.trim()
+            if (clean.length >= 10 && clean !in current) {
+                current.add(clean)
+                added.add(clean)
+            }
+        }
+        if (added.isEmpty()) {
+            Toast.makeText(this, "Новых уникальных ключей не найдено", Toast.LENGTH_SHORT).show()
+            return
+        }
+        prefs.setSearchProviderKeysRaw(sp, current.joinToString("\n"))
+        isListExpanded = true
+        refreshUi()
+
+        val msg = if (added.size == 1) {
+            "$sourceLabel: добавлен ${sp.shortName} (${GeminiKeyValidator.maskShort(added.first())})"
+        } else {
+            "$sourceLabel: добавлено ключей ${sp.shortName} — ${added.size}"
+        }
+        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+
+        added.forEach { validateSingleSearchKey(it, sp) }
+    }
+
     private fun validateSingleKey(key: String, provider: AiProvider = selectedProvider) {
         val cKey = cacheKey(provider, key)
         validationCache[cKey] = KeyValidationResult(key, KeyCheckStatus.CHECKING, "Запрос к ${provider.shortName} API...")
@@ -595,14 +837,65 @@ class ApiKeysActivity : AppCompatActivity() {
         }
     }
 
+    private fun validateSingleSearchKey(key: String, provider: SearchProvider = selectedSearchProvider) {
+        val cKey = searchCacheKey(provider, key)
+        validationCache[cKey] = KeyValidationResult(key, KeyCheckStatus.CHECKING, "Тестовый запрос к ${provider.shortName}...")
+        refreshUi()
+        lifecycleScope.launch {
+            val result = SearchKeyValidator.validateKey(provider, key)
+            validationCache[cKey] = result
+            refreshUi()
+        }
+    }
+
     private fun runCheckAllKeys() {
+        if (isCheckingAll) return
+        if (isSearchTab) {
+            val sp = selectedSearchProvider
+            val keys = prefs.getSearchProviderKeysList(sp)
+            if (keys.isEmpty()) {
+                Toast.makeText(this, "Список ключей ${sp.shortName} пуст", Toast.LENGTH_SHORT).show()
+                return
+            }
+            isCheckingAll = true
+            checkAllBtn.text = "Проверяю..."
+            checkAllBtn.alpha = 0.6f
+            isListExpanded = true
+            keys.forEach { k ->
+                validationCache[searchCacheKey(sp, k)] = KeyValidationResult(k, KeyCheckStatus.CHECKING, "Тестовый запрос к ${sp.shortName}...")
+            }
+            refreshUi()
+            lifecycleScope.launch {
+                try {
+                    val results = SearchKeyValidator.validateAll(sp, keys) { single ->
+                        validationCache[searchCacheKey(sp, single.key)] = single
+                        refreshUi()
+                    }
+                    val validCnt = results.count { it.status == KeyCheckStatus.VALID || it.status == KeyCheckStatus.RATE_LIMITED }
+                    val invalidCnt = results.count { it.status == KeyCheckStatus.INVALID }
+                    val summary = buildString {
+                        append("${sp.shortName}: рабочих $validCnt/${results.size}")
+                        if (invalidCnt > 0) append(" • невалидных: $invalidCnt")
+                    }
+                    Toast.makeText(this@ApiKeysActivity, summary, Toast.LENGTH_LONG).show()
+                } finally {
+                    isCheckingAll = false
+                    if (!isFinishing && !isDestroyed) {
+                        checkAllBtn.text = "Проверить все"
+                        checkAllBtn.alpha = 1f
+                        refreshUi()
+                    }
+                }
+            }
+            return
+        }
+
         val prov = selectedProvider
         val keys = prefs.getProviderKeysList(prov)
         if (keys.isEmpty()) {
             Toast.makeText(this, "Список ключей пуст", Toast.LENGTH_SHORT).show()
             return
         }
-        if (isCheckingAll) return
         isCheckingAll = true
         checkAllBtn.text = "Проверяю..."
         checkAllBtn.alpha = 0.6f
@@ -629,14 +922,25 @@ class ApiKeysActivity : AppCompatActivity() {
                 Toast.makeText(this@ApiKeysActivity, summary, Toast.LENGTH_LONG).show()
             } finally {
                 isCheckingAll = false
-                checkAllBtn.text = "Проверить все"
-                checkAllBtn.alpha = 1f
-                refreshUi()
+                if (!isFinishing && !isDestroyed) {
+                    checkAllBtn.text = "Проверить все"
+                    checkAllBtn.alpha = 1f
+                    refreshUi()
+                }
             }
         }
     }
 
     private fun deleteKey(key: String) {
+        if (isSearchTab) {
+            val sp = selectedSearchProvider
+            val updated = prefs.getSearchProviderKeysList(sp).filter { it != key }
+            prefs.setSearchProviderKeysRaw(sp, updated.joinToString("\n"))
+            validationCache.remove(searchCacheKey(sp, key))
+            refreshUi()
+            Toast.makeText(this, "Ключ ${sp.shortName} (${GeminiKeyValidator.maskShort(key)}) удалён", Toast.LENGTH_SHORT).show()
+            return
+        }
         val prov = selectedProvider
         val updated = prefs.getProviderKeysList(prov).filter { it != key }
         prefs.setProviderKeysRaw(prov, updated.joinToString("\n"))
@@ -646,6 +950,18 @@ class ApiKeysActivity : AppCompatActivity() {
     }
 
     private fun removeAllInvalidKeys() {
+        if (isSearchTab) {
+            val sp = selectedSearchProvider
+            val current = prefs.getSearchProviderKeysList(sp)
+            val invalidSet = current.filter { validationCache[searchCacheKey(sp, it)]?.status == KeyCheckStatus.INVALID }.toSet()
+            if (invalidSet.isEmpty()) return
+            val kept = current.filter { it !in invalidSet }
+            prefs.setSearchProviderKeysRaw(sp, kept.joinToString("\n"))
+            invalidSet.forEach { validationCache.remove(searchCacheKey(sp, it)) }
+            refreshUi()
+            Toast.makeText(this, "Удалено невалидных ключей: ${invalidSet.size}", Toast.LENGTH_SHORT).show()
+            return
+        }
         val prov = selectedProvider
         val current = prefs.getProviderKeysList(prov)
         val invalidSet = current.filter { validationCache[cacheKey(prov, it)]?.status == KeyCheckStatus.INVALID }.toSet()
@@ -658,6 +974,13 @@ class ApiKeysActivity : AppCompatActivity() {
     }
 
     private fun showManualAddDialog() {
+        val sp = if (isSearchTab) selectedSearchProvider else null
+        val shortName = sp?.shortName ?: selectedProvider.shortName
+        val displayName = sp?.displayName ?: selectedProvider.displayName
+        val guideSteps = sp?.guideSteps ?: selectedProvider.guideSteps
+        val keysUrl = sp?.keysPageUrl ?: selectedProvider.keysPageUrl
+        val keyHint = sp?.keyHint ?: selectedProvider.keyHint
+
         val scrollWrap = ScrollView(this).apply {
             isVerticalScrollBarEnabled = false
         }
@@ -671,13 +994,12 @@ class ApiKeysActivity : AppCompatActivity() {
             }
         }
         card.addView(TextView(this).apply {
-            text = "Добавить ключ ${selectedProvider.shortName}"
+            text = "Добавить ключ $shortName"
             textSize = 18.5f
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             setTextColor(pal.onSurface)
         })
 
-        // Компактная карточка с инструкцией
         val guideCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(13), dp(11), dp(13), dp(11))
@@ -695,20 +1017,20 @@ class ApiKeysActivity : AppCompatActivity() {
             }
         }
         guideCard.addView(TextView(this).apply {
-            text = "Как получить ключ ${selectedProvider.displayName}:"
+            text = "Как получить ключ $displayName:"
             textSize = 13f
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             setTextColor(pal.primary)
             setPadding(0, 0, 0, dp(5))
         })
         guideCard.addView(TextView(this).apply {
-            text = selectedProvider.guideSteps.joinToString("\n")
+            text = guideSteps.joinToString("\n")
             textSize = 12.2f
             setLineSpacing(dp(2).toFloat(), 1.06f)
             setTextColor(pal.onSurfaceVariant)
         })
-        if (selectedProvider.keysPageUrl.isNotBlank()) {
-            guideCard.addView(makePill("Открыть ${selectedProvider.shortName} ↗", pal.secondaryContainer, pal.onSecondaryContainer).apply {
+        if (keysUrl.isNotBlank()) {
+            guideCard.addView(makePill("Открыть $shortName ↗", pal.secondaryContainer, pal.onSecondaryContainer).apply {
                 gravity = Gravity.CENTER
                 textSize = 12.5f
                 setPadding(dp(12), dp(8), dp(12), dp(8))
@@ -717,13 +1039,15 @@ class ApiKeysActivity : AppCompatActivity() {
                     LinearLayout.LayoutParams.WRAP_CONTENT
                 ).apply { topMargin = dp(9) }
                 setOnClickListener {
+                    if (sp != null) awaitingSearchClipboardProvider = sp
                     try {
                         startActivity(
-                            Intent(Intent.ACTION_VIEW, Uri.parse(selectedProvider.keysPageUrl)).apply {
+                            Intent(Intent.ACTION_VIEW, Uri.parse(keysUrl)).apply {
                                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                             }
                         )
                     } catch (_: Exception) {
+                        if (sp != null) awaitingSearchClipboardProvider = null
                         Toast.makeText(this@ApiKeysActivity, "Не удалось открыть браузер", Toast.LENGTH_SHORT).show()
                     }
                 }
@@ -739,7 +1063,7 @@ class ApiKeysActivity : AppCompatActivity() {
         })
 
         val input = EditText(this).apply {
-            hint = selectedProvider.keyHint
+            hint = keyHint
             setTextColor(pal.onSurface)
             setHintTextColor(pal.onSurfaceVariant)
             textSize = 14f
@@ -801,14 +1125,22 @@ class ApiKeysActivity : AppCompatActivity() {
             setOnClickListener {
                 val raw = input.text.toString().trim()
                 if (raw.isEmpty()) return@setOnClickListener
-                val extracted = selectedProvider.extractKeysFromText(raw)
-                val toAdd = if (extracted.isNotEmpty()) {
-                    extracted
-                } else {
-                    raw.lines().map { it.trim() }.filter { it.length >= if (selectedProvider == AiProvider.CUSTOM) 4 else 16 }
-                }
                 dialog?.dismiss()
-                addKeysAndValidate(toAdd, sourceLabel = "Добавлено вручную")
+                if (sp != null) {
+                    val extracted = sp.extractKeysFromText(raw)
+                    val toAdd = extracted.ifEmpty {
+                        raw.lines().map { it.trim() }.filter { it.length >= 10 }
+                    }
+                    addSearchKeysAndValidate(toAdd, sp, sourceLabel = "Добавлено вручную")
+                } else {
+                    val extracted = selectedProvider.extractKeysFromText(raw)
+                    val toAdd = if (extracted.isNotEmpty()) {
+                        extracted
+                    } else {
+                        raw.lines().map { it.trim() }.filter { it.length >= if (selectedProvider == AiProvider.CUSTOM) 4 else 16 }
+                    }
+                    addKeysAndValidate(toAdd, sourceLabel = "Добавлено вручную")
+                }
             }
         })
         card.addView(btnRow)
@@ -829,8 +1161,103 @@ class ApiKeysActivity : AppCompatActivity() {
         }
     }
 
+    private fun refreshModeSwitchUi() {
+        val searchCnt = prefs.getAllSearchKeysCount()
+        tabSearchBtn?.text = if (searchCnt > 0) "Поиск ($searchCnt)" else "Поиск"
+
+        val aiBtn = tabAiBtn
+        val srchBtn = tabSearchBtn
+        if (aiBtn != null) {
+            aiBtn.setTextColor(if (!isSearchTab) pal.onPrimary else pal.onSurfaceVariant)
+            aiBtn.typeface = Typeface.create("sans-serif-medium", if (!isSearchTab) Typeface.BOLD else Typeface.NORMAL)
+            aiBtn.background = if (!isSearchTab) {
+                GradientDrawable().apply {
+                    setColor(pal.primary)
+                    cornerRadius = dp(18).toFloat()
+                }
+            } else null
+        }
+        if (srchBtn != null) {
+            srchBtn.setTextColor(if (isSearchTab) pal.onPrimary else pal.onSurfaceVariant)
+            srchBtn.typeface = Typeface.create("sans-serif-medium", if (isSearchTab) Typeface.BOLD else Typeface.NORMAL)
+            srchBtn.background = if (isSearchTab) {
+                GradientDrawable().apply {
+                    setColor(pal.primary)
+                    cornerRadius = dp(18).toFloat()
+                }
+            } else null
+        }
+    }
+
     private fun refreshUi() {
+        refreshModeSwitchUi()
         refreshProviderTabsUi()
+
+        if (isSearchTab) {
+            val sp = selectedSearchProvider
+            searchGuideTitleTv?.text = "Как получить ключ ${sp.displayName}"
+            searchGuideBadgeTv?.text = sp.limitBadge
+            searchGuideStepsTv?.text = sp.guideSteps.joinToString("\n")
+            providerCardTitleTv?.text = "Поисковый API"
+            actionsCardTitleTv?.text = "Подключение ${sp.shortName}"
+
+            val keys = prefs.getSearchProviderKeysList(sp)
+            val totalSearch = prefs.getAllSearchKeysCount()
+            topSubtitleTv.text = when {
+                totalSearch == 0 -> "Ключи поиска не заданы • работает встроенный поиск"
+                keys.isEmpty() -> "Для ${sp.shortName} пока нет ключей • всего поисковых: $totalSearch"
+                else -> "${sp.shortName}: ${keys.size} • всего поисковых: $totalSearch • фолбэк на встроенный"
+            }
+
+            collapseTitleTv.text = "Сохранённые ключи (${keys.size})"
+            val validCnt = keys.count {
+                val st = validationCache[searchCacheKey(sp, it)]?.status
+                st == KeyCheckStatus.VALID || st == KeyCheckStatus.RATE_LIMITED
+            }
+            val invalidCnt = keys.count { validationCache[searchCacheKey(sp, it)]?.status == KeyCheckStatus.INVALID }
+            collapseSummaryTv.text = when {
+                keys.isEmpty() -> "Пока пусто — добавь ключ выше (или оставь встроенный поиск)"
+                validCnt > 0 || invalidCnt > 0 -> "Рабочих: $validCnt • невалидных: $invalidCnt • тап для сворачивания"
+                else -> if (isListExpanded) "Нажми, чтобы свернуть список" else "Список свёрнут — нажми, чтобы раскрыть"
+            }
+
+            if (invalidCnt > 0) {
+                purgeInvalidBtn.text = "Удалить невалидные ($invalidCnt)"
+                purgeInvalidBtn.visibility = View.VISIBLE
+            } else {
+                purgeInvalidBtn.visibility = View.GONE
+            }
+
+            keysListContainer.removeAllViews()
+            if (keys.isEmpty()) {
+                keysListContainer.addView(TextView(this).apply {
+                    text = "Нет сохранённых ключей ${sp.shortName}."
+                    textSize = 13.5f
+                    setTextColor(pal.onSurfaceVariant)
+                    gravity = Gravity.CENTER
+                    setPadding(dp(12), dp(14), dp(12), dp(8))
+                })
+            } else {
+                val density = resources.displayMetrics.density
+                keys.forEachIndexed { idx, key ->
+                    keysListContainer.addView(
+                        buildKeyRow(
+                            index = idx + 1,
+                            key = key,
+                            density = density,
+                            res = validationCache[searchCacheKey(sp, key)],
+                            onCheck = { validateSingleSearchKey(key, sp) }
+                        )
+                    )
+                }
+            }
+            applyCollapseState(animate = false)
+            return
+        }
+
+        providerCardTitleTv?.text = "API-провайдер"
+        actionsCardTitleTv?.text = "Добавление и проверка"
+
         if (selectedProvider == AiProvider.CUSTOM) {
             val eps = prefs.getCustomEndpoints()
             topSubtitleTv.text = if (eps.isEmpty()) {
@@ -878,14 +1305,27 @@ class ApiKeysActivity : AppCompatActivity() {
         } else {
             val density = resources.displayMetrics.density
             keys.forEachIndexed { idx, key ->
-                keysListContainer.addView(buildKeyRow(idx + 1, key, density))
+                keysListContainer.addView(
+                    buildKeyRow(
+                        index = idx + 1,
+                        key = key,
+                        density = density,
+                        res = validationCache[cacheKey(selectedProvider, key)],
+                        onCheck = { validateSingleKey(key) }
+                    )
+                )
             }
         }
         applyCollapseState(animate = false)
     }
 
-    private fun buildKeyRow(index: Int, key: String, density: Float): LinearLayout {
-        val res = validationCache[cacheKey(selectedProvider, key)]
+    private fun buildKeyRow(
+        index: Int,
+        key: String,
+        density: Float,
+        res: KeyValidationResult?,
+        onCheck: () -> Unit
+    ): LinearLayout {
         val status = res?.status ?: KeyCheckStatus.UNKNOWN
 
         val (badgeBg, badgeFg) = when (status) {
@@ -923,7 +1363,6 @@ class ApiKeysActivity : AppCompatActivity() {
         }
 
         val keyTv = TextView(this).apply {
-            // Software-слой гарантирует корректный рендер BlurMaskFilter на любых GPU
             setLayerType(View.LAYER_TYPE_SOFTWARE, null)
             text = GeminiKeyValidator.formatBlurredKey(key, pal.onSurface, density)
             textSize = 13.5f
@@ -986,7 +1425,7 @@ class ApiKeysActivity : AppCompatActivity() {
             }
             layoutParams = LinearLayout.LayoutParams(dp(34), dp(34)).apply { marginEnd = dp(6) }
             applySpringTouch(this)
-            setOnClickListener { validateSingleKey(key) }
+            setOnClickListener { onCheck() }
         }
 
         val delBtn = LinearLayout(this).apply {
@@ -1059,6 +1498,67 @@ class ApiKeysActivity : AppCompatActivity() {
     private fun refreshProviderTabsUi() {
         val row = providerChipsRow ?: return
         row.removeAllViews()
+
+        if (isSearchTab) {
+            SearchProvider.values().forEach { sp ->
+                val isSel = sp == selectedSearchProvider
+                val isActive = sp == prefs.activeSearchProvider
+                val cnt = prefs.getSearchProviderKeysList(sp).size
+                val label = buildString {
+                    if (isActive) append("● ")
+                    append(sp.shortName)
+                    if (cnt > 0) append(" ($cnt)")
+                }
+                val chip = TextView(this).apply {
+                    text = label
+                    textSize = 12.5f
+                    typeface = Typeface.create("sans-serif-medium", if (isSel) Typeface.BOLD else Typeface.NORMAL)
+                    setTextColor(
+                        when {
+                            isSel -> pal.onPrimary
+                            cnt > 0 -> pal.onSecondaryContainer
+                            else -> pal.onSurfaceVariant
+                        }
+                    )
+                    setPadding(dp(12), dp(7), dp(12), dp(7))
+                    background = GradientDrawable().apply {
+                        setColor(
+                            when {
+                                isSel -> pal.primary
+                                cnt > 0 -> pal.secondaryContainer
+                                else -> pal.surfaceContainerHigh
+                            }
+                        )
+                        cornerRadius = dp(16).toFloat()
+                    }
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { marginEnd = dp(6) }
+                    applySpringTouch(this)
+                    setOnClickListener {
+                        if (selectedSearchProvider == sp) return@setOnClickListener
+                        selectedSearchProvider = sp
+                        updateAutoButtonState()
+                        refreshUi()
+                    }
+                }
+                row.addView(chip)
+            }
+            searchGuideCardRef?.visibility = View.VISIBLE
+            customEndpointsCard?.visibility = View.GONE
+            actionsCardRef?.visibility = View.VISIBLE
+            listCardRef?.visibility = View.VISIBLE
+            val actBtn = makeActiveProvBtn
+            if (actBtn != null) {
+                val isAct = selectedSearchProvider == prefs.activeSearchProvider
+                actBtn.text = if (isAct) "Основной ✓" else "Сделать основным"
+                actBtn.isEnabled = !isAct
+                actBtn.alpha = if (isAct) 0.65f else 1f
+            }
+            return
+        }
+
         AiProvider.values().forEach { prov ->
             val isSel = prov == selectedProvider
             val isActive = prov == prefs.activeProvider
@@ -1105,6 +1605,7 @@ class ApiKeysActivity : AppCompatActivity() {
             row.addView(chip)
         }
         val isCustom = selectedProvider == AiProvider.CUSTOM
+        searchGuideCardRef?.visibility = View.GONE
         customEndpointsCard?.visibility = if (isCustom) View.VISIBLE else View.GONE
         actionsCardRef?.visibility = if (isCustom) View.GONE else View.VISIBLE
         listCardRef?.visibility = if (isCustom) View.GONE else View.VISIBLE

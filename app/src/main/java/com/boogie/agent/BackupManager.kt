@@ -53,6 +53,7 @@ object BackupManager {
                 put("agentVisualEffectsEnabled", prefs.agentVisualEffectsEnabled)
                 put("thinkingMode", thinkingMode)
                 put("activeProviderId", prefs.activeProviderId)
+                put("activeSearchProviderId", prefs.activeSearchProviderId)
                 put("activeCustomEndpointId", prefs.activeCustomEndpointId)
                 put("autoSwitchProvider", prefs.autoSwitchProvider)
                 put("excludedAutoProviders", prefs.excludedAutoProvidersRaw)
@@ -73,8 +74,13 @@ object BackupManager {
                     if (raw.isNotBlank()) provKeysObj.put(p.id, raw)
                 }
                 put("providerKeys", provKeysObj)
-                if (prefs.searchApiKeysRaw.isNotBlank()) {
-                    put("searchApiKeysRaw", prefs.searchApiKeysRaw)
+                val searchKeysObj = JSONObject()
+                SearchProvider.values().forEach { sp ->
+                    val raw = prefs.getSearchProviderKeysRaw(sp)
+                    if (raw.isNotBlank()) searchKeysObj.put(sp.id, raw)
+                }
+                if (searchKeysObj.length() > 0) {
+                    put("searchProviderKeys", searchKeysObj)
                 }
             }
             put("sessions", ChatHistoryStore.exportToJsonArray(context))
@@ -111,8 +117,16 @@ object BackupManager {
                     if (key.isNotEmpty()) keysCount++
                 }
             }
-            if (root.has("searchApiKeysRaw")) {
-                keysCount += root.optString("searchApiKeysRaw", "").lines().map { it.trim() }.count { it.isNotEmpty() }
+            val searchProvKeysPreview = root.optJSONObject("searchProviderKeys")
+            if (searchProvKeysPreview != null) {
+                val it = searchProvKeysPreview.keys()
+                while (it.hasNext()) {
+                    val k = it.next()
+                    val v = searchProvKeysPreview.optString(k, "")
+                    keysCount += v.lines().map { l -> l.trim() }.count { l -> l.isNotEmpty() }
+                }
+            } else if (root.has("searchApiKeysRaw")) {
+                keysCount += root.optString("searchApiKeysRaw", "").lines().map { it.trim() }.count { it.startsWith("tvly-", ignoreCase = true) }
             }
             val sessionsCount = root.optJSONArray("sessions")?.length() ?: 0
             if (settings == null && !hasMemory && keysCount == 0 && sessionsCount == 0) {
@@ -157,6 +171,8 @@ object BackupManager {
 
                 val ap = s.optString("activeProviderId", "").trim()
                 if (ap.isNotEmpty()) prefs.activeProviderId = AiProvider.fromId(ap).id
+                val asp = s.optString("activeSearchProviderId", "").trim()
+                if (asp.isNotEmpty()) prefs.activeSearchProviderId = SearchProvider.fromId(asp).id
                 if (s.has("autoSwitchProvider")) {
                     prefs.autoSwitchProvider = s.optBoolean("autoSwitchProvider", true)
                 }
@@ -231,11 +247,22 @@ object BackupManager {
                     totalImportedKeys += importedKeys.lines().map { it.trim() }.count { it.isNotEmpty() }
                 }
             }
-            if (root.has("searchApiKeysRaw")) {
-                val importedSearchKeys = root.optString("searchApiKeysRaw", "")
-                if (importedSearchKeys.isNotBlank()) {
-                    prefs.searchApiKeysRaw = importedSearchKeys
-                    totalImportedKeys += importedSearchKeys.lines().map { it.trim() }.count { it.isNotEmpty() }
+            val searchProvKeys = root.optJSONObject("searchProviderKeys")
+            if (searchProvKeys != null) {
+                SearchProvider.values().forEach { sp ->
+                    val raw = searchProvKeys.optString(sp.id, "")
+                    if (raw.isNotBlank()) {
+                        prefs.setSearchProviderKeysRaw(sp, raw)
+                        totalImportedKeys += raw.lines().map { it.trim() }.count { it.isNotEmpty() }
+                    }
+                }
+            } else if (root.has("searchApiKeysRaw")) {
+                val tvlyOnly = root.optString("searchApiKeysRaw", "").lines()
+                    .map { it.trim() }
+                    .filter { it.startsWith("tvly-", ignoreCase = true) }
+                if (tvlyOnly.isNotEmpty()) {
+                    prefs.setSearchProviderKeysRaw(SearchProvider.TAVILY, tvlyOnly.joinToString("\n"))
+                    totalImportedKeys += tvlyOnly.size
                 }
             }
             if (totalImportedKeys > 0) {
