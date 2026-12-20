@@ -1348,8 +1348,12 @@ class MainActivity : AppCompatActivity() {
                 drawerController.refreshSessions(activeSessionId)
             } catch (_: kotlinx.coroutines.CancellationException) {
                 tw.cancel()
-                val partial = lastStreamSnapshot.trim()
-                val stoppedBody = if (partial.isNotEmpty()) "$partial\n\n(остановлено)" else "(Генерация остановлена)"
+                val partial = lastStreamSnapshot
+                    .replace(CloudRevealController.BREATHE_MARK_STR, "")
+                    .replace(CloudRevealController.DOTS_MARK_STR, "")
+                    .trim()
+                val isOnlyStatus = partial == "Ищу в интернете…" || partial == "•••"
+                val stoppedBody = if (partial.isNotEmpty() && !isOnlyStatus) "$partial\n\n(остановлено)" else "(Генерация остановлена)"
                 if (activeSessionId == targetSessionId) {
                     bodyTv.text = stoppedBody
                     cardHooks?.freezeLogs?.invoke(GeminiChatClient.getLiveLogSnapshot())

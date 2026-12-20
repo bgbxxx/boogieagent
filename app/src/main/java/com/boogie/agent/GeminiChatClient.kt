@@ -123,10 +123,10 @@ object GeminiChatClient {
     )
 
     private val client = OkHttpClient.Builder()
-        .connectTimeout(7, TimeUnit.SECONDS)
-        .readTimeout(11, TimeUnit.SECONDS)
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(24, TimeUnit.SECONDS)
         .writeTimeout(18, TimeUnit.SECONDS)
-        .callTimeout(85, TimeUnit.SECONDS)
+        .callTimeout(95, TimeUnit.SECONDS)
         .build()
 
     fun cancelActiveChatRequests() {
@@ -843,11 +843,15 @@ object GeminiChatClient {
                 val isVertex = GeminiKeyValidator.isVertexOnlyKey(apiKey)
                 val effModel = if (isVertex) GeminiKeyValidator.mapModelForVertex(model) else model
                 val searchBucket = if (isVertex) "vertex|$effModel" else "aistudio|$effModel"
+                val searchKeyBucket = "$searchBucket|$apiKey"
                 val url = GeminiKeyValidator.buildGenerateUrl(model, apiKey, stream = true)
                 val tag = if (isVertex) " [vertex]" else ""
 
+                val nowAttemptMs = System.currentTimeMillis()
                 var shouldDelay = false
-                var attemptSearch = !skipSearchForMedia && !searchFailedThisRequest && modelAllowsSearch && (searchDisabledUntilMs[searchBucket] ?: 0L) <= System.currentTimeMillis()
+                var attemptSearch = !skipSearchForMedia && !searchFailedThisRequest && modelAllowsSearch &&
+                    (searchDisabledUntilMs[searchBucket] ?: 0L) <= nowAttemptMs &&
+                    (searchDisabledUntilMs[searchKeyBucket] ?: 0L) <= nowAttemptMs
                 var fellBackFromSearch = false
                 var retryWithoutSearch: Boolean
 
@@ -897,8 +901,8 @@ object GeminiChatClient {
                                     return@use
                                 }
                                 if (attemptSearch && (code == 400 || code == 403 || code == 429)) {
-                                    log("[CHAT-SEARCH] $effModel вернула HTTP $code с google_search — отключаю поиск на этот запрос")
                                     if (code == 400) {
+                                        log("[CHAT-SEARCH] $effModel вернула HTTP 400 с google_search — повторяю без поиска")
                                         modelAllowsSearch = false
                                         searchFailedThisRequest = true
                                         attemptSearch = false
@@ -907,14 +911,30 @@ object GeminiChatClient {
                                         return@use
                                     }
                                     if (code == 429) {
-                                        searchDisabledUntilMs[searchBucket] = maxOf(
-                                            searchDisabledUntilMs[searchBucket] ?: 0L,
-                                            System.currentTimeMillis() + SEARCH_COOLDOWN_MS
+                                        val isSearchQuota = errBody.contains("grounding", ignoreCase = true) ||
+                                            errBody.contains("search", ignoreCase = true)
+                                        val keySearchCd = if (isSearchQuota) SEARCH_COOLDOWN_MS else KEY_429_COOLDOWN_MS
+                                        searchDisabledUntilMs[searchKeyBucket] = maxOf(
+                                            searchDisabledUntilMs[searchKeyBucket] ?: 0L,
+                                            System.currentTimeMillis() + keySearchCd
                                         )
                                         keyRateLimitedUntilMs[keySlot] = System.currentTimeMillis() + KEY_429_COOLDOWN_MS
                                         rateLimitErrors++
+                                        if (rateLimitErrors >= 2 || keys.size <= 1) {
+                                            searchFailedThisRequest = true
+                                            log("[CHAT-SEARCH] $effModel вернула HTTP 429 с google_search (ключ #${keyIdx + 1}) — отключаю поиск на этот запрос")
+                                        } else {
+                                            log("[CHAT-SEARCH] $effModel вернула HTTP 429 на ключе #${keyIdx + 1} — пробую следующий ключ с google_search")
+                                        }
+                                        return@use
                                     }
-                                    searchFailedThisRequest = true
+                                    log("[CHAT-SEARCH] $effModel вернула HTTP 403 с google_search — отключаю поиск на ключе #${keyIdx + 1}")
+                                    searchDisabledUntilMs[searchKeyBucket] = maxOf(
+                                        searchDisabledUntilMs[searchKeyBucket] ?: 0L,
+                                        System.currentTimeMillis() + SEARCH_COOLDOWN_MS
+                                    )
+                                    attemptSearch = false
+                                    retryWithoutSearch = true
                                     return@use
                                 }
                                 lastError = "HTTP $code ($effModel): $errSnippet"

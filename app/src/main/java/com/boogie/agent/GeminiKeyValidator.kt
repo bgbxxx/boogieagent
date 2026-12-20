@@ -9,6 +9,7 @@ import android.text.style.ForegroundColorSpan
 import android.text.style.MaskFilterSpan
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -72,9 +73,8 @@ object GeminiKeyValidator {
         return try {
             call.execute().use { resp -> block(resp) }
         } catch (e: Exception) {
-            if (e is CancellationException || job?.isActive == false) {
-                throw CancellationException("HTTP call canceled")
-            }
+            if (e is CancellationException) throw e
+            job?.ensureActive()
             throw e
         } finally {
             handle?.dispose()
