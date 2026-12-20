@@ -440,6 +440,17 @@ class PrefsManager(context: Context) {
         return ""
     }
 
+    var searchApiKeysRaw: String
+        get() = prefs.getString("search_api_keys", "") ?: ""
+        set(value) = prefs.edit().putString("search_api_keys", value).apply()
+
+    fun getSearchApiKeysList(): List<String> {
+        return searchApiKeysRaw.lines()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+    }
+
     fun getApiKeysList(): List<String> {
         return apiKeysRaw.lines()
             .map { it.trim() }

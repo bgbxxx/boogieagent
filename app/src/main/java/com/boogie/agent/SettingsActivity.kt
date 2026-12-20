@@ -918,6 +918,20 @@ class SettingsActivity : AppCompatActivity() {
         memSec.addView(memInput)
         content.addView(memSec)
 
+        // 5.5 Поиск в интернете (Tavily / Brave Search API)
+        val searchApiSec = makeSection(
+            "Поиск в интернете (API)",
+            "Опционально: ключи Tavily (tvly-...) или Brave Search (BSA...) по одному на строку. Ускоряют веб-поиск; если пусто, работает встроенный бесплатный поиск."
+        )
+        val searchApiInput = makeStyledEdit(
+            "tvly-... или BSA... (необязательно)",
+            prefs.searchApiKeysRaw,
+            2,
+            4
+        )
+        searchApiSec.addView(searchApiInput)
+        content.addView(searchApiSec)
+
         // 6. Резервное копирование
         val backupSec = makeSection(
             "Резервное копирование",
@@ -941,6 +955,7 @@ class SettingsActivity : AppCompatActivity() {
                 marginEnd = dp(8)
             }
             setOnClickListener {
+                prefs.searchApiKeysRaw = searchApiInput.text.toString().trim()
                 val curProv = prefs.activeProvider
                 val chosenModel = modelInput.text.toString().trim().ifEmpty { prefs.getProviderModel(curProv) }
                 pendingExportJson = BackupManager.buildBackupJson(
@@ -1070,6 +1085,8 @@ class SettingsActivity : AppCompatActivity() {
             selectedThinkingMode = prefs.thinkingMode.takeIf { it in listOf("auto", "always", "off") } ?: "auto"
             refreshThinkingPills()
             memInput.setText(prefs.userMemory)
+            searchApiInput.setText(prefs.searchApiKeysRaw)
+            visualEffectsSwitch.isChecked = prefs.agentVisualEffectsEnabled
             onResumeSyncProviders?.invoke()
             updateApiKeysSummary()
         }
@@ -1082,6 +1099,7 @@ class SettingsActivity : AppCompatActivity() {
             prefs.thinkingMode = selectedThinkingMode
             // ключи управляются через ApiKeysActivity: prefs.apiKeysRaw = keysInput.text.toString()
             prefs.userMemory = memInput.text.toString()
+            prefs.searchApiKeysRaw = searchApiInput.text.toString().trim()
             prefs.autoSendMessages = autoSendSwitch.isChecked
             prefs.hideWaitsInReport = hideWaitsSwitch.isChecked
             prefs.backupIncludeApiKeys = includeKeysSwitch.isChecked

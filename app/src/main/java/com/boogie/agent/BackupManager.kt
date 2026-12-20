@@ -50,6 +50,7 @@ object BackupManager {
                 put("windowModeId", windowModeId)
                 put("autoSendMessages", autoSendMessages)
                 put("hideWaitsInReport", hideWaitsInReport)
+                put("agentVisualEffectsEnabled", prefs.agentVisualEffectsEnabled)
                 put("thinkingMode", thinkingMode)
                 put("activeProviderId", prefs.activeProviderId)
                 put("activeCustomEndpointId", prefs.activeCustomEndpointId)
@@ -72,6 +73,9 @@ object BackupManager {
                     if (raw.isNotBlank()) provKeysObj.put(p.id, raw)
                 }
                 put("providerKeys", provKeysObj)
+                if (prefs.searchApiKeysRaw.isNotBlank()) {
+                    put("searchApiKeysRaw", prefs.searchApiKeysRaw)
+                }
             }
             put("sessions", ChatHistoryStore.exportToJsonArray(context))
         }
@@ -107,6 +111,9 @@ object BackupManager {
                     if (key.isNotEmpty()) keysCount++
                 }
             }
+            if (root.has("searchApiKeysRaw")) {
+                keysCount += root.optString("searchApiKeysRaw", "").lines().map { it.trim() }.count { it.isNotEmpty() }
+            }
             val sessionsCount = root.optJSONArray("sessions")?.length() ?: 0
             if (settings == null && !hasMemory && keysCount == 0 && sessionsCount == 0) {
                 return Result.failure(IllegalArgumentException("Файл не содержит данных Niobi"))
@@ -141,6 +148,9 @@ object BackupManager {
                 }
                 if (s.has("hideWaitsInReport")) {
                     prefs.hideWaitsInReport = s.optBoolean("hideWaitsInReport", prefs.hideWaitsInReport)
+                }
+                if (s.has("agentVisualEffectsEnabled")) {
+                    prefs.agentVisualEffectsEnabled = s.optBoolean("agentVisualEffectsEnabled", prefs.agentVisualEffectsEnabled)
                 }
                 val tm = s.optString("thinkingMode", "").trim()
                 if (tm in listOf("auto", "always", "off")) prefs.thinkingMode = tm
@@ -219,6 +229,13 @@ object BackupManager {
                 if (importedKeys.isNotBlank()) {
                     prefs.apiKeysRaw = importedKeys
                     totalImportedKeys += importedKeys.lines().map { it.trim() }.count { it.isNotEmpty() }
+                }
+            }
+            if (root.has("searchApiKeysRaw")) {
+                val importedSearchKeys = root.optString("searchApiKeysRaw", "")
+                if (importedSearchKeys.isNotBlank()) {
+                    prefs.searchApiKeysRaw = importedSearchKeys
+                    totalImportedKeys += importedSearchKeys.lines().map { it.trim() }.count { it.isNotEmpty() }
                 }
             }
             if (totalImportedKeys > 0) {

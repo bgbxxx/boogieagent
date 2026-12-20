@@ -286,6 +286,27 @@ object GeminiChatClient {
         return errBody.take(300).replace("\n", " ")
     }
 
+    private val WEB_HINT_REGEX = Regex(
+        """(поищи|загугл|найди|проверь|курс|погод|новост|актуальн|сейчас|цен[аеуы]|стои[тм]|тариф|подписк|бесплатн|free\s*tier|лимит|сколько|когда|где|кто\s+так|выш(ел|ла|ли)|202[5-9]|сегодня|вчера|завтра|матч|сч[её]т|сайт|ссылк|дискограф|трек|релиз|расписан|\bapi\b|апи|модел[ьией]|верси[яию]|документац|\bdocs\b|есть\s+ли|поддержива|доступн)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val PROACTIVE_WEB_REGEX = Regex(
+        """(поищи|загугл|найди\s+в\s+(?:сети|интернете)|погод|курс\s+(?:доллар|евро|валют|биткоин|рубл|ton|btc|eth)|новост|сегодня|вчера|202[6-9]|актуальн|сейчас\s+доступн|какие\s+модел[иь].*доступн|free\s*tier|есть\s+(?:ли\s+)?(?:api|апи)|api\s*ключ|тариф|подписк|цен[аыу]\s+на|стоимост|выш(?:ел|ла|ли))""",
+        RegexOption.IGNORE_CASE
+    )
+    private val SELF_TOPIC_REGEX = Regex("(ниоби|niobi|пасхалк|easter)", RegexOption.IGNORE_CASE)
+
+    private fun buildWebFallbackSummary(searchQuery: String, webResp: WebSearchResponse): String {
+        return buildString {
+            appendLine("Найдено в сети по запросу «$searchQuery»:")
+            webResp.hits.take(5).forEachIndexed { idx, h ->
+                val d = if (h.date.isNotBlank()) " (${h.date})" else ""
+                appendLine("${idx + 1}. **${h.title}**$d")
+                if (h.snippet.isNotBlank()) appendLine("   ${h.snippet}")
+            }
+        }.trim()
+    }
+
     suspend fun streamReply(
         context: Context,
         prefs: PrefsManager,
@@ -294,6 +315,66 @@ object GeminiChatClient {
         attachments: List<ChatAttachment> = emptyList(),
         onDelta: (String) -> Unit
     ): DirectChatResult {
+        val searchApiKeys = prefs.getSearchApiKeysList()
+        val cleanUserQuestion = userPrompt.substringAfter("Запрос пользователя:", userPrompt).trim().ifEmpty { userPrompt.trim() }
+        val primaryProv = prefs.getProviderCandidateOrder().firstOrNull() ?: prefs.activeProvider
+
+        // Проактивный поиск в 1 проход для внешних провайдеров без встроенного google_search
+        val shouldProactiveSearch = primaryProv != AiProvider.GEMINI &&
+            attachments.isEmpty() &&
+            cleanUserQuestion.length in 5..220 &&
+            !SELF_TOPIC_REGEX.containsMatchIn(cleanUserQuestion) &&
+            PROACTIVE_WEB_REGEX.containsMatchIn(cleanUserQuestion)
+
+        if (shouldProactiveSearch) {
+            val preLogs = StringBuilder()
+            val searchQuery = cleanUserQuestion.take(180)
+            preLogs.appendLine("[${ts()}] [WEB-SEARCH] Проактивный поиск в 1 проход (${primaryProv.shortName}) -> «$searchQuery»")
+            withContext(Dispatchers.Main) {
+                onDelta("${CloudRevealController.BREATHE_MARK_STR}Ищу в интернете…")
+            }
+            val webResp = WebSearchEngine.search(searchQuery, maxResults = 8, apiKeys = searchApiKeys) { msg ->
+                preLogs.appendLine("[${ts()}] $msg")
+            }
+            if (webResp.hits.isNotEmpty()) {
+                val augmentedPrompt = buildString {
+                    appendLine(cleanUserQuestion)
+                    appendLine()
+                    appendLine(WebSearchEngine.formatForPrompt(webResp))
+                    appendLine()
+                    append("Ответь на вопрос пользователя, опираясь на эти свежие результаты поиска (учитывай даты и конкретные факты). НЕ выводи маркер [[WEB_SEARCH:...]] и НЕ пиши, что у тебя нет доступа в интернет.")
+                }
+                val onePass = streamReplyInternal(
+                    context = context,
+                    prefs = prefs,
+                    history = history,
+                    userPrompt = augmentedPrompt,
+                    attachments = attachments,
+                    onDelta = onDelta,
+                    allowClientWebSearch = false
+                )
+                val mergedLogs = buildString {
+                    append(preLogs.toString().trimEnd())
+                    appendLine()
+                    append(onePass.detailedLogs.trimEnd())
+                }
+                if (onePass.isError) {
+                    return onePass.copy(
+                        reply = buildWebFallbackSummary(searchQuery, webResp),
+                        detailedLogs = mergedLogs,
+                        isError = false,
+                        searchQueries = listOf(searchQuery)
+                    )
+                }
+                val cleanReply = onePass.reply.replace(WEB_SEARCH_REGEX, "").trim().ifEmpty { onePass.reply }
+                return onePass.copy(
+                    reply = cleanReply,
+                    detailedLogs = mergedLogs,
+                    searchQueries = (onePass.searchQueries + searchQuery).distinct()
+                )
+            }
+        }
+
         val first = streamReplyInternal(
             context = context,
             prefs = prefs,
@@ -317,7 +398,7 @@ object GeminiChatClient {
         }
 
         val searchQuery = wsMatch?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() }
-            ?: userPrompt.trim().take(180)
+            ?: cleanUserQuestion.take(180)
         if (searchQuery.isEmpty()) {
             return first.copy(reply = first.reply.replace(WEB_SEARCH_REGEX, "").trim())
         }
@@ -332,11 +413,10 @@ object GeminiChatClient {
             onDelta("${CloudRevealController.BREATHE_MARK_STR}Ищу в интернете…")
         }
 
-        val webResp = WebSearchEngine.search(searchQuery, maxResults = 8) { msg ->
+        val webResp = WebSearchEngine.search(searchQuery, maxResults = 8, apiKeys = searchApiKeys) { msg ->
             extraLogs.appendLine("[${ts()}] $msg")
         }
         val webBlock = WebSearchEngine.formatForPrompt(webResp)
-        val cleanUserQuestion = userPrompt.substringAfter("Запрос пользователя:", userPrompt).trim().ifEmpty { userPrompt.trim() }
         val augmentedPrompt = buildString {
             appendLine(cleanUserQuestion)
             appendLine()
@@ -378,16 +458,8 @@ object GeminiChatClient {
         }
 
         if (second.isError && webResp.hits.isNotEmpty()) {
-            val fallbackSummary = buildString {
-                appendLine("Найдено в сети по запросу «$searchQuery»:")
-                webResp.hits.take(5).forEachIndexed { idx, h ->
-                    val d = if (h.date.isNotBlank()) " (${h.date})" else ""
-                    appendLine("${idx + 1}. **${h.title}**$d")
-                    if (h.snippet.isNotBlank()) appendLine("   ${h.snippet}")
-                }
-            }.trim()
             return second.copy(
-                reply = fallbackSummary,
+                reply = buildWebFallbackSummary(searchQuery, webResp),
                 detailedLogs = mergedLogs,
                 isError = false,
                 searchQueries = listOf(searchQuery)
@@ -813,13 +885,11 @@ object GeminiChatClient {
             var geminiGeoBlocked = false
             var geminiDnsError = false
             var searchFailedThisRequest = false
-            val webHintRe = Regex("(поищи|загугл|найди|курс|погод|новост|актуальн|цен[аеуы]|стои[тм]|сколько|когда|где|кто так|выш(ел|ла|ли)|202[5-9]|сегодня|вчера|завтра|матч|сч[её]т|сайт|ссылк|дискограф|трек|релиз|расписан)", RegexOption.IGNORE_CASE)
-            val selfTopicRe = Regex("(ниоби|niobi|пасхалк|easter)", RegexOption.IGNORE_CASE)
             val pTrim = userPrompt.trim()
             val skipSearchForMedia = !allowClientWebSearch ||
-                (attachments.isNotEmpty() && !webHintRe.containsMatchIn(pTrim)) ||
-                (pTrim.length <= 48 && !webHintRe.containsMatchIn(pTrim)) ||
-                (selfTopicRe.containsMatchIn(pTrim) && !webHintRe.containsMatchIn(pTrim))
+                (attachments.isNotEmpty() && !WEB_HINT_REGEX.containsMatchIn(pTrim)) ||
+                (pTrim.length <= 48 && !WEB_HINT_REGEX.containsMatchIn(pTrim)) ||
+                (SELF_TOPIC_REGEX.containsMatchIn(pTrim) && !WEB_HINT_REGEX.containsMatchIn(pTrim))
 
             for (model in modelsToTry) {
             var rateLimitErrors = 0
