@@ -57,13 +57,30 @@ android {
             keyAlias = "androiddebugkey"
             keyPassword = "android"
         }
+        create("release") {
+            val ksPath = System.getenv("NIOBI_KEYSTORE_FILE")?.trim().orEmpty()
+            val ksFile = if (ksPath.isNotEmpty()) file(ksPath) else file("release.p12")
+            if (ksFile.exists()) {
+                storeFile = ksFile
+                storeType = "PKCS12"
+                storePassword = System.getenv("NIOBI_KEYSTORE_PASSWORD") ?: ""
+                keyAlias = System.getenv("NIOBI_KEY_ALIAS") ?: "niobi"
+                keyPassword = System.getenv("NIOBI_KEYSTORE_PASSWORD") ?: ""
+            }
+        }
     }
     buildFeatures {
         buildConfig = true
     }
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
+            signingConfig = signingConfigs.getByName("release")
         }
     }
     compileOptions {
