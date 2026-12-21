@@ -137,6 +137,7 @@ class CloudRevealController(
             var shown = 0
             var lastScrollMs = 0L
             var lastStaticLen = -1
+            var lastKnownLineCount = 0
             val originMs = android.os.SystemClock.uptimeMillis()
             var lastStatusShown = ""
             var lastWaitBucket = -1
@@ -261,7 +262,10 @@ class CloudRevealController(
                     }
                 }
 
-                if (grew && (now - lastScrollMs) > 110L) {
+                val curLines = bodyTv.layout?.lineCount ?: 0
+                val lineGrew = curLines > lastKnownLineCount
+                if (lineGrew) lastKnownLineCount = curLines
+                if ((lineGrew || (grew && (now - lastScrollMs) > 220L))) {
                     lastScrollMs = now
                     onContentGrew()
                 }

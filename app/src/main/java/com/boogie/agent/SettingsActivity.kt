@@ -1388,6 +1388,7 @@ class SettingsActivity : AppCompatActivity() {
             setPadding(0, dp(10), 0, dp(16))
         })
         var dialog: AlertDialog? = null
+        var importStarted = false
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.END
@@ -1422,7 +1423,6 @@ class SettingsActivity : AppCompatActivity() {
             }
         })
         card.addView(row)
-        var importStarted = false
         dialog = AlertDialog.Builder(this).setView(card).create()
         dialog.setOnCancelListener { if (!importStarted) preview.cleanupTemp() }
         dialog.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))

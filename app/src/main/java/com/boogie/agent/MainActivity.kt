@@ -154,6 +154,9 @@ class MainActivity : AppCompatActivity() {
     private var activeLiveBodyTv: TextView? = null
     private var activeLiveHooks: CardHooks? = null
     private var activeTypewriter: CloudRevealController? = null
+    private var autoScrollPausedByUser: Boolean = false
+    private var scrollListenerAttached: Boolean = false
+    private var lastAutoScrollY: Int = 0
     private var activeChatJob: kotlinx.coroutines.Job? = null
     private var runBtnIcon: ImageView? = null
 
@@ -1420,6 +1423,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun startTypewriter(bodyTv: TextView, showCursor: Boolean): CloudRevealController {
         activeTypewriter?.cancel()
+        autoScrollPausedByUser = false
+        attachSmartAutoScrollListener()
         val controller = CloudRevealController(
             scope = lifecycleScope,
             bodyTv = bodyTv,
@@ -3421,18 +3426,60 @@ class MainActivity : AppCompatActivity() {
         return AgentCardCreated(headerTv, bodyTv, hooks)
     }
 
+    private fun attachSmartAutoScrollListener() {
+        if (scrollListenerAttached || !::scrollView.isInitialized) return
+        scrollListenerAttached = true
+        scrollView.setOnTouchListener { _, ev ->
+            if (ev.actionMasked == MotionEvent.ACTION_MOVE && ev.historySize > 0) {
+                val dy = ev.y - ev.getHistoricalY(0)
+                if (dy > dp(4)) {
+                    // Палец тянет контент вниз (пользователь читает выше)
+                    autoScrollPausedByUser = true
+                }
+            }
+            false
+        }
+        scrollView.viewTreeObserver.addOnScrollChangedListener {
+            val child = scrollView.getChildAt(0) ?: return@addOnScrollChangedListener
+            val distFromBottom = (child.bottom - (scrollView.height + scrollView.scrollY)).coerceAtLeast(0)
+            if (distFromBottom <= dp(16)) {
+                autoScrollPausedByUser = false
+            } else if (scrollView.scrollY < lastAutoScrollY - dp(8)) {
+                autoScrollPausedByUser = true
+            }
+        }
+    }
+
     private fun scrollToBottom() {
+        autoScrollPausedByUser = false
         scrollView.post {
-            scrollView.fullScroll(ScrollView.FOCUS_DOWN)
+            val child = scrollView.getChildAt(0) ?: return@post
+            val targetY = (child.bottom - scrollView.height + scrollView.paddingBottom).coerceAtLeast(0)
+            if (targetY != scrollView.scrollY) {
+                lastAutoScrollY = targetY
+                scrollView.scrollTo(0, targetY)
+            }
             topBlurView.invalidateThrottled()
             bottomBlurView.invalidateThrottled()
         }
     }
 
     private fun scrollToBottomIfNearEnd() {
-        val child = scrollView.getChildAt(0)
-        if (child == null || (child.bottom - (scrollView.height + scrollView.scrollY)) <= dp(140)) {
-            scrollToBottom()
+        if (autoScrollPausedByUser) return
+        val child = scrollView.getChildAt(0) ?: return
+        val distFromBottom = (child.bottom - (scrollView.height + scrollView.scrollY)).coerceAtLeast(0)
+        if (distFromBottom <= dp(64)) {
+            scrollView.post {
+                if (autoScrollPausedByUser) return@post
+                val c = scrollView.getChildAt(0) ?: return@post
+                val targetY = (c.bottom - scrollView.height + scrollView.paddingBottom).coerceAtLeast(0)
+                if (targetY > scrollView.scrollY) {
+                    lastAutoScrollY = targetY
+                    scrollView.scrollTo(0, targetY)
+                }
+                topBlurView.invalidateThrottled()
+                bottomBlurView.invalidateThrottled()
+            }
         }
     }
 
