@@ -1,5 +1,7 @@
 package com.boogie.agent
 
+import kotlinx.coroutines.flow.first
+
 import android.annotation.SuppressLint
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -158,6 +160,8 @@ class MainActivity : AppCompatActivity() {
     private var scrollListenerAttached: Boolean = false
     private var lastAutoScrollY: Int = 0
     private var activeChatJob: kotlinx.coroutines.Job? = null
+    private var attachedHubCollector: kotlinx.coroutines.Job? = null
+    private var attachedHubSessionId: String? = null
     private var runBtnIcon: ImageView? = null
 
     private var swipeStartX = 0f
@@ -853,13 +857,27 @@ class MainActivity : AppCompatActivity() {
             }
         })
 
-        val initialSession = ChatHistoryStore.createNewSession(this)
+        val openSidFromIntent = intent?.getStringExtra(EXTRA_OPEN_SESSION_ID)?.trim().orEmpty()
+        if (openSidFromIntent.isNotEmpty()) {
+            intent?.removeExtra(EXTRA_OPEN_SESSION_ID)
+        }
+        val initialSession = if (openSidFromIntent.isNotEmpty()) {
+            ChatHistoryStore.getSession(this, openSidFromIntent) ?: ChatHistoryStore.createNewSession(this)
+        } else {
+            ChatHistoryStore.createNewSession(this)
+        }
         activeSessionId = initialSession.id
         prefs.lastSessionId = activeSessionId
+        if (openSidFromIntent.isNotEmpty()) {
+            isChatMode = true
+        }
         renderSession(initialSession)
         drawerController.refreshSessions(activeSessionId)
         window.decorView.post { if (!isFinishing && !isDestroyed) UpdateChecker.checkOnLaunchIfDue(this) }
         updateModeUi()
+        if (openSidFromIntent.isNotEmpty()) {
+            attachHubStreamIfActive(activeSessionId)
+        }
 
         lifecycleScope.launch {
             AgentState.status.collect { st ->
@@ -1414,7 +1432,188 @@ class MainActivity : AppCompatActivity() {
         updateSendButtonVisibility(canSend)
     }
 
+    private fun detachHubStream(resetStreamingUi: Boolean = true) {
+        attachedHubCollector?.cancel()
+        attachedHubCollector = null
+        attachedHubSessionId = null
+        if (resetStreamingUi && activeChatJob == null && isChatStreaming) {
+            activeTypewriter?.cancel()
+            activeTypewriter = null
+            isChatStreaming = false
+            animateModeToggle()
+            updateModeUi()
+        }
+    }
+
+    private fun cancelLocalChatJobOnly() {
+        val job = activeChatJob
+        activeChatJob = null
+        job?.cancel()
+        detachHubStream(resetStreamingUi = false)
+        if (job != null || isChatStreaming) {
+            activeTypewriter?.cancel()
+            activeTypewriter = null
+            isChatStreaming = false
+            animateModeToggle()
+            updateModeUi()
+        }
+    }
+
+    private fun attachHubStreamIfActive(sessionId: String) {
+        if (sessionId.isBlank() || activeSessionId != sessionId) return
+        if (attachedHubSessionId == sessionId && attachedHubCollector?.isActive == true) return
+        val flow = ChatStreamHub.getStreamFlow(sessionId) ?: return
+        val initial = flow.value
+        if (initial.status != HubStreamStatus.RUNNING) {
+            if (initial.status == HubStreamStatus.COMPLETED && initial.savedMessageId.isNotBlank()) {
+                val alreadyShown = messageItems.any { it.getMessageId() == initial.savedMessageId }
+                if (!alreadyShown) {
+                    ChatHistoryStore.getSession(this, sessionId)?.let { renderSession(it) }
+                }
+            }
+            return
+        }
+        if (activeChatJob?.isActive == true) return
+
+        detachHubStream(resetStreamingUi = false)
+        if (hasPlaceholderCard) {
+            clearChatViews()
+            hasPlaceholderCard = false
+        }
+        isChatMode = true
+        val created = createAgentCardViews(
+            initial.header.ifBlank { prefs.getActiveProviderDisplayLabel() },
+            "",
+            showCopyLogs = true,
+            isDirectChat = true
+        )
+        val tw = startTypewriter(created.bodyTv, showCursor = true)
+        if (initial.snapshot.isNotEmpty()) {
+            tw.updateTarget(initial.snapshot)
+        }
+        attachedHubSessionId = sessionId
+        isChatStreaming = true
+        animateModeToggle()
+        updateModeUi()
+
+        attachedHubCollector = lifecycleScope.launch {
+            try {
+                val finalState = flow.first { state ->
+                    if (state.status == HubStreamStatus.RUNNING) {
+                        if (activeSessionId == sessionId) {
+                            if (state.header.isNotBlank()) created.headerTv.text = state.header
+                            if (state.snapshot.isNotEmpty()) tw.updateTarget(state.snapshot)
+                        }
+                        false
+                    } else {
+                        true
+                    }
+                }
+                when (finalState.status) {
+                    HubStreamStatus.COMPLETED -> {
+                        val res = finalState.result
+                        if (res != null && activeSessionId == sessionId) {
+                            val cardTitle = if (res.isError) "Ошибка ${res.providerName}" else res.providerName
+                            created.headerTv.text = cardTitle
+                            created.hooks.freezeLogs(res.detailedLogs)
+                            created.hooks.updateMeta(
+                                MessageMeta(
+                                    modelUsed = res.modelUsed,
+                                    latencyMs = res.latencyMs,
+                                    isFallback = res.isFallback,
+                                    searchQueries = res.searchQueries
+                                )
+                            )
+                            if (finalState.savedMessageId.isNotBlank()) {
+                                created.hooks.bindMessageId(finalState.savedMessageId)
+                            }
+                            if (res.memoryApplied.isNotBlank()) {
+                                Toast.makeText(this@MainActivity, "Память: ${res.memoryApplied}", Toast.LENGTH_SHORT).show()
+                            }
+                            tw.updateTarget(finalState.snapshot)
+                            tw.finishAndAwait()
+                            if (!tw.wasCanceled && activeSessionId == sessionId) {
+                                created.hooks.renderMarkdown(finalState.snapshot)
+                                scrollToBottomIfNearEnd()
+                                if (res.generatedAttachments.isNotEmpty()) {
+                                    (created.bodyTv.parent as? LinearLayout)?.let { card ->
+                                        attachGeneratedAttachmentsToCard(card, res.generatedAttachments)
+                                    }
+                                    scrollToBottom()
+                                }
+                                if (res.suggestSwitchToAgent && !res.isError) {
+                                    (created.bodyTv.parent as? LinearLayout)?.let { card ->
+                                        attachModeSwitchBar(
+                                            card = card,
+                                            targetIsAgent = true,
+                                            promptToRun = res.suggestedAgentGoal.ifBlank { finalState.userDisplayPrompt },
+                                            attachmentsToPass = finalState.attachments,
+                                            cardHooks = created.hooks
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            tw.cancel()
+                        }
+                        drawerController.refreshSessions(activeSessionId)
+                    }
+                    HubStreamStatus.CANCELED -> {
+                        tw.cancel()
+                        if (activeSessionId == sessionId && finalState.snapshot.isNotBlank()) {
+                            val hasRealPartial = finalState.snapshot != "(Генерация остановлена)"
+                            if (hasRealPartial) {
+                                created.hooks.renderMarkdown(finalState.snapshot)
+                            } else {
+                                created.bodyTv.text = finalState.snapshot
+                            }
+                            created.hooks.freezeLogs(finalState.detailedLogs)
+                            if (finalState.savedMessageId.isNotBlank()) {
+                                created.hooks.bindMessageId(finalState.savedMessageId)
+                            }
+                            drawerController.refreshSessions(activeSessionId)
+                        }
+                    }
+                    HubStreamStatus.FAILED -> {
+                        tw.cancel()
+                        if (activeSessionId == sessionId) {
+                            created.headerTv.text = "Ошибка"
+                            created.bodyTv.text = finalState.snapshot.ifBlank { "Не удалось получить ответ" }
+                            created.hooks.freezeLogs(finalState.detailedLogs)
+                            if (finalState.savedMessageId.isNotBlank()) {
+                                created.hooks.bindMessageId(finalState.savedMessageId)
+                            }
+                            drawerController.refreshSessions(activeSessionId)
+                        }
+                    }
+                    HubStreamStatus.RUNNING -> Unit
+                }
+            } finally {
+                if (attachedHubSessionId == sessionId) {
+                    attachedHubSessionId = null
+                    attachedHubCollector = null
+                    val wasStreaming = isChatStreaming
+                    isChatStreaming = false
+                    if (wasStreaming && !isFinishing && !isDestroyed) {
+                        animateModeToggle()
+                        updateModeUi()
+                    }
+                }
+            }
+        }
+    }
+
     private fun cancelActiveChatStream() {
+        val hubSid = attachedHubSessionId
+        if (hubSid != null) {
+            ChatStreamHub.cancel(hubSid, savePartial = true)
+            activeTypewriter?.cancel()
+            activeTypewriter = null
+            isChatStreaming = false
+            animateModeToggle()
+            updateModeUi()
+            return
+        }
         val job = activeChatJob
         activeChatJob = null
         if (job != null || isChatStreaming) {
@@ -1544,7 +1743,20 @@ class MainActivity : AppCompatActivity() {
         val openSid = intent.getStringExtra(EXTRA_OPEN_SESSION_ID)
         if (!openSid.isNullOrBlank()) {
             intent.removeExtra(EXTRA_OPEN_SESSION_ID)
-            window.decorView.post { selectSession(openSid) }
+            window.decorView.post {
+                isChatMode = true
+                updateModeUi()
+                if (openSid == activeSessionId) {
+                    val cur = ChatHistoryStore.getSession(this, openSid)
+                    if (cur != null && !isChatStreaming) {
+                        renderSession(cur)
+                    }
+                    attachHubStreamIfActive(openSid)
+                    drawerController.refreshSessions(activeSessionId)
+                } else {
+                    selectSession(openSid)
+                }
+            }
         }
         if (intent.getBooleanExtra(EXTRA_LAUNCH_VOICE, false)) {
             intent.removeExtra(EXTRA_LAUNCH_VOICE)
@@ -1575,13 +1787,16 @@ class MainActivity : AppCompatActivity() {
                 renderSession(sess)
             }
         }
+        if (activeLiveBodyTv == null && activeSessionId.isNotBlank()) {
+            attachHubStreamIfActive(activeSessionId)
+        }
         if (::drawerController.isInitialized) {
             drawerController.refreshSessions(activeSessionId)
         }
     }
 
     private fun startNewSession() {
-        cancelActiveChatStream()
+        cancelLocalChatJobOnly()
         activeTypewriter?.cancel()
         activeLiveHeaderTv = null
         activeLiveBodyTv = null
@@ -1594,9 +1809,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun selectSession(sessionId: String) {
-        if (sessionId == activeSessionId) return
+        if (sessionId == activeSessionId) {
+            attachHubStreamIfActive(sessionId)
+            return
+        }
         val target = ChatHistoryStore.getSession(this, sessionId) ?: return
-        cancelActiveChatStream()
+        cancelLocalChatJobOnly()
         activeTypewriter?.cancel()
         activeLiveHeaderTv = null
         activeLiveBodyTv = null
@@ -1604,13 +1822,15 @@ class MainActivity : AppCompatActivity() {
         activeSessionId = target.id
         prefs.lastSessionId = activeSessionId
         renderSession(target)
+        attachHubStreamIfActive(target.id)
         drawerController.refreshSessions(activeSessionId)
     }
 
     private fun performDeleteSession(sessionId: String) {
+        ChatStreamHub.cancel(sessionId, savePartial = false)
         ChatHistoryStore.deleteSession(this, sessionId)
         if (sessionId == activeSessionId) {
-            cancelActiveChatStream()
+            cancelLocalChatJobOnly()
             activeTypewriter?.cancel()
             activeLiveHeaderTv = null
             activeLiveBodyTv = null

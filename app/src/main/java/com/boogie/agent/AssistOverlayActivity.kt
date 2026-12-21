@@ -1,5 +1,7 @@
 package com.boogie.agent
 
+import kotlinx.coroutines.flow.first
+
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
@@ -80,6 +82,7 @@ class AssistOverlayActivity : AppCompatActivity() {
     private var activeChatJob: Job? = null
     private var activeReveal: CloudRevealController? = null
     private var overlaySessionId: String? = null
+    private var handedOffToMain: Boolean = false
 
     private val density get() = resources.displayMetrics.density
     private fun dp(v: Int): Int = (v * density).toInt()
@@ -148,6 +151,10 @@ class AssistOverlayActivity : AppCompatActivity() {
     private fun resetForNewChat() {
         activeChatJob?.cancel()
         activeReveal?.cancel()
+        if (!handedOffToMain) {
+            overlaySessionId?.let { ChatStreamHub.cancel(it, savePartial = false) }
+        }
+        handedOffToMain = false
         overlaySessionId = null
         isDismissing = false
         hasEntered = false
@@ -1012,6 +1019,7 @@ class AssistOverlayActivity : AppCompatActivity() {
     private fun runOverlayChat(prompt: String, atts: List<ChatAttachment>) {
         activeChatJob?.cancel()
         activeReveal?.cancel()
+        handedOffToMain = false
         val sid = overlaySessionId ?: ChatHistoryStore.createNewSession(this).id.also { overlaySessionId = it; prefs.lastSessionId = it }
         val prior = ChatHistoryStore.getSession(this, sid)?.messages?.toList().orEmpty()
         ChatHistoryStore.appendUserMessage(this, sid, prompt, atts)
@@ -1040,28 +1048,40 @@ class AssistOverlayActivity : AppCompatActivity() {
             prompt
         }
 
+        val streamFlow = ChatStreamHub.startStream(
+            appContext = applicationContext,
+            sessionId = sid,
+            priorHistory = prior,
+            promptForModel = promptForModel,
+            userDisplayPrompt = prompt,
+            attachments = atts,
+            initialHeader = "Niobi • думаю..."
+        )
+
         activeChatJob = lifecycleScope.launch {
-            var lastSnap = ""
-            val res = GeminiChatClient.streamReply(
-                context = this@AssistOverlayActivity,
-                prefs = prefs,
-                history = prior,
-                userPrompt = promptForModel,
-                attachments = atts
-            ) { snapshot ->
-                lastSnap = snapshot
-                runOnUiThread { reveal.updateTarget(snapshot) }
+            val finalState = streamFlow.first { state ->
+                if (state.status == HubStreamStatus.RUNNING) {
+                    if (state.snapshot.isNotEmpty()) {
+                        reveal.updateTarget(state.snapshot)
+                    }
+                    false
+                } else {
+                    true
+                }
             }
             reveal.cancel()
-            if (isFinishing || isDestroyed) return@launch
-            val header = if (res.modelUsed.isNotBlank()) "${res.providerName} • ${res.modelUsed}" else res.providerName
-            hTv.text = header
-            val finalReply = res.reply.ifBlank { lastSnap }
+            if (isFinishing || isDestroyed || handedOffToMain) return@launch
+
+            val finalReply = finalState.snapshot
+            hTv.text = finalState.header.ifBlank { "Niobi" }
             contentBox.tag = finalReply
             (hTv.parent as? android.view.ViewGroup)?.findViewWithTag<View>("ai_copy_btn")?.visibility =
                 if (finalReply.isNotBlank()) View.VISIBLE else View.GONE
-            MarkdownRenderer.renderInto(this@AssistOverlayActivity, contentBox, finalReply, pal, isSelectable = true)
-            if (res.suggestSwitchToAgent) {
+            if (finalReply.isNotBlank()) {
+                MarkdownRenderer.renderInto(this@AssistOverlayActivity, contentBox, finalReply, pal, isSelectable = true)
+            }
+            val res = finalState.result
+            if (res != null && res.suggestSwitchToAgent && !res.isError) {
                 val goalToRun = res.suggestedAgentGoal.ifBlank { prompt }
                 contentBox.addView(TextView(this@AssistOverlayActivity).apply {
                     tag = "agent_switch_btn"
@@ -1082,18 +1102,6 @@ class AssistOverlayActivity : AppCompatActivity() {
                 })
             }
             scrollFeedToBottomIfNearEnd()
-            ChatHistoryStore.appendAgentReport(
-                context = this@AssistOverlayActivity,
-                sessionId = sid,
-                header = header,
-                body = finalReply,
-                detailedLogs = res.detailedLogs,
-                attachments = res.generatedAttachments,
-                modelUsed = res.modelUsed,
-                latencyMs = res.latencyMs,
-                isFallback = res.isFallback,
-                searchQueries = res.searchQueries
-            )
         }
     }
 
@@ -1106,8 +1114,10 @@ class AssistOverlayActivity : AppCompatActivity() {
         if (isDismissing) return
         isDismissing = true
         hideKeyboard()
+        handedOffToMain = false
         activeChatJob?.cancel()
         activeReveal?.cancel()
+        overlaySessionId?.let { ChatStreamHub.cancel(it, savePartial = false) }
         if (isLassoActive) setLassoMode(false)
 
         val prevMsgs = overlaySessionId?.let { ChatHistoryStore.getSession(this, it)?.messages }?.takeLast(4).orEmpty()
@@ -1152,7 +1162,7 @@ class AssistOverlayActivity : AppCompatActivity() {
     private fun openCurrentSessionInMain() {
         val sid = overlaySessionId
         if (!sid.isNullOrBlank()) prefs.lastSessionId = sid
-        dismissSmoothly {
+        dismissSmoothly(keepStreamAlive = true) {
             val intent = Intent(this, MainActivity::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
                 if (!sid.isNullOrBlank()) putExtra(MainActivity.EXTRA_OPEN_SESSION_ID, sid)
@@ -1161,12 +1171,16 @@ class AssistOverlayActivity : AppCompatActivity() {
         }
     }
 
-    private fun dismissSmoothly(afterDismiss: (() -> Unit)? = null) {
+    private fun dismissSmoothly(keepStreamAlive: Boolean = false, afterDismiss: (() -> Unit)? = null) {
         if (isDismissing) return
         isDismissing = true
+        handedOffToMain = keepStreamAlive
         hideKeyboard()
         activeChatJob?.cancel()
         activeReveal?.cancel()
+        if (!keepStreamAlive) {
+            overlaySessionId?.let { ChatStreamHub.cancel(it, savePartial = false) }
+        }
         if (isLassoActive) setLassoMode(false)
         edgeGlowView.setVisibleTarget(false)
         scrimView.animate().alpha(0f).setDuration(240L).start()
@@ -1193,6 +1207,9 @@ class AssistOverlayActivity : AppCompatActivity() {
     override fun onDestroy() {
         activeChatJob?.cancel()
         activeReveal?.cancel()
+        if (!handedOffToMain) {
+            overlaySessionId?.let { ChatStreamHub.cancel(it, savePartial = false) }
+        }
         super.onDestroy()
     }
 }
