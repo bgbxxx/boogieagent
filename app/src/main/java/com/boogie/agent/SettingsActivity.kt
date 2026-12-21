@@ -244,20 +244,53 @@ class SettingsActivity : AppCompatActivity() {
 
 
     private lateinit var prefs: PrefsManager
-    private var pendingExportJson: String = ""
+    private data class ExportParams(
+        val modelName: String,
+        val windowModeId: String,
+        val autoSendMessages: Boolean,
+        val hideWaitsInReport: Boolean,
+        val thinkingMode: String,
+        val userMemory: String,
+        val apiKeysRaw: String,
+        val includeApiKeys: Boolean
+    )
+
+    private var pendingExportParams: ExportParams? = null
     private var onBackupImported: (() -> Unit)? = null
 
     private val exportLauncher = registerForActivityResult(
-        ActivityResultContracts.CreateDocument("application/json")
+        ActivityResultContracts.CreateDocument("application/zip")
     ) { uri ->
-        if (uri == null || pendingExportJson.isBlank()) return@registerForActivityResult
-        try {
-            contentResolver.openOutputStream(uri)?.use { it.write(pendingExportJson.toByteArray(Charsets.UTF_8)) }
-            Toast.makeText(this, "Бэкап сохранён", Toast.LENGTH_SHORT).show()
-        } catch (e: Exception) {
-            Toast.makeText(this, "Ошибка экспорта: ${e.message}", Toast.LENGTH_LONG).show()
-        } finally {
-            pendingExportJson = ""
+        val params = pendingExportParams
+        pendingExportParams = null
+        if (uri == null || params == null) return@registerForActivityResult
+        Toast.makeText(this, "Собираю ZIP-бэкап...", Toast.LENGTH_SHORT).show()
+        lifecycleScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                BackupManager.exportBackupZipToUri(
+                    context = this@SettingsActivity,
+                    uri = uri,
+                    modelName = params.modelName,
+                    windowModeId = params.windowModeId,
+                    autoSendMessages = params.autoSendMessages,
+                    hideWaitsInReport = params.hideWaitsInReport,
+                    userMemory = params.userMemory,
+                    apiKeysRaw = params.apiKeysRaw,
+                    includeApiKeys = params.includeApiKeys,
+                    thinkingMode = params.thinkingMode
+                )
+            }
+            if (isFinishing || isDestroyed) return@launch
+            res.onSuccess { (mediaCount, mediaBytes) ->
+                val msg = if (mediaCount > 0) {
+                    "ZIP-бэкап сохранён (медиа: $mediaCount, ${AttachmentManager.formatSize(mediaBytes)})"
+                } else {
+                    "ZIP-бэкап сохранён"
+                }
+                Toast.makeText(this@SettingsActivity, msg, Toast.LENGTH_LONG).show()
+            }.onFailure { err ->
+                Toast.makeText(this@SettingsActivity, "Ошибка экспорта: ${err.message}", Toast.LENGTH_LONG).show()
+            }
         }
     }
 
@@ -265,15 +298,19 @@ class SettingsActivity : AppCompatActivity() {
         ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri == null) return@registerForActivityResult
-        try {
-            val raw = contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
-            val preview = BackupManager.parsePreview(raw).getOrElse { err ->
-                Toast.makeText(this, "Некорректный файл: ${err.message}", Toast.LENGTH_LONG).show()
-                return@registerForActivityResult
+        lifecycleScope.launch {
+            val previewRes = withContext(Dispatchers.IO) {
+                BackupManager.parsePreviewFromUri(this@SettingsActivity, uri)
+            }
+            if (isFinishing || isDestroyed) {
+                previewRes.getOrNull()?.cleanupTemp()
+                return@launch
+            }
+            val preview = previewRes.getOrElse { err ->
+                Toast.makeText(this@SettingsActivity, "Некорректный файл: ${err.message}", Toast.LENGTH_LONG).show()
+                return@launch
             }
             showImportConfirmDialog(preview)
-        } catch (e: Exception) {
-            Toast.makeText(this, "Ошибка чтения файла: ${e.message}", Toast.LENGTH_LONG).show()
         }
     }
 
@@ -918,53 +955,10 @@ class SettingsActivity : AppCompatActivity() {
         memSec.addView(memInput)
         content.addView(memSec)
 
-        // 5.5 Поиск в интернете (Search API)
-        val searchApiSec = makeSection(
-            "Поиск в интернете (API)",
-            "Tavily, Exa, TinySearch, LangSearch и Serper — с гайдами и автоподхватом ключей. Без ключей работает встроенный бесплатный поиск."
-        )
-        val searchSummaryTv = TextView(this).apply {
-            textSize = 12.5f
-            setTextColor(onSurfaceVariant)
-            setPadding(dp(2), 0, dp(2), dp(10))
-        }
-        val refreshSearchSummary: () -> Unit = {
-            val active = prefs.getSearchProviderCandidateOrder()
-            searchSummaryTv.text = if (active.isEmpty()) {
-                "Ключи поиска не добавлены • активен встроенный поиск (DDG + Bing)"
-            } else {
-                val total = prefs.getAllSearchKeysCount()
-                val names = active.joinToString(", ") { it.shortName }
-                "Ключей: $total • приоритет: $names"
-            }
-        }
-        refreshSearchSummary()
-        searchSummaryTv.viewTreeObserver.addOnWindowFocusChangeListener { hasFocus ->
-            if (hasFocus) refreshSearchSummary()
-        }
-        val openSearchKeysBtn = createPillButton("Управлять ключами поиска", secondaryContainer, onSecondaryContainer).apply {
-            gravity = Gravity.CENTER
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            )
-            setOnClickListener {
-                startActivity(
-                    android.content.Intent(this@SettingsActivity, ApiKeysActivity::class.java).apply {
-                        putExtra(ApiKeysActivity.EXTRA_TAB, ApiKeysActivity.TAB_SEARCH)
-                        putExtra(ApiKeysActivity.EXTRA_SEARCH_PROVIDER_ID, prefs.activeSearchProviderId)
-                    }
-                )
-            }
-        }
-        searchApiSec.addView(searchSummaryTv)
-        searchApiSec.addView(openSearchKeysBtn)
-        content.addView(searchApiSec)
-
         // 6. Резервное копирование
         val backupSec = makeSection(
             "Резервное копирование",
-            "Экспорт и перенос настроек, памяти и истории чатов в один JSON-файл"
+            "Экспорт настроек, ключей (нейросетей и поиска), памяти, чатов и медиа в один ZIP-архив (импорт старых JSON тоже поддерживается)"
         )
         val includeKeysSwitch = Md3eSwitchRow(
             this,
@@ -978,7 +972,7 @@ class SettingsActivity : AppCompatActivity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        val exportBtn = createPillButton("Экспорт JSON", primaryColor, onPrimaryColor).apply {
+        val exportBtn = createPillButton("Экспорт ZIP", primaryColor, onPrimaryColor).apply {
             gravity = Gravity.CENTER
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                 marginEnd = dp(8)
@@ -986,8 +980,7 @@ class SettingsActivity : AppCompatActivity() {
             setOnClickListener {
                 val curProv = prefs.activeProvider
                 val chosenModel = modelInput.text.toString().trim().ifEmpty { prefs.getProviderModel(curProv) }
-                pendingExportJson = BackupManager.buildBackupJson(
-                    context = this@SettingsActivity,
+                pendingExportParams = ExportParams(
                     modelName = chosenModel,
                     windowModeId = selectedWinMode.id,
                     autoSendMessages = autoSendSwitch.isChecked,
@@ -998,14 +991,14 @@ class SettingsActivity : AppCompatActivity() {
                     includeApiKeys = includeKeysSwitch.isChecked
                 )
                 val ts = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
-                exportLauncher.launch("niobi_backup_$ts.json")
+                exportLauncher.launch("niobi_backup_$ts.zip")
             }
         }
-        val importBtn = createPillButton("Импорт JSON", secondaryContainer, onSecondaryContainer).apply {
+        val importBtn = createPillButton("Импорт", secondaryContainer, onSecondaryContainer).apply {
             gravity = Gravity.CENTER
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             setOnClickListener {
-                importLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                importLauncher.launch(arrayOf("application/zip", "application/json", "text/plain", "*/*"))
             }
         }
         backupBtnRow.addView(exportBtn)
@@ -1113,7 +1106,6 @@ class SettingsActivity : AppCompatActivity() {
             selectedThinkingMode = prefs.thinkingMode.takeIf { it in listOf("auto", "always", "off") } ?: "auto"
             refreshThinkingPills()
             memInput.setText(prefs.userMemory)
-            refreshSearchSummary()
             visualEffectsSwitch.isChecked = prefs.agentVisualEffectsEnabled
             onResumeSyncProviders?.invoke()
             updateApiKeysSummary()
@@ -1384,6 +1376,9 @@ class SettingsActivity : AppCompatActivity() {
                 appendLine("• API-ключи не включены (текущие сохранятся)")
             }
             append("• История чатов: ${preview.sessionsCount} шт.")
+            if (preview.mediaCount > 0) {
+                append("\n• Медиафайлы: ${preview.mediaCount} шт. (${AttachmentManager.formatSize(preview.mediaBytes)})")
+            }
         }
         card.addView(TextView(this).apply {
             text = summary
@@ -1402,21 +1397,34 @@ class SettingsActivity : AppCompatActivity() {
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { marginEnd = dp(8) }
-            setOnClickListener { dialog?.dismiss() }
-        })
-        row.addView(createPillButton("Импортировать", primaryColor, onPrimaryColor).apply {
             setOnClickListener {
-                BackupManager.applyBackup(this@SettingsActivity, prefs, preview.rawJson).onSuccess { msg ->
-                    onBackupImported?.invoke()
-                    Toast.makeText(this@SettingsActivity, msg, Toast.LENGTH_LONG).show()
-                }.onFailure { err ->
-                    Toast.makeText(this@SettingsActivity, "Ошибка импорта: ${err.message}", Toast.LENGTH_LONG).show()
-                }
+                preview.cleanupTemp()
                 dialog?.dismiss()
             }
         })
+        row.addView(createPillButton("Импортировать", primaryColor, onPrimaryColor).apply {
+            setOnClickListener {
+                importStarted = true
+                dialog?.dismiss()
+                Toast.makeText(this@SettingsActivity, "Восстанавливаю бэкап...", Toast.LENGTH_SHORT).show()
+                lifecycleScope.launch {
+                    val res = withContext(Dispatchers.IO) {
+                        BackupManager.applyBackupPreview(this@SettingsActivity, prefs, preview)
+                    }
+                    if (isFinishing || isDestroyed) return@launch
+                    res.onSuccess { msg ->
+                        onBackupImported?.invoke()
+                        Toast.makeText(this@SettingsActivity, msg, Toast.LENGTH_LONG).show()
+                    }.onFailure { err ->
+                        Toast.makeText(this@SettingsActivity, "Ошибка импорта: ${err.message}", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        })
         card.addView(row)
+        var importStarted = false
         dialog = AlertDialog.Builder(this).setView(card).create()
+        dialog.setOnCancelListener { if (!importStarted) preview.cleanupTemp() }
         dialog.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
         dialog.show()
     }

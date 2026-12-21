@@ -1,20 +1,56 @@
 package com.boogie.agent
 
 import android.content.Context
+import android.net.Uri
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
+import java.io.File
+import java.io.FileOutputStream
+import java.util.UUID
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
 
 data class BackupPreview(
     val hasSettings: Boolean,
     val hasMemory: Boolean,
     val apiKeysCount: Int,
     val sessionsCount: Int,
-    val rawJson: String
-)
+    val mediaCount: Int = 0,
+    val mediaBytes: Long = 0L,
+    val isZip: Boolean = false,
+    val rawJson: String = "",
+    val stagedZipFile: File? = null
+) {
+    fun cleanupTemp() {
+        try {
+            stagedZipFile?.let { if (it.exists()) it.delete() }
+        } catch (_: Exception) {}
+    }
+}
 
 object BackupManager {
 
-    fun buildBackupJson(
+    private const val BACKUP_JSON_ENTRY = "backup.json"
+    private const val MEDIA_DIR_PREFIX = "media/"
+    private const val MAX_JSON_ENTRY_BYTES = 32L * 1024L * 1024L
+    private const val MAX_MEDIA_ENTRY_BYTES = 24L * 1024L * 1024L
+    private const val MAX_ZIP_ENTRIES = 600
+
+    private fun attachmentsDir(context: Context): File =
+        File(context.applicationContext.filesDir, "attachments").apply { mkdirs() }
+
+    private fun backupTempDir(context: Context): File =
+        File(context.applicationContext.cacheDir, "backup_tmp").apply { mkdirs() }
+
+    private fun sanitizeFileName(raw: String): String {
+        val cleaned = raw.replace(Regex("[^a-zA-Z0-9а-яА-ЯёЁ._\\- ]"), "_").trim()
+        return cleaned.take(72).ifEmpty { "file" }
+    }
+
+    private fun buildBackupRoot(
         context: Context,
         modelName: String,
         windowModeId: String,
@@ -23,8 +59,9 @@ object BackupManager {
         userMemory: String,
         apiKeysRaw: String,
         includeApiKeys: Boolean,
-        thinkingMode: String = "auto"
-    ): String {
+        thinkingMode: String,
+        mediaMapOut: MutableMap<String, File>? = null
+    ): JSONObject {
         val prefs = PrefsManager(context)
         val activeProv = prefs.activeProvider
         val geminiModel = if (activeProv == AiProvider.GEMINI) modelName else prefs.getProviderModel(AiProvider.GEMINI)
@@ -39,9 +76,48 @@ object BackupManager {
                 put(ep.toJson(includeApiKey = includeApiKeys))
             }
         }
-        val root = JSONObject().apply {
+
+        val sessionsArr = ChatHistoryStore.exportToJsonArray(context)
+        if (mediaMapOut != null) {
+            val pathToZipEntry = LinkedHashMap<String, String>()
+            val usedEntries = HashSet<String>()
+            for (i in 0 until sessionsArr.length()) {
+                val sObj = sessionsArr.optJSONObject(i) ?: continue
+                val msgs = sObj.optJSONArray("messages") ?: continue
+                for (j in 0 until msgs.length()) {
+                    val mObj = msgs.optJSONObject(j) ?: continue
+                    val atts = mObj.optJSONArray("attachments") ?: continue
+                    for (k in 0 until atts.length()) {
+                        val aObj = atts.optJSONObject(k) ?: continue
+                        val localPath = aObj.optString("localPath", "").trim()
+                        if (localPath.isEmpty()) continue
+                        val cachedEntry = pathToZipEntry[localPath]
+                        if (cachedEntry != null) {
+                            aObj.put("zipEntry", cachedEntry)
+                            continue
+                        }
+                        val f = File(localPath)
+                        if (!f.exists() || !f.isFile || f.length() <= 0L || f.length() > MAX_MEDIA_ENTRY_BYTES) continue
+                        val baseName = sanitizeFileName(f.name)
+                        var entryName = "$MEDIA_DIR_PREFIX$baseName"
+                        var dedupIdx = 1
+                        while (!usedEntries.add(entryName)) {
+                            val dot = baseName.lastIndexOf('.')
+                            val stem = if (dot > 0) baseName.substring(0, dot) else baseName
+                            val ext = if (dot > 0) baseName.substring(dot) else ""
+                            entryName = "$MEDIA_DIR_PREFIX${stem}_${dedupIdx++}$ext"
+                        }
+                        pathToZipEntry[localPath] = entryName
+                        mediaMapOut[entryName] = f
+                        aObj.put("zipEntry", entryName)
+                    }
+                }
+            }
+        }
+
+        return JSONObject().apply {
             put("app", "Niobi")
-            put("version", 3)
+            put("version", 4)
             put("exportedAt", System.currentTimeMillis())
             put("includeApiKeys", includeApiKeys)
             put("settings", JSONObject().apply {
@@ -83,12 +159,202 @@ object BackupManager {
                     put("searchProviderKeys", searchKeysObj)
                 }
             }
-            put("sessions", ChatHistoryStore.exportToJsonArray(context))
+            put("sessions", sessionsArr)
         }
+    }
+
+    fun buildBackupJson(
+        context: Context,
+        modelName: String,
+        windowModeId: String,
+        autoSendMessages: Boolean,
+        hideWaitsInReport: Boolean,
+        userMemory: String,
+        apiKeysRaw: String,
+        includeApiKeys: Boolean,
+        thinkingMode: String = "auto"
+    ): String {
+        val root = buildBackupRoot(
+            context = context,
+            modelName = modelName,
+            windowModeId = windowModeId,
+            autoSendMessages = autoSendMessages,
+            hideWaitsInReport = hideWaitsInReport,
+            userMemory = userMemory,
+            apiKeysRaw = apiKeysRaw,
+            includeApiKeys = includeApiKeys,
+            thinkingMode = thinkingMode,
+            mediaMapOut = null
+        )
         return try {
             root.toString(2)
         } catch (_: OutOfMemoryError) {
             root.toString()
+        }
+    }
+
+    fun exportBackupZipToUri(
+        context: Context,
+        uri: Uri,
+        modelName: String,
+        windowModeId: String,
+        autoSendMessages: Boolean,
+        hideWaitsInReport: Boolean,
+        userMemory: String,
+        apiKeysRaw: String,
+        includeApiKeys: Boolean,
+        thinkingMode: String = "auto"
+    ): Result<Pair<Int, Long>> {
+        return try {
+            val mediaMap = LinkedHashMap<String, File>()
+            val root = buildBackupRoot(
+                context = context,
+                modelName = modelName,
+                windowModeId = windowModeId,
+                autoSendMessages = autoSendMessages,
+                hideWaitsInReport = hideWaitsInReport,
+                userMemory = userMemory,
+                apiKeysRaw = apiKeysRaw,
+                includeApiKeys = includeApiKeys,
+                thinkingMode = thinkingMode,
+                mediaMapOut = mediaMap
+            )
+            val jsonBytes = root.toString().toByteArray(Charsets.UTF_8)
+            val outStream = context.contentResolver.openOutputStream(uri)
+                ?: return Result.failure(IllegalStateException("Не удалось открыть файл для записи"))
+
+            var totalMediaBytes = 0L
+            var packedMedia = 0
+            outStream.use { rawOut ->
+                ZipOutputStream(BufferedOutputStream(rawOut, 32 * 1024)).use { zos ->
+                    zos.setLevel(6)
+                    zos.putNextEntry(ZipEntry(BACKUP_JSON_ENTRY))
+                    zos.write(jsonBytes)
+                    zos.closeEntry()
+
+                    val buf = ByteArray(32 * 1024)
+                    for ((entryName, file) in mediaMap) {
+                        if (!file.exists() || !file.isFile) continue
+                        try {
+                            zos.putNextEntry(ZipEntry(entryName))
+                            file.inputStream().use { inp ->
+                                while (true) {
+                                    val n = inp.read(buf)
+                                    if (n <= 0) break
+                                    zos.write(buf, 0, n)
+                                    totalMediaBytes += n
+                                }
+                            }
+                            zos.closeEntry()
+                            packedMedia++
+                        } catch (_: Exception) {
+                            try { zos.closeEntry() } catch (_: Exception) {}
+                        }
+                    }
+                    zos.finish()
+                }
+            }
+            Result.success(packedMedia to totalMediaBytes)
+        } catch (e: Throwable) {
+            Result.failure(e)
+        }
+    }
+
+    private fun readZipHeader(file: File): Boolean {
+        return try {
+            file.inputStream().use { inp ->
+                val sig = ByteArray(4)
+                val n = inp.read(sig)
+                n >= 2 && sig[0] == 0x50.toByte() && sig[1] == 0x4B.toByte()
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun parsePreviewFromUri(context: Context, uri: Uri): Result<BackupPreview> {
+        val tmpDir = backupTempDir(context)
+        val tmpFile = File(tmpDir, "import_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}.tmp")
+        return try {
+            val inp = context.contentResolver.openInputStream(uri)
+                ?: return Result.failure(IllegalArgumentException("Не удалось открыть выбранный файл"))
+            inp.use { src ->
+                FileOutputStream(tmpFile).use { dst ->
+                    src.copyTo(dst, 32 * 1024)
+                }
+            }
+            if (readZipHeader(tmpFile)) {
+                var backupJson: String? = null
+                var mediaCount = 0
+                var mediaBytes = 0L
+                var entriesSeen = 0
+                ZipInputStream(BufferedInputStream(tmpFile.inputStream(), 32 * 1024)).use { zis ->
+                    while (entriesSeen < MAX_ZIP_ENTRIES) {
+                        val entry = zis.nextEntry ?: break
+                        entriesSeen++
+                        val name = entry.name.replace('\\', '/')
+                        if (entry.isDirectory || name.contains("..")) {
+                            zis.closeEntry()
+                            continue
+                        }
+                        if (name == BACKUP_JSON_ENTRY) {
+                            val bos = java.io.ByteArrayOutputStream()
+                            val buf = ByteArray(16 * 1024)
+                            var total = 0L
+                            while (true) {
+                                val r = zis.read(buf)
+                                if (r <= 0) break
+                                total += r
+                                if (total > MAX_JSON_ENTRY_BYTES) {
+                                    throw IllegalArgumentException("backup.json превышает допустимый размер")
+                                }
+                                bos.write(buf, 0, r)
+                            }
+                            backupJson = bos.toString("UTF-8")
+                        } else if (name.startsWith(MEDIA_DIR_PREFIX)) {
+                            mediaCount++
+                            if (entry.size > 0L) {
+                                mediaBytes += entry.size
+                            } else {
+                                val buf = ByteArray(16 * 1024)
+                                var sz = 0L
+                                while (true) {
+                                    val r = zis.read(buf)
+                                    if (r <= 0) break
+                                    sz += r
+                                    if (sz > MAX_MEDIA_ENTRY_BYTES) break
+                                }
+                                mediaBytes += sz
+                            }
+                        }
+                        zis.closeEntry()
+                    }
+                }
+                val json = backupJson
+                if (json.isNullOrBlank()) {
+                    tmpFile.delete()
+                    return Result.failure(IllegalArgumentException("В архиве не найден backup.json"))
+                }
+                val basePreview = parsePreview(json).getOrElse { err ->
+                    tmpFile.delete()
+                    return Result.failure(err)
+                }
+                Result.success(
+                    basePreview.copy(
+                        mediaCount = mediaCount,
+                        mediaBytes = mediaBytes,
+                        isZip = true,
+                        stagedZipFile = tmpFile
+                    )
+                )
+            } else {
+                val rawJson = tmpFile.readText(Charsets.UTF_8)
+                tmpFile.delete()
+                parsePreview(rawJson)
+            }
+        } catch (e: Throwable) {
+            if (tmpFile.exists()) tmpFile.delete()
+            Result.failure(e)
         }
     }
 
@@ -132,13 +398,80 @@ object BackupManager {
             if (settings == null && !hasMemory && keysCount == 0 && sessionsCount == 0) {
                 return Result.failure(IllegalArgumentException("Файл не содержит данных Niobi"))
             }
-            Result.success(BackupPreview(settings != null, hasMemory, keysCount, sessionsCount, rawJson))
+            Result.success(BackupPreview(settings != null, hasMemory, keysCount, sessionsCount, rawJson = rawJson))
         } catch (e: Throwable) {
             Result.failure(e)
         }
     }
 
-    fun applyBackup(context: Context, prefs: PrefsManager, rawJson: String): Result<String> {
+    fun applyBackupPreview(context: Context, prefs: PrefsManager, preview: BackupPreview): Result<String> {
+        return try {
+            val extractedMediaPaths = HashMap<String, String>()
+            var restoredMediaCount = 0
+            if (preview.isZip && preview.stagedZipFile != null && preview.stagedZipFile.exists()) {
+                val attachDir = attachmentsDir(context)
+                val attachCanon = attachDir.canonicalPath + File.separator
+                var entriesSeen = 0
+                val buf = ByteArray(32 * 1024)
+                ZipInputStream(BufferedInputStream(preview.stagedZipFile.inputStream(), 32 * 1024)).use { zis ->
+                    while (entriesSeen < MAX_ZIP_ENTRIES) {
+                        val entry = zis.nextEntry ?: break
+                        entriesSeen++
+                        val rawName = entry.name.replace('\\', '/')
+                        if (entry.isDirectory || rawName.contains("..") || !rawName.startsWith(MEDIA_DIR_PREFIX)) {
+                            zis.closeEntry()
+                            continue
+                        }
+                        val relName = rawName.removePrefix(MEDIA_DIR_PREFIX).substringAfterLast('/')
+                        val safeName = sanitizeFileName(relName)
+                        val dest = File(attachDir, safeName)
+                        if (!dest.canonicalPath.startsWith(attachCanon)) {
+                            zis.closeEntry()
+                            continue
+                        }
+                        try {
+                            var written = 0L
+                            var exceeded = false
+                            FileOutputStream(dest).use { fos ->
+                                while (true) {
+                                    val n = zis.read(buf)
+                                    if (n <= 0) break
+                                    written += n
+                                    if (written > MAX_MEDIA_ENTRY_BYTES) {
+                                        exceeded = true
+                                        break
+                                    }
+                                    fos.write(buf, 0, n)
+                                }
+                            }
+                            if (exceeded || written <= 0L) {
+                                dest.delete()
+                            } else {
+                                extractedMediaPaths[rawName] = dest.absolutePath
+                                restoredMediaCount++
+                            }
+                        } catch (_: Exception) {
+                            if (dest.exists()) dest.delete()
+                        }
+                        zis.closeEntry()
+                    }
+                }
+            }
+            applyBackup(context, prefs, preview.rawJson, extractedMediaPaths, restoredMediaCount)
+        } catch (e: Throwable) {
+            Result.failure(e)
+        } finally {
+            preview.cleanupTemp()
+        }
+    }
+
+    fun applyBackup(
+        context: Context,
+        prefs: PrefsManager,
+        rawJson: String,
+        extractedMediaMap: Map<String, String> = emptyMap(),
+        restoredMediaCount: Int = 0
+    ): Result<String> {
         return try {
             val root = JSONObject(rawJson)
             val parts = mutableListOf<String>()
@@ -271,8 +604,27 @@ object BackupManager {
 
             val sessionsArr: JSONArray? = root.optJSONArray("sessions")
             if (sessionsArr != null && sessionsArr.length() > 0) {
+                if (extractedMediaMap.isNotEmpty()) {
+                    for (i in 0 until sessionsArr.length()) {
+                        val sObj = sessionsArr.optJSONObject(i) ?: continue
+                        val msgs = sObj.optJSONArray("messages") ?: continue
+                        for (j in 0 until msgs.length()) {
+                            val mObj = msgs.optJSONObject(j) ?: continue
+                            val atts = mObj.optJSONArray("attachments") ?: continue
+                            for (k in 0 until atts.length()) {
+                                val aObj = atts.optJSONObject(k) ?: continue
+                                val zipEntry = aObj.optString("zipEntry", "").trim()
+                                val mappedPath = if (zipEntry.isNotEmpty()) extractedMediaMap[zipEntry] else null
+                                if (!mappedPath.isNullOrBlank()) {
+                                    aObj.put("localPath", mappedPath)
+                                }
+                            }
+                        }
+                    }
+                }
                 val count = ChatHistoryStore.importFromJsonArray(context, sessionsArr)
                 parts.add("чаты ($count)")
+                if (restoredMediaCount > 0) parts.add("медиа ($restoredMediaCount)")
                 AgentState.notifyHistoryChanged()
             }
 

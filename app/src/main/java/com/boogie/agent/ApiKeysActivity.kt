@@ -58,6 +58,8 @@ class ApiKeysActivity : AppCompatActivity() {
 
     private var tabAiBtn: TextView? = null
     private var tabSearchBtn: TextView? = null
+    private var tabIndicatorView: View? = null
+    private var contentRef: LinearLayout? = null
     private var providerCardTitleTv: TextView? = null
     private var actionsCardTitleTv: TextView? = null
     private var searchGuideCardRef: LinearLayout? = null
@@ -148,9 +150,8 @@ class ApiKeysActivity : AppCompatActivity() {
         topBar.addView(titleCol)
         root.addView(topBar)
 
-        // Компактный переключатель [ Нейросети | Поиск ]
-        val modeSwitchWrap = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
+        // Компактный переключатель [ Нейросети | Поиск ] со скользящей пилюлей
+        val modeSwitchWrap = FrameLayout(this).apply {
             setPadding(dp(4), dp(4), dp(4), dp(4))
             background = GradientDrawable().apply {
                 setColor(pal.surfaceContainerHigh)
@@ -162,6 +163,21 @@ class ApiKeysActivity : AppCompatActivity() {
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = dp(12) }
         }
+        val indicator = View(this).apply {
+            background = GradientDrawable().apply {
+                setColor(pal.primary)
+                cornerRadius = dp(18).toFloat()
+            }
+            layoutParams = FrameLayout.LayoutParams(0, FrameLayout.LayoutParams.MATCH_PARENT)
+        }
+        tabIndicatorView = indicator
+        val tabsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
         tabAiBtn = TextView(this).apply {
             text = "Нейросети"
             textSize = 13.5f
@@ -169,12 +185,7 @@ class ApiKeysActivity : AppCompatActivity() {
             setPadding(dp(10), dp(9), dp(10), dp(9))
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             applySpringTouch(this)
-            setOnClickListener {
-                if (!isSearchTab) return@setOnClickListener
-                isSearchTab = false
-                updateAutoButtonState()
-                refreshUi()
-            }
+            setOnClickListener { switchModeTab(toSearch = false) }
         }
         tabSearchBtn = TextView(this).apply {
             text = "Поиск"
@@ -183,15 +194,21 @@ class ApiKeysActivity : AppCompatActivity() {
             setPadding(dp(10), dp(9), dp(10), dp(9))
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             applySpringTouch(this)
-            setOnClickListener {
-                if (isSearchTab) return@setOnClickListener
-                isSearchTab = true
-                updateAutoButtonState()
-                refreshUi()
+            setOnClickListener { switchModeTab(toSearch = true) }
+        }
+        tabsRow.addView(tabAiBtn)
+        tabsRow.addView(tabSearchBtn)
+        modeSwitchWrap.addView(indicator)
+        modeSwitchWrap.addView(tabsRow)
+        modeSwitchWrap.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
+            val halfW = (v.width - v.paddingLeft - v.paddingRight) / 2
+            if (halfW > 0 && indicator.layoutParams.width != halfW) {
+                indicator.layoutParams = (indicator.layoutParams as FrameLayout.LayoutParams).apply {
+                    width = halfW
+                }
+                indicator.translationX = if (isSearchTab) halfW.toFloat() else 0f
             }
         }
-        modeSwitchWrap.addView(tabAiBtn)
-        modeSwitchWrap.addView(tabSearchBtn)
         root.addView(modeSwitchWrap)
 
         // Прокручиваемое содержимое
@@ -203,6 +220,7 @@ class ApiKeysActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             setPadding(0, dp(2), 0, dp(24))
         }
+        contentRef = content
 
         // Карточка действий (автополучение + ручное добавление + проверка)
         val actionsCard = makeCard()
@@ -1161,6 +1179,44 @@ class ApiKeysActivity : AppCompatActivity() {
         }
     }
 
+    private fun switchModeTab(toSearch: Boolean) {
+        if (isSearchTab == toSearch) return
+        val dir = if (toSearch) 1f else -1f
+        isSearchTab = toSearch
+        val ind = tabIndicatorView
+        if (ind != null && ind.width > 0) {
+            ind.animate().cancel()
+            ind.animate()
+                .translationX(if (toSearch) ind.width.toFloat() else 0f)
+                .setDuration(240L)
+                .setInterpolator(OvershootInterpolator(0.95f))
+                .start()
+        }
+        val box = contentRef
+        if (box != null) {
+            box.animate().cancel()
+            box.animate()
+                .alpha(0f)
+                .translationX(-dir * dp(22).toFloat())
+                .setDuration(95L)
+                .withEndAction {
+                    updateAutoButtonState()
+                    refreshUi()
+                    box.translationX = dir * dp(24).toFloat()
+                    box.animate()
+                        .alpha(1f)
+                        .translationX(0f)
+                        .setDuration(210L)
+                        .setInterpolator(android.view.animation.DecelerateInterpolator(1.7f))
+                        .start()
+                }
+                .start()
+        } else {
+            updateAutoButtonState()
+            refreshUi()
+        }
+    }
+
     private fun refreshModeSwitchUi() {
         val searchCnt = prefs.getAllSearchKeysCount()
         tabSearchBtn?.text = if (searchCnt > 0) "Поиск ($searchCnt)" else "Поиск"
@@ -1170,22 +1226,21 @@ class ApiKeysActivity : AppCompatActivity() {
         if (aiBtn != null) {
             aiBtn.setTextColor(if (!isSearchTab) pal.onPrimary else pal.onSurfaceVariant)
             aiBtn.typeface = Typeface.create("sans-serif-medium", if (!isSearchTab) Typeface.BOLD else Typeface.NORMAL)
-            aiBtn.background = if (!isSearchTab) {
-                GradientDrawable().apply {
-                    setColor(pal.primary)
-                    cornerRadius = dp(18).toFloat()
-                }
-            } else null
+            aiBtn.background = null
         }
         if (srchBtn != null) {
             srchBtn.setTextColor(if (isSearchTab) pal.onPrimary else pal.onSurfaceVariant)
             srchBtn.typeface = Typeface.create("sans-serif-medium", if (isSearchTab) Typeface.BOLD else Typeface.NORMAL)
-            srchBtn.background = if (isSearchTab) {
-                GradientDrawable().apply {
-                    setColor(pal.primary)
-                    cornerRadius = dp(18).toFloat()
+            srchBtn.background = null
+        }
+        tabIndicatorView?.let { ind ->
+            if (ind.width > 0) {
+                val targetX = if (isSearchTab) ind.width.toFloat() else 0f
+                if (kotlin.math.abs(ind.translationX - targetX) > 1f) {
+                    ind.animate().cancel()
+                    ind.translationX = targetX
                 }
-            } else null
+            }
         }
     }
 
