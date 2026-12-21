@@ -287,7 +287,7 @@ object GeminiChatClient {
     }
 
     private val WEB_HINT_REGEX = Regex(
-        """(поищи|загугл|прогугл|найди|проверь|чекн|в\s+инет|в\s+интернет|в\s+сети|курс|погод|новост|актуальн|сейчас|цен[аеуы]|стои[тм]|тариф|подписк|бесплатн|free\s*tier|лимит|сколько|когда|где|кто\s+так|выш(ел|ла|ли)|202[5-9]|сегодня|вчера|завтра|матч|сч[её]т|сайт|ссылк|дискограф|трек|релиз|расписан|\bapi\b|апи|модел[ьией]|верси[яию]|документац|\bdocs\b|есть\s+ли|поддержива|доступн)""",
+        """(поищи|загугл|прогугл|найди(?!\s+(?:его|её|их|площад|периметр|объ[её]м|длин|высот|угол|углы|корен|корни|значени|производн|интеграл|предел|сумм|разност|произведен|частн|решени|ответ|ошибк|баг|расстояни|скорост|ускорени|сил|масс|работ|мощност|энерги|вероятност|медиан|дисперси|диамет|радиус|гипотенуз|катет|сторон|синус|косинус|тангенс|дискриминант|точк|координат|уравнен|неравенств|переменн|[xyzа-я](?:\b|[,\s=])))|проверь\s+(?:в\s+(?:инет|интернет|сети)|актуальн|курс|цен|погод|новост|наличи|расписан|сайт|ссылк|тариф|подписк|лимит|верси|статус|обновлен|инф)|чекн\w*\s+(?:в\s+(?:инет|интернет|сети)|курс|цен|погод|новост|сайт|ссылк|тариф|подписк|лимит|верси|инф)|в\s+инет|в\s+интернет|в\s+сети|(?<![А-Яа-яЁё])курс[ауеов]?(?![А-Яа-яЁё])|погод|новост|актуальн|сейчас|(?<![А-Яа-яЁё])цен[аеуы](?![А-Яа-яЁё])|(?<![А-Яа-яЁё])стои(?:т|м|мость)(?![А-Яа-яЁё])|тариф|подписк|бесплатн|free\s*tier|лимит|сколько|когда|(?<![А-Яа-яЁё])где(?![А-Яа-яЁё])|кто\s+так|выш(ел|ла|ли)|202[5-9]|сегодня|вчера|завтра|(?<![А-Яа-яЁё])матч|(?<![А-Яа-яЁё])сч[её]т(?![А-Яа-яЁё])|(?<![А-Яа-яЁё])сайт|ссылк|дискограф|(?<![А-Яа-яЁё])трек|релиз|расписан|\bapi\b|(?<![А-Яа-яЁё])апи(?:шк\w*)?(?![А-Яа-яЁё])|модел[ьией]|верси[яию]|документац|\bdocs\b|есть\s+ли|поддержива|доступн)""",
         RegexOption.IGNORE_CASE
     )
     private val PROACTIVE_WEB_REGEX = Regex(
@@ -891,7 +891,30 @@ object GeminiChatClient {
                 (pTrim.length <= 48 && !WEB_HINT_REGEX.containsMatchIn(pTrim)) ||
                 (SELF_TOPIC_REGEX.containsMatchIn(pTrim) && !WEB_HINT_REGEX.containsMatchIn(pTrim))
 
-            for (model in modelsToTry) {
+            val effModelsToTry = ArrayList<String>().apply {
+                if (modelsToTry.isNotEmpty()) {
+                    val nowM = System.currentTimeMillis()
+                    val liteTail = ArrayList<String>()
+                    for (m in modelsToTry) {
+                        if (m.contains("lite", ignoreCase = true) && m != primaryModel) liteTail.add(m)
+                        else add(m)
+                    }
+                    if (size <= 1 && !primaryModel.contains("lite", ignoreCase = true)) {
+                        for (cand in AiProvider.GEMINI.defaultModels) {
+                            if (cand in this || cand.contains("lite", ignoreCase = true)) continue
+                            if ((modelOverloadedUntilMs[cand] ?: 0L) > nowM) continue
+                            if ((GeminiApiClient.modelBlockedUntilMs["gemini|$cand"] ?: 0L) > nowM) continue
+                            add(cand)
+                            if (size >= 3) break
+                        }
+                    }
+                    for (m in liteTail) {
+                        if (m !in this) add(m)
+                    }
+                }
+            }
+
+            for (model in effModelsToTry) {
             var rateLimitErrors = 0
             var overloadErrors = 0
             var notFoundErrors = 0
@@ -1094,12 +1117,15 @@ object GeminiChatClient {
                                 }
                             }
 
+                            if (acc.isNotEmpty() && lastFinishReason.isEmpty() && !streamBroken) {
+                                log("[CHAT-WARN] SSE EOF без finishReason ($effModel, ${acc.length} симв., gotSse=$gotSse)")
+                            }
                             var combinedRaw = acc.toString().trim()
                             var contAttempt = 0
-                            while (isActive && combinedRaw.isNotEmpty() && contAttempt < 2 && looksTruncatedReply(combinedRaw, lastFinishReason, streamBroken)) {
+                            while (isActive && combinedRaw.isNotEmpty() && contAttempt < 4 && looksTruncatedReply(combinedRaw, lastFinishReason, streamBroken)) {
                                 streamBroken = false
                                 contAttempt++
-                                log("[CHAT-CONT] $effModel оборвал ответ (finishReason=${lastFinishReason.ifEmpty { "TRUNCATED" }}, ${combinedRaw.length} симв.) — дописываю часть ${contAttempt + 1}/3...")
+                                log("[CHAT-CONT] $effModel оборвал ответ (finishReason=${lastFinishReason.ifEmpty { "TRUNCATED" }}, ${combinedRaw.length} симв.) — дописываю часть ${contAttempt + 1}/5...")
                                 val contContents = JSONArray()
                                 for (i in 0 until contents.length()) {
                                     contContents.put(contents.get(i))
@@ -1190,9 +1216,10 @@ object GeminiChatClient {
                                 val addedRaw = partAcc.toString().trim()
                                 if (addedRaw.isEmpty()) break
                                 val nextCombined = mergeContinuationChunk(combinedRaw, addedRaw)
-                                if (nextCombined.length <= combinedRaw.length + 10) break
+                                if (nextCombined.length <= combinedRaw.length + 2) break
                                 combinedRaw = nextCombined
                                 lastFinishReason = nextFinish
+                                log("[CHAT-CONT] +${addedRaw.length} симв. (всего=${combinedRaw.length}, finish=${nextFinish.ifEmpty { "EMPTY" }})")
                                 val snapFinal = sanitizeStreamingReply(combinedRaw)
                                 withContext(Dispatchers.Main) { onDelta(snapFinal) }
                             }
@@ -1463,6 +1490,19 @@ object GeminiChatClient {
             if (last in charArrayOf('[', '(', '{', '«', ',', '\\', '/')) return true
             if ((last == '-' || last == '—' || last == '–') && !lastLine.matches(HR_DASH_REGEX)) return true
             if (DANGLING_TAIL_WORD_REGEX.containsMatchIn(lastLine)) return true
+            if (last.isLetterOrDigit()) {
+                val noEscDollar = lastLine.replace("\\$", "").replace("$$", "")
+                val dollarCount = noEscDollar.count { it == '$' }
+                if (dollarCount % 2 == 1) {
+                    val afterDollar = noEscDollar.substringAfterLast('$')
+                    if (afterDollar.contains('\\') || afterDollar.contains('{') || afterDollar.firstOrNull()?.isLetter() == true) {
+                        return true
+                    }
+                }
+                if (lastLine.count { it == '(' } > lastLine.count { it == ')' }) {
+                    return true
+                }
+            }
         }
 
         if (t.length < 450) return false

@@ -166,12 +166,21 @@ object MultiProviderAdapter {
         }
         val provScope = providerScopeKey(provider, baseUrl)
         val now0 = System.currentTimeMillis()
+        val currentHasImages = attachments.any { it.isImage }
         val activeKeys = keys.filter { k ->
-            (GeminiApiClient.providerBlockedUntilMs["$provScope|$k"] ?: 0L) <= now0
+            (GeminiApiClient.providerBlockedUntilMs["$provScope|$k"] ?: 0L) <= now0 &&
+                (!currentHasImages || (visionDisabledKeys["$provScope|$k"] ?: 0L) <= now0)
         }
         if (activeKeys.isEmpty()) {
-            log("[CHAT-PROVIDER] $provLabel: все ключи на паузе (401/402) — пропускаю")
-            return@withContext ProviderStreamResult(error = "$provLabel: требуется подписка или рабочий ключ (401/402)")
+            val allBlockedForAuth = keys.all { k ->
+                (GeminiApiClient.providerBlockedUntilMs["$provScope|$k"] ?: 0L) > now0
+            }
+            if (!allBlockedForAuth && currentHasImages) {
+                log("[CHAT-PROVIDER] $provLabel: ключи не поддерживают изображения (кэш 403) — пропускаю")
+                return@withContext ProviderStreamResult(error = "$provLabel: ключ не поддерживает изображения (403)")
+            }
+            log("[CHAT-PROVIDER] $provLabel: все ключи на паузе (401/402/403) — пропускаю")
+            return@withContext ProviderStreamResult(error = "$provLabel: требуется подписка или рабочий ключ (401/402/403)")
         }
 
         val hasImages = attachments.any { it.isImage } ||
@@ -195,6 +204,7 @@ object MultiProviderAdapter {
 
             var overloadErrors = 0
             var rateLimitErrors = 0
+            var noVisionKeyErrors = 0
             var concurrent429Keys = 0
             var deadKeyErrors = 0
             var modelBlocked = false
@@ -282,7 +292,18 @@ object MultiProviderAdapter {
                                 }
                                 403 -> {
                                     consecutiveGatewayErrors = 0
-                                    if (low.contains("ip limit") || low.contains("active ip") || low.contains("too many ip") || low.contains("balance") || low.contains("top-up") || low.contains("top up") || low.contains("billing") || low.contains("payment") || low.contains("credit") || low.contains("subscription") || low.contains("suspended") || low.contains("banned") || low.contains("invalid api key")) {
+                                    val isNoVision = (low.contains("image input") || low.contains("vision") || low.contains("multimodal") || low.contains("image")) &&
+                                        (low.contains("not enabled") || low.contains("not supported") || low.contains("disabled") || low.contains("not allowed") || low.contains("does not support") || low.contains("doesn't support"))
+                                    val isKeyNoVision = isNoVision && (
+                                        low.contains("for this key") || low.contains("this key") || low.contains("your key") ||
+                                            low.contains("api key") || low.contains("account") || low.contains("plan") || low.contains("tier") ||
+                                            (!low.contains("this model") && !low.contains("model does not"))
+                                        )
+                                    if (isKeyNoVision) {
+                                        noVisionKeyErrors++
+                                        visionDisabledKeys["$provScope|$apiKey"] =
+                                            System.currentTimeMillis() + VISION_DISABLED_COOLDOWN_MS
+                                    } else if (low.contains("ip limit") || low.contains("active ip") || low.contains("too many ip") || low.contains("balance") || low.contains("top-up") || low.contains("top up") || low.contains("billing") || low.contains("payment") || low.contains("credit") || low.contains("subscription") || low.contains("suspended") || low.contains("banned") || low.contains("invalid api key")) {
                                         deadKeyErrors++
                                         GeminiApiClient.providerBlockedUntilMs["$provScope|$apiKey"] =
                                             System.currentTimeMillis() + GeminiApiClient.PROVIDER_BLOCKED_COOLDOWN_MS
@@ -446,8 +467,12 @@ object MultiProviderAdapter {
                 if (geoBlocked) {
                     return@withContext ProviderStreamResult(error = "Доступ к ${provider.displayName} ограничен по региону (HTTP 403)")
                 }
+                if (noVisionKeyErrors > 0 && (deadKeyErrors + noVisionKeyErrors) >= activeKeys.size) {
+                    log("[CHAT-PROVIDER] $provLabel: ключ не поддерживает изображения (403) — пропускаю шлюз на 30 мин для фото")
+                    return@withContext ProviderStreamResult(error = lastErr)
+                }
                 if (deadKeyErrors >= activeKeys.size) {
-                    log("[CHAT-PROVIDER] $provLabel: нет доступа по ключу/подписке (401/402) — прекращаю перебор моделей")
+                    log("[CHAT-PROVIDER] $provLabel: нет доступа по ключу/подписке (401/402/403) — прекращаю перебор моделей")
                     return@withContext ProviderStreamResult(error = lastErr)
                 }
                 if (consecutiveGatewayErrors >= 3) {
