@@ -160,7 +160,7 @@ class ApiKeysActivity : AppCompatActivity() {
             }
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
+                dp(46)
             ).apply { bottomMargin = dp(12) }
         }
         val indicator = View(this).apply {
@@ -168,7 +168,9 @@ class ApiKeysActivity : AppCompatActivity() {
                 setColor(pal.primary)
                 cornerRadius = dp(18).toFloat()
             }
-            layoutParams = FrameLayout.LayoutParams(0, FrameLayout.LayoutParams.MATCH_PARENT)
+            layoutParams = FrameLayout.LayoutParams(0, dp(38)).apply {
+                gravity = Gravity.CENTER_VERTICAL or Gravity.START
+            }
         }
         tabIndicatorView = indicator
         val tabsRow = LinearLayout(this).apply {
