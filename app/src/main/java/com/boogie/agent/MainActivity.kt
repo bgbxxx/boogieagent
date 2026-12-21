@@ -1356,10 +1356,35 @@ class MainActivity : AppCompatActivity() {
                     .replace(CloudRevealController.DOTS_MARK_STR, "")
                     .trim()
                 val isOnlyStatus = partial == "Ищу в интернете…" || partial == "•••"
-                val stoppedBody = if (partial.isNotEmpty() && !isOnlyStatus) "$partial\n\n(остановлено)" else "(Генерация остановлена)"
-                if (activeSessionId == targetSessionId) {
-                    bodyTv.text = stoppedBody
-                    cardHooks?.freezeLogs?.invoke(GeminiChatClient.getLiveLogSnapshot())
+                val hasRealPartial = partial.isNotEmpty() && !isOnlyStatus
+                val stoppedBody = if (hasRealPartial) "$partial\n\n(остановлено)" else "(Генерация остановлена)"
+                val liveLogs = GeminiChatClient.getLiveLogSnapshot()
+                val savedStopped = if (isReusing) {
+                    ChatHistoryStore.replaceLastAgentReport(
+                        context = this@MainActivity,
+                        sessionId = targetSessionId,
+                        header = initialProvLabel,
+                        body = stoppedBody,
+                        detailedLogs = liveLogs
+                    )
+                } else {
+                    ChatHistoryStore.appendAgentReport(
+                        context = this@MainActivity,
+                        sessionId = targetSessionId,
+                        header = initialProvLabel,
+                        body = stoppedBody,
+                        detailedLogs = liveLogs
+                    )
+                }
+                if (!isFinishing && !isDestroyed && activeSessionId == targetSessionId) {
+                    if (hasRealPartial) {
+                        cardHooks?.renderMarkdown?.invoke(stoppedBody)
+                    } else {
+                        bodyTv.text = stoppedBody
+                    }
+                    cardHooks?.freezeLogs?.invoke(liveLogs)
+                    savedStopped?.let { cardHooks?.bindMessageId?.invoke(it.id) }
+                    drawerController.refreshSessions(activeSessionId)
                 }
             } finally {
                 activeChatJob = null

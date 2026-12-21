@@ -129,6 +129,22 @@ class CloudRevealController(
         return (2 + phase * 6f).toInt().coerceIn(0, BUCKETS - 1)
     }
 
+    private fun clearCloudSpans(sp: Spannable): Boolean {
+        val old = sp.getSpans(0, sp.length, CloudSpan::class.java)
+        if (old.isEmpty()) return false
+        for (o in old) sp.removeSpan(o)
+        return true
+    }
+
+    private fun updateSingleSpanInPlace(style: BucketStyle, start: Int, end: Int): Boolean {
+        val sp = bodyTv.text as? Spannable ?: return false
+        if (start < 0 || end > sp.length || start >= end) return false
+        clearCloudSpans(sp)
+        sp.setSpan(CloudSpan(style), start, end, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+        bodyTv.invalidate()
+        return true
+    }
+
     fun start(): CloudRevealController {
         job?.cancel()
         bodyTv.setShadowLayer(clipExpandPx, 0f, 0f, Color.TRANSPARENT)
@@ -138,6 +154,7 @@ class CloudRevealController(
             var lastScrollMs = 0L
             var lastStaticLen = -1
             var lastKnownLineCount = 0
+            var renderedContent = ""
             val originMs = android.os.SystemClock.uptimeMillis()
             var lastStatusShown = ""
             var lastWaitBucket = -1
@@ -147,16 +164,20 @@ class CloudRevealController(
                 val now = android.os.SystemClock.uptimeMillis()
                 val completed = streamCompleted
 
-                // 1. Обычное ожидание ответа API — классические пульсирующие точки
+                // 1. Обычное ожидание ответа API — классические пульсирующие точки (без лишних setText)
                 if (rawTarget.isEmpty() && !completed) {
                     if (waitingIndicator) {
                         val bIdx = dotsStyleIdxAt(now, originMs)
                         if (bIdx != lastWaitBucket || lastStaticLen != -2) {
+                            val sameText = lastStaticLen == -2 && renderedContent == "\u2002•••\u2002"
                             lastWaitBucket = bIdx
                             lastStaticLen = -2
-                            val ssb = SpannableStringBuilder("\u2002•••\u2002")
-                            ssb.setSpan(CloudSpan(bucketStyles[bIdx]), 1, 4, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
-                            bodyTv.setText(ssb, TextView.BufferType.SPANNABLE)
+                            if (!sameText || !updateSingleSpanInPlace(bucketStyles[bIdx], 1, 4)) {
+                                renderedContent = "\u2002•••\u2002"
+                                val ssb = SpannableStringBuilder(renderedContent)
+                                ssb.setSpan(CloudSpan(bucketStyles[bIdx]), 1, 4, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+                                bodyTv.setText(ssb, TextView.BufferType.SPANNABLE)
+                            }
                         }
                     }
                     delay(FRAME_DELAY_MS)
@@ -167,23 +188,40 @@ class CloudRevealController(
                 val dotsIdx = if (!completed) rawTarget.indexOf(DOTS_MARK) else -1
                 if (dotsIdx >= 0) {
                     val prefix = rawTarget.substring(0, dotsIdx)
-                    val dotStyle = bucketStyles[dotsStyleIdxAt(now, originMs)]; lastWaitBucket = -1
+                    val dotBucket = dotsStyleIdxAt(now, originMs)
+                    val dotStyle = bucketStyles[dotBucket]
                     if (prefix.isEmpty()) {
                         shown = 0
                         activeChars.clear()
-                        lastStaticLen = -1
-                        val ssb = SpannableStringBuilder("\u2002•••\u2002")
-                        ssb.setSpan(CloudSpan(dotStyle), 1, 4, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
-                        bodyTv.setText(ssb, TextView.BufferType.SPANNABLE)
+                        val sameText = lastStaticLen == -4 && renderedContent == "\u2002•••\u2002"
+                        if (dotBucket != lastWaitBucket || !sameText) {
+                            lastWaitBucket = dotBucket
+                            lastStaticLen = -4
+                            if (!sameText || !updateSingleSpanInPlace(dotStyle, 1, 4)) {
+                                renderedContent = "\u2002•••\u2002"
+                                val ssb = SpannableStringBuilder(renderedContent)
+                                ssb.setSpan(CloudSpan(dotStyle), 1, 4, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+                                bodyTv.setText(ssb, TextView.BufferType.SPANNABLE)
+                            }
+                        }
                     } else {
+                        lastWaitBucket = -1
                         shown = advancePrefix(prefix, shown, activeChars, now)
                         lastStaticLen = -1
-                        val ssb = SpannableStringBuilder(prefix.substring(0, shown))
-                        applyActiveSpans(ssb, activeChars, now, shown)
-                        val startPos = ssb.length
-                        ssb.append("•••\u2002")
-                        ssb.setSpan(CloudSpan(dotStyle), startPos, startPos + 3, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
-                        bodyTv.setText(ssb, TextView.BufferType.SPANNABLE)
+                        val nextStr = prefix.substring(0, shown) + "•••\u2002"
+                        val existingSp = if (nextStr == renderedContent) bodyTv.text as? Spannable else null
+                        if (existingSp != null && existingSp.length == nextStr.length) {
+                            clearCloudSpans(existingSp)
+                            applyActiveSpans(existingSp, activeChars, now, shown)
+                            existingSp.setSpan(CloudSpan(dotStyle), shown, shown + 3, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+                            bodyTv.invalidate()
+                        } else {
+                            renderedContent = nextStr
+                            val ssb = SpannableStringBuilder(nextStr)
+                            applyActiveSpans(ssb, activeChars, now, shown)
+                            ssb.setSpan(CloudSpan(dotStyle), shown, shown + 3, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+                            bodyTv.setText(ssb, TextView.BufferType.SPANNABLE)
+                        }
                     }
                     if (lastStatusShown != "DOTS") {
                         lastStatusShown = "DOTS"
@@ -200,31 +238,48 @@ class CloudRevealController(
                     val statusText = rawTarget.substring(markIdx + 1)
                         .replace(BREATHE_MARK_STR, "")
                         .replace(DOTS_MARK_STR, "")
-                    val breathIdx = breathStyleIdxAt(now, originMs); val breathStyle = breathStyles[breathIdx]
+                    val breathIdx = breathStyleIdxAt(now, originMs)
+                    val breathStyle = breathStyles[breathIdx]
 
                     if (prefix.isEmpty()) {
                         shown = 0
                         activeChars.clear()
-                        if (breathIdx != lastWaitBucket || statusText != lastStatusShown || lastStaticLen != -3) {
+                        val fullStatus = "\u2002$statusText\u2002"
+                        val sameText = lastStaticLen == -3 && renderedContent == fullStatus
+                        if (breathIdx != lastWaitBucket || statusText != lastStatusShown || !sameText) {
                             lastWaitBucket = breathIdx
                             lastStaticLen = -3
-                            val ssb = SpannableStringBuilder("\u2002$statusText\u2002")
-                            ssb.setSpan(CloudSpan(breathStyle), 1, ssb.length - 1, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
-                            bodyTv.setText(ssb, TextView.BufferType.SPANNABLE)
+                            if (!sameText || !updateSingleSpanInPlace(breathStyle, 1, fullStatus.length - 1)) {
+                                renderedContent = fullStatus
+                                val ssb = SpannableStringBuilder(fullStatus)
+                                ssb.setSpan(CloudSpan(breathStyle), 1, ssb.length - 1, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+                                bodyTv.setText(ssb, TextView.BufferType.SPANNABLE)
+                            }
                         }
                     } else {
+                        lastWaitBucket = -1
                         shown = advancePrefix(prefix, shown, activeChars, now)
                         lastStaticLen = -1
-                        val ssb = SpannableStringBuilder(prefix.substring(0, shown))
-                        applyActiveSpans(ssb, activeChars, now, shown)
-                        val statusStart = ssb.length
-                        ssb.append(statusText)
-                        val statusEnd = ssb.length
-                        ssb.append('\u2002')
-                        if (statusEnd > statusStart) {
-                            ssb.setSpan(CloudSpan(breathStyle), statusStart, statusEnd, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+                        val nextStr = prefix.substring(0, shown) + statusText + '\u2002'
+                        val statusStart = shown
+                        val statusEnd = shown + statusText.length
+                        val existingSp = if (nextStr == renderedContent) bodyTv.text as? Spannable else null
+                        if (existingSp != null && existingSp.length == nextStr.length) {
+                            clearCloudSpans(existingSp)
+                            applyActiveSpans(existingSp, activeChars, now, shown)
+                            if (statusEnd > statusStart) {
+                                existingSp.setSpan(CloudSpan(breathStyle), statusStart, statusEnd, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+                            }
+                            bodyTv.invalidate()
+                        } else {
+                            renderedContent = nextStr
+                            val ssb = SpannableStringBuilder(nextStr)
+                            applyActiveSpans(ssb, activeChars, now, shown)
+                            if (statusEnd > statusStart) {
+                                ssb.setSpan(CloudSpan(breathStyle), statusStart, statusEnd, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+                            }
+                            bodyTv.setText(ssb, TextView.BufferType.SPANNABLE)
                         }
-                        bodyTv.setText(ssb, TextView.BufferType.SPANNABLE)
                     }
 
                     if (statusText != lastStatusShown) {
@@ -249,29 +304,58 @@ class CloudRevealController(
                 val grew = shown > prevShown
 
                 if (shown > 0) {
+                    val visibleStr = target.substring(0, shown)
+                    val sameText = visibleStr == renderedContent
                     if (activeChars.isEmpty()) {
-                        if (lastStaticLen != shown) {
-                            bodyTv.text = target.substring(0, shown)
+                        if (!sameText) {
+                            renderedContent = visibleStr
+                            bodyTv.text = visibleStr
+                            lastStaticLen = shown
+                        } else if (lastStaticLen != shown) {
+                            val sp = bodyTv.text as? Spannable
+                            if (sp != null && sp.length == shown) {
+                                if (clearCloudSpans(sp)) bodyTv.invalidate()
+                            } else {
+                                bodyTv.text = visibleStr
+                            }
                             lastStaticLen = shown
                         }
                     } else {
                         lastStaticLen = -1
-                        val ssb = SpannableStringBuilder(target.substring(0, shown))
-                        applyActiveSpans(ssb, activeChars, now, shown)
-                        bodyTv.setText(ssb, TextView.BufferType.SPANNABLE)
+                        val existingSp = if (sameText) bodyTv.text as? Spannable else null
+                        if (existingSp != null && existingSp.length == shown) {
+                            // Мутируем спаны на месте — без setText() и re-layout
+                            clearCloudSpans(existingSp)
+                            applyActiveSpans(existingSp, activeChars, now, shown)
+                            bodyTv.invalidate()
+                        } else {
+                            renderedContent = visibleStr
+                            val ssb = SpannableStringBuilder(visibleStr)
+                            applyActiveSpans(ssb, activeChars, now, shown)
+                            bodyTv.setText(ssb, TextView.BufferType.SPANNABLE)
+                        }
                     }
                 }
 
                 val curLines = bodyTv.layout?.lineCount ?: 0
                 val lineGrew = curLines > lastKnownLineCount
                 if (lineGrew) lastKnownLineCount = curLines
-                if ((lineGrew || (grew && (now - lastScrollMs) > 220L))) {
+                if (lineGrew || (grew && (now - lastScrollMs) > 220L)) {
                     lastScrollMs = now
                     onContentGrew()
                 }
 
                 if (shown >= target.length && completed && activeChars.isEmpty()) {
-                    bodyTv.text = target
+                    if (renderedContent != target || lastStaticLen != target.length) {
+                        val sp = if (renderedContent == target) bodyTv.text as? Spannable else null
+                        if (sp != null && sp.length == target.length) {
+                            if (clearCloudSpans(sp)) bodyTv.invalidate()
+                        } else {
+                            renderedContent = target
+                            bodyTv.text = target
+                        }
+                        lastStaticLen = target.length
+                    }
                     onContentGrew()
                     break
                 }
@@ -326,7 +410,7 @@ class CloudRevealController(
     }
 
     private fun applyActiveSpans(
-        ssb: SpannableStringBuilder,
+        ssb: Spannable,
         activeChars: ArrayDeque<CharAnim>,
         now: Long,
         shown: Int

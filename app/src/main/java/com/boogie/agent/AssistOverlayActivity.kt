@@ -72,6 +72,8 @@ class AssistOverlayActivity : AppCompatActivity() {
     private var isImeAnimating = false
     private var topInsetPx = 0
     private var navBottomPx = 0
+    private var feedAutoScrollPaused = false
+    private var lastFeedAutoScrollY = 0
     private var currentImeLiftPx = 0
     private var feedMaxHeightPx = 0
 
@@ -368,6 +370,24 @@ class AssistOverlayActivity : AppCompatActivity() {
             setPadding(dp(2), dp(14), dp(2), dp(18))
         }
         feedScroll.addView(feedList)
+        feedScroll.setOnTouchListener { _, ev ->
+            if (ev.actionMasked == android.view.MotionEvent.ACTION_MOVE && ev.historySize > 0) {
+                val dy = ev.y - ev.getHistoricalY(0)
+                if (dy > dp(4)) {
+                    feedAutoScrollPaused = true
+                }
+            }
+            false
+        }
+        feedScroll.viewTreeObserver.addOnScrollChangedListener {
+            val child = feedScroll.getChildAt(0) ?: return@addOnScrollChangedListener
+            val dist = (child.bottom + feedScroll.paddingBottom - (feedScroll.height + feedScroll.scrollY)).coerceAtLeast(0)
+            if (dist <= dp(16)) {
+                feedAutoScrollPaused = false
+            } else if (feedScroll.scrollY < lastFeedAutoScrollY - dp(8)) {
+                feedAutoScrollPaused = true
+            }
+        }
         bottomColumn.addView(feedScroll)
 
         topChipRow = LinearLayout(this).apply {
@@ -533,10 +553,29 @@ class AssistOverlayActivity : AppCompatActivity() {
     }
 
     private fun scrollFeedToBottom() {
+        feedAutoScrollPaused = false
         feedScroll.post {
             val child = feedScroll.getChildAt(0) ?: return@post
             val maxY = (child.bottom + feedScroll.paddingBottom - feedScroll.height).coerceAtLeast(0)
+            lastFeedAutoScrollY = maxY
             feedScroll.scrollTo(0, maxY)
+        }
+    }
+
+    private fun scrollFeedToBottomIfNearEnd() {
+        if (feedAutoScrollPaused) return
+        val child = feedScroll.getChildAt(0) ?: return
+        val dist = (child.bottom + feedScroll.paddingBottom - (feedScroll.height + feedScroll.scrollY)).coerceAtLeast(0)
+        if (dist <= dp(64)) {
+            feedScroll.post {
+                if (feedAutoScrollPaused) return@post
+                val c = feedScroll.getChildAt(0) ?: return@post
+                val maxY = (c.bottom + feedScroll.paddingBottom - feedScroll.height).coerceAtLeast(0)
+                if (maxY > feedScroll.scrollY) {
+                    lastFeedAutoScrollY = maxY
+                    feedScroll.scrollTo(0, maxY)
+                }
+            }
         }
     }
 
@@ -981,6 +1020,7 @@ class AssistOverlayActivity : AppCompatActivity() {
         appendUserBubbleToFeed(prompt, atts, animate = true)
         val (hTv, contentBox, streamTv) = appendAiCardToFeed("Niobi • думаю...", animate = true)
 
+        feedAutoScrollPaused = false
         val reveal = CloudRevealController(
             scope = lifecycleScope,
             bodyTv = streamTv,
@@ -988,7 +1028,7 @@ class AssistOverlayActivity : AppCompatActivity() {
             cloudTintColor = pal.primary,
             density = density,
             waitingIndicator = true,
-            onContentGrew = { scrollFeedToBottom() }
+            onContentGrew = { scrollFeedToBottomIfNearEnd() }
         ).start()
         activeReveal = reveal
 
@@ -1041,7 +1081,7 @@ class AssistOverlayActivity : AppCompatActivity() {
                     setOnClickListener { launchAgentAndDismiss(goalToRun, atts) }
                 })
             }
-            scrollFeedToBottom()
+            scrollFeedToBottomIfNearEnd()
             ChatHistoryStore.appendAgentReport(
                 context = this@AssistOverlayActivity,
                 sessionId = sid,

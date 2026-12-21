@@ -115,6 +115,11 @@ object AttachmentManager {
                 if (f.isFile && f.name.endsWith("_raw.tmp") && now - f.lastModified() > maxAgeMs) f.delete()
             }
         } catch (_: Exception) {}
+        try {
+            File(appCtx.cacheDir, "backup_tmp").listFiles()?.forEach { f ->
+                if (f.isFile && now - f.lastModified() > maxAgeMs) f.delete()
+            }
+        } catch (_: Exception) {}
     }
 
     private fun readTextPrefix(file: File, maxChars: Int): Pair<String, Boolean> {
