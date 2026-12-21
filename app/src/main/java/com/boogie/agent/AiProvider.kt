@@ -31,6 +31,7 @@ enum class AiProvider(
         keyHint = "AIza... или AQ....",
         defaultModel = "gemini-3.8-flash",
         defaultModels = listOf(
+            "gemini-4-hydrogen",
             "gemini-flash-latest",
             "gemini-3.8-flash",
             "gemini-3.7-flash",

@@ -17,6 +17,8 @@ import android.text.style.ForegroundColorSpan
 import android.text.style.RelativeSizeSpan
 import android.text.style.StrikethroughSpan
 import android.text.style.StyleSpan
+import android.text.style.SubscriptSpan
+import android.text.style.SuperscriptSpan
 import android.text.style.TypefaceSpan
 import android.view.Gravity
 import android.view.MotionEvent
@@ -36,10 +38,75 @@ object MarkdownRenderer {
     private val HEADING_REGEX = Regex("""^(#{1,6})\s+(.+)$""")
     private val BULLET_REGEX = Regex("""^(\s*)[-*+]\s+(.+)$""")
     private val FENCE_START_REGEX = Regex("""^\s*```([A-Za-z0-9_+#.\-]*)\s*$""")
+    private val BEGIN_ENV_REGEX = Regex("""^\\begin\{([a-zA-Z*]+)\}""")
+    private val CYRILLIC_WORD_REGEX = Regex("""[А-Яа-яЁё]{2,}""")
+    private val MATH_OP_REGEX = Regex("""[=<>^_\\+\-*/]""")
+
+    private val LATEX_SYMBOLS = mapOf(
+        // Греческие строчные
+        "alpha" to "α", "beta" to "β", "gamma" to "γ", "delta" to "δ",
+        "epsilon" to "ε", "varepsilon" to "ε", "zeta" to "ζ", "eta" to "η",
+        "theta" to "θ", "vartheta" to "ϑ", "iota" to "ι", "kappa" to "κ",
+        "lambda" to "λ", "mu" to "μ", "nu" to "ν", "xi" to "ξ",
+        "pi" to "π", "varpi" to "ϖ", "rho" to "ρ", "varrho" to "ϱ",
+        "sigma" to "σ", "varsigma" to "ς", "tau" to "τ", "upsilon" to "υ",
+        "phi" to "φ", "varphi" to "φ", "chi" to "χ", "psi" to "ψ", "omega" to "ω",
+        // Греческие заглавные
+        "Gamma" to "Γ", "Delta" to "Δ", "Theta" to "Θ", "Lambda" to "Λ",
+        "Xi" to "Ξ", "Pi" to "Π", "Sigma" to "Σ", "Upsilon" to "Υ",
+        "Phi" to "Φ", "Psi" to "Ψ", "Omega" to "Ω",
+        // Операторы и отношения
+        "cdot" to "·", "times" to "×", "div" to "÷", "pm" to "±", "mp" to "∓",
+        "le" to "≤", "leq" to "≤", "leqslant" to "≤",
+        "ge" to "≥", "geq" to "≥", "geqslant" to "≥",
+        "ne" to "≠", "neq" to "≠", "approx" to "≈", "equiv" to "≡",
+        "sim" to "∼", "simeq" to "≃", "cong" to "≅", "propto" to "∝",
+        "ll" to "≪", "gg" to "≫",
+        // Стрелки и логика
+        "implies" to "⇒", "Rightarrow" to "⇒", "Leftarrow" to "⇐",
+        "iff" to "⇔", "Leftrightarrow" to "⇔",
+        "to" to "→", "rightarrow" to "→", "longrightarrow" to "→",
+        "leftarrow" to "←", "longleftarrow" to "←", "leftrightarrow" to "↔",
+        "mapsto" to "↦", "uparrow" to "↑", "downarrow" to "↓",
+        "forall" to "∀", "exists" to "∃", "nexists" to "∄",
+        "neg" to "¬", "lnot" to "¬", "land" to "∧", "lor" to "∨",
+        "therefore" to "∴", "because" to "∵",
+        // Множества и анализ
+        "in" to "∈", "notin" to "∉", "ni" to "∋",
+        "subset" to "⊂", "subseteq" to "⊆", "supset" to "⊃", "supseteq" to "⊇",
+        "cup" to "∪", "cap" to "∩", "setminus" to "∖",
+        "emptyset" to "∅", "varnothing" to "∅",
+        "infty" to "∞", "partial" to "∂", "nabla" to "∇",
+        "sum" to "∑", "prod" to "∏", "int" to "∫", "iint" to "∬", "oint" to "∮",
+        // Геометрия и прочее
+        "perp" to "⊥", "parallel" to "∥", "angle" to "∠", "measuredangle" to "∡",
+        "triangle" to "△", "square" to "□", "circ" to "°", "degree" to "°",
+        "prime" to "′", "ldots" to "…", "cdots" to "⋯", "dots" to "…", "vdots" to "⋮",
+        "mid" to " | ", "vert" to "|", "Vert" to "‖", "langle" to "⟨", "rangle" to "⟩",
+        "lfloor" to "⌊", "rfloor" to "⌋", "lceil" to "⌈", "rceil" to "⌉",
+        "star" to "⋆", "ast" to "∗", "oplus" to "⊕", "otimes" to "⊗",
+        "hbar" to "ℏ", "ell" to "ℓ", "Re" to "Re", "Im" to "Im",
+        "quad" to "  ", "qquad" to "    ", "enspace" to " ", "thinspace" to " "
+    )
+
+    private val LATEX_FUNCTIONS = setOf(
+        "sin", "cos", "tan", "cot", "sec", "csc", "tg", "ctg",
+        "arcsin", "arccos", "arctan", "arccot", "arctg", "arcctg",
+        "sinh", "cosh", "tanh", "coth", "sh", "ch", "th", "cth",
+        "log", "ln", "lg", "exp", "lim", "limsup", "liminf",
+        "max", "min", "sup", "inf", "det", "dim", "ker", "deg",
+        "gcd", "lcm", "mod", "bmod", "pmod", "arg", "Pr", "sgn", "const"
+    )
+
+    private val MATHBB_MAP = mapOf(
+        'R' to "ℝ", 'N' to "ℕ", 'Z' to "ℤ", 'Q' to "ℚ",
+        'C' to "ℂ", 'P' to "ℙ", 'E' to "𝔼", 'H' to "ℍ"
+    )
 
     private sealed class MdBlock {
         data class TextBlock(val text: String) : MdBlock()
         data class CodeBlock(val lang: String, val code: String) : MdBlock()
+        data class MathBlock(val latex: String) : MdBlock()
         data class TableBlock(
             val headers: List<String>,
             val rows: List<List<String>>,
@@ -51,7 +118,7 @@ object MarkdownRenderer {
 
     fun hasRichBlocks(raw: String): Boolean {
         if (raw.isBlank()) return false
-        if (raw.contains("```")) return true
+        if (raw.contains("```") || raw.contains("$$") || raw.contains("\\[") || raw.contains("\\begin{")) return true
         val lines = raw.lines()
         for (i in lines.indices) {
             val l = lines[i].trim()
@@ -223,7 +290,7 @@ object MarkdownRenderer {
                     val tv = TextView(ctx).apply {
                         text = formatTextBlock(block.text, pal)
                         textSize = 14.5f
-                        setLineSpacing(dp(2).toFloat(), 1.07f)
+                        setLineSpacing(dp(2).toFloat(), 1.08f)
                         setTextColor(pal.onSurface)
                         setTextIsSelectable(isSelectable)
                         if (isSelectable) {
@@ -242,6 +309,9 @@ object MarkdownRenderer {
                 is MdBlock.CodeBlock -> {
                     container.addView(buildCodeCard(ctx, block.lang, block.code, pal, dp, isSelectable, !isLast))
                 }
+                is MdBlock.MathBlock -> {
+                    container.addView(buildMathCard(ctx, block.latex, pal, dp, isSelectable, !isLast))
+                }
                 is MdBlock.TableBlock -> {
                     container.addView(buildTableCard(ctx, block.headers, block.rows, block.alignments, pal, dp, isSelectable, !isLast))
                 }
@@ -250,14 +320,20 @@ object MarkdownRenderer {
                 }
                 is MdBlock.DividerBlock -> {
                     container.addView(View(ctx).apply {
-                        setBackgroundColor(pal.outlineVariant)
-                        alpha = 0.6f
+                        setBackgroundColor(
+                            Color.argb(
+                                105,
+                                Color.red(pal.onSurfaceVariant),
+                                Color.green(pal.onSurfaceVariant),
+                                Color.blue(pal.onSurfaceVariant)
+                            )
+                        )
                         layoutParams = LinearLayout.LayoutParams(
                             LinearLayout.LayoutParams.MATCH_PARENT,
-                            dp(1)
+                            dp(1).coerceAtLeast(1)
                         ).apply {
-                            topMargin = dp(4)
-                            bottomMargin = dp(8)
+                            topMargin = dp(6)
+                            bottomMargin = dp(10)
                         }
                     })
                 }
@@ -319,7 +395,93 @@ object MarkdownRenderer {
                 continue
             }
 
-            // 2. Markdown table (header + separator + rows)
+            // 2. Display math block: $$...$$ or \[...\] or standalone \begin{cases|aligned|...}
+            if (trimmed.startsWith("$$")) {
+                flushText()
+                val afterOpen = trimmed.removePrefix("$$")
+                if (afterOpen.contains("$$")) {
+                    val inner = afterOpen.substringBefore("$$").trim()
+                    if (inner.isNotEmpty()) blocks.add(MdBlock.MathBlock(inner))
+                    i++
+                } else {
+                    val mLines = mutableListOf<String>()
+                    if (afterOpen.isNotBlank()) mLines.add(afterOpen)
+                    i++
+                    while (i < lines.size) {
+                        val cur = lines[i]
+                        val closeIdx = cur.indexOf("$$")
+                        if (closeIdx >= 0) {
+                            val before = cur.substring(0, closeIdx)
+                            if (before.isNotBlank()) mLines.add(before)
+                            i++
+                            break
+                        }
+                        mLines.add(cur)
+                        i++
+                    }
+                    val expr = mLines.joinToString("\n").trim()
+                    if (expr.isNotEmpty()) blocks.add(MdBlock.MathBlock(expr))
+                }
+                continue
+            }
+
+            if (trimmed.startsWith("\\[")) {
+                flushText()
+                val afterOpen = trimmed.removePrefix("\\[")
+                if (afterOpen.contains("\\]")) {
+                    val inner = afterOpen.substringBefore("\\]").trim()
+                    if (inner.isNotEmpty()) blocks.add(MdBlock.MathBlock(inner))
+                    i++
+                } else {
+                    val mLines = mutableListOf<String>()
+                    if (afterOpen.isNotBlank()) mLines.add(afterOpen)
+                    i++
+                    while (i < lines.size) {
+                        val cur = lines[i]
+                        val closeIdx = cur.indexOf("\\]")
+                        if (closeIdx >= 0) {
+                            val before = cur.substring(0, closeIdx)
+                            if (before.isNotBlank()) mLines.add(before)
+                            i++
+                            break
+                        }
+                        mLines.add(cur)
+                        i++
+                    }
+                    val expr = mLines.joinToString("\n").trim()
+                    if (expr.isNotEmpty()) blocks.add(MdBlock.MathBlock(expr))
+                }
+                continue
+            }
+
+            val unwrappedDollar = if (trimmed.startsWith("$") && !trimmed.startsWith("$$") && trimmed.endsWith("$") && trimmed.length > 2) {
+                trimmed.substring(1, trimmed.length - 1).trim()
+            } else {
+                trimmed
+            }
+            val envMatch = BEGIN_ENV_REGEX.find(unwrappedDollar)
+            if (envMatch != null) {
+                flushText()
+                val envName = envMatch.groupValues[1]
+                val endTag = "\\end{$envName}"
+                if (unwrappedDollar.contains(endTag)) {
+                    blocks.add(MdBlock.MathBlock(unwrappedDollar))
+                    i++
+                } else {
+                    val mLines = mutableListOf(trimmed.removePrefix("$"))
+                    i++
+                    while (i < lines.size) {
+                        val cur = lines[i]
+                        mLines.add(cur.trimEnd().removeSuffix("$"))
+                        i++
+                        if (cur.contains(endTag)) break
+                    }
+                    blocks.add(MdBlock.MathBlock(mLines.joinToString("\n").trim()))
+                }
+                continue
+            }
+
+            // 3. Markdown table (header + separator + rows)
             if (i + 1 < lines.size && trimmed.contains("|") && TABLE_SEP_REGEX.matches(lines[i + 1].trim())) {
                 flushText()
                 val headers = splitTableRow(trimmed)
@@ -338,7 +500,7 @@ object MarkdownRenderer {
                 continue
             }
 
-            // 3. Blockquote
+            // 4. Blockquote
             if (trimmed.startsWith(">")) {
                 flushText()
                 val qLines = mutableListOf<String>()
@@ -351,8 +513,8 @@ object MarkdownRenderer {
                 continue
             }
 
-            // 4. Horizontal rule
-            if (HR_REGEX.matches(trimmed) && textBuf.lastOrNull()?.isNotBlank() != true) {
+            // 5. Horizontal rule
+            if (HR_REGEX.matches(trimmed)) {
                 flushText()
                 blocks.add(MdBlock.DividerBlock)
                 i++
@@ -364,6 +526,54 @@ object MarkdownRenderer {
         }
         flushText()
         return blocks
+    }
+
+    private fun buildMathCard(
+        ctx: Context,
+        latex: String,
+        pal: ExpressivePalette,
+        dp: (Int) -> Int,
+        isSelectable: Boolean,
+        addBottomMargin: Boolean
+    ): LinearLayout {
+        val card = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                setColor(Color.argb(95, Color.red(pal.bgSurface), Color.green(pal.bgSurface), Color.blue(pal.bgSurface)))
+                cornerRadius = dp(14).toFloat()
+                setStroke(dp(1), pal.outlineVariant)
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                if (addBottomMargin) bottomMargin = dp(8)
+            }
+        }
+        val hScroll = makeHorizontalScroll(ctx).apply {
+            isHorizontalScrollBarEnabled = false
+            isFillViewport = true
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+        }
+        val formatted = formatMathSpan(latex, pal)
+        val isMultiLine = formatted.contains('\n')
+        hScroll.addView(TextView(ctx).apply {
+            text = formatted
+            textSize = 15f
+            gravity = if (isMultiLine) Gravity.START else Gravity.CENTER_HORIZONTAL
+            setLineSpacing(dp(3).toFloat(), 1.12f)
+            setTextColor(pal.onSurface)
+            setTextIsSelectable(isSelectable)
+            if (isSelectable) {
+                highlightColor = Color.argb(110, Color.red(pal.primary), Color.green(pal.primary), Color.blue(pal.primary))
+            }
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT
+            )
+        })
+        card.addView(hScroll)
+        return card
     }
 
     private fun splitTableRow(line: String): List<String> {
@@ -704,6 +914,398 @@ object MarkdownRenderer {
         return ssb
     }
 
+    private fun findClosingDollar(line: String, from: Int): Int {
+        var j = from
+        val n = line.length
+        while (j < n) {
+            val c = line[j]
+            if (c == '\\' && j + 1 < n) {
+                j += 2
+                continue
+            }
+            if (c == '$') return j
+            j++
+        }
+        return -1
+    }
+
+    private fun isLikelyInlineMath(inner: String, line: String, closeIdx: Int): Boolean {
+        if (inner.isBlank()) return false
+        val hasBackslash = inner.contains('\\')
+        if (!hasBackslash) {
+            if (inner.first().isWhitespace() || inner.last().isWhitespace()) return false
+            if (closeIdx + 1 < line.length && line[closeIdx + 1].isDigit()) return false
+            if (inner.first().isDigit() && CYRILLIC_WORD_REGEX.containsMatchIn(inner) && !MATH_OP_REGEX.containsMatchIn(inner)) {
+                return false
+            }
+        }
+        return true
+    }
+
+    private fun readLatexGroup(src: String, start: Int): Pair<String, Int> {
+        val n = src.length
+        var p = start
+        while (p < n && src[p].isWhitespace()) p++
+        if (p >= n) return "" to n
+        if (src[p] == '{') {
+            var depth = 0
+            val contentStart = p + 1
+            var j = p
+            while (j < n) {
+                val c = src[j]
+                if (c == '\\' && j + 1 < n) {
+                    j += 2
+                    continue
+                }
+                if (c == '{') depth++
+                else if (c == '}') {
+                    depth--
+                    if (depth == 0) {
+                        return src.substring(contentStart, j) to (j + 1)
+                    }
+                }
+                j++
+            }
+            return src.substring(contentStart) to n
+        }
+        if (src[p] == '\\') {
+            var j = p + 1
+            if (j < n && src[j].isLetter()) {
+                while (j < n && src[j].isLetter()) j++
+            } else if (j < n) {
+                j++
+            }
+            return src.substring(p, j) to j
+        }
+        return src[p].toString() to (p + 1)
+    }
+
+    private fun needsFracParens(text: String): Boolean {
+        val t = text.trim()
+        if (t.length <= 1) return false
+        if ((t.startsWith("(") && t.endsWith(")")) || (t.startsWith("[") && t.endsWith("]"))) return false
+        for (idx in t.indices) {
+            val c = t[idx]
+            if (c == '/' || c == '=' || c == ',' || c == ';') return true
+            if (idx > 0 && (c == '+' || c == '-' || c == '−' || c == ' ')) return true
+        }
+        return false
+    }
+
+    private fun needsSqrtParens(text: String): Boolean {
+        val t = text.trim()
+        if (t.length <= 2) return false
+        if (t.startsWith("(") && t.endsWith(")")) return false
+        return t.any { it == '+' || it == '-' || it == '−' || it == '/' || it == ' ' || it == '·' || it == '×' }
+    }
+
+    private fun splitLatexRows(body: String): List<String> {
+        val rows = mutableListOf<String>()
+        val cur = StringBuilder()
+        var depth = 0
+        var i = 0
+        val n = body.length
+        while (i < n) {
+            val c = body[i]
+            if (c == '{') {
+                depth++
+                cur.append(c)
+                i++
+            } else if (c == '}') {
+                if (depth > 0) depth--
+                cur.append(c)
+                i++
+            } else if (depth == 0 && c == '\\' && i + 1 < n && body[i + 1] == '\\') {
+                rows.add(cur.toString().trim())
+                cur.setLength(0)
+                i += 2
+                // пропускаем опциональный отступ [4pt]
+                while (i < n && body[i] == ' ') i++
+                if (i < n && body[i] == '[') {
+                    val close = body.indexOf(']', i + 1)
+                    if (close > i) i = close + 1
+                }
+            } else {
+                cur.append(c)
+                i++
+            }
+        }
+        val tail = cur.toString().trim()
+        if (tail.isNotEmpty()) rows.add(tail)
+        return rows
+    }
+
+    fun formatMathSpan(rawLatex: String, pal: ExpressivePalette, depth: Int = 0): SpannableStringBuilder {
+        val ssb = SpannableStringBuilder()
+        if (depth > 12) {
+            ssb.append(rawLatex)
+            return ssb
+        }
+        val src = rawLatex.trim()
+        val n = src.length
+        var i = 0
+
+        while (i < n) {
+            val c = src[i]
+
+            // Экранированные и LaTeX-команды
+            if (c == '\\') {
+                if (i + 1 >= n) {
+                    i++
+                    continue
+                }
+                val next = src[i + 1]
+                if (!next.isLetter()) {
+                    when (next) {
+                        '\\' -> ssb.append('\n')
+                        ',', ';', ':', ' ' -> ssb.append(' ')
+                        '!' -> {}
+                        '{', '}', '%', '$', '_', '&', '#' -> ssb.append(next)
+                        '|' -> ssb.append('‖')
+                        else -> ssb.append(next)
+                    }
+                    i += 2
+                    continue
+                }
+
+                var j = i + 1
+                while (j < n && src[j].isLetter()) j++
+                val cmd = src.substring(i + 1, j)
+                i = j
+
+                when (cmd) {
+                    "begin" -> {
+                        val (envName, afterName) = readLatexGroup(src, i)
+                        val endToken = "\\end{$envName}"
+                        val endIdx = src.indexOf(endToken, afterName)
+                        if (endIdx >= afterName) {
+                            val envBody = src.substring(afterName, endIdx).trim()
+                            i = endIdx + endToken.length
+                            val rows = splitLatexRows(envBody)
+                            when (envName.removeSuffix("*")) {
+                                "cases" -> {
+                                    rows.forEachIndexed { rIdx, rowText ->
+                                        if (rIdx > 0) ssb.append('\n')
+                                        val brace = when {
+                                            rows.size <= 1 -> "{ "
+                                            rIdx == 0 -> "⎧ "
+                                            rIdx == rows.lastIndex -> "⎩ "
+                                            else -> "⎨ "
+                                        }
+                                        val bs = ssb.length
+                                        ssb.append(brace)
+                                        ssb.setSpan(ForegroundColorSpan(pal.primary), bs, ssb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                                        ssb.append(formatMathSpan(rowText.replace("&", "  "), pal, depth + 1))
+                                    }
+                                }
+                                "pmatrix", "bmatrix", "vmatrix", "matrix" -> {
+                                    val (lBr, rBr) = when (envName.removeSuffix("*")) {
+                                        "pmatrix" -> "(" to ")"
+                                        "bmatrix" -> "[" to "]"
+                                        "vmatrix" -> "|" to "|"
+                                        else -> "" to ""
+                                    }
+                                    rows.forEachIndexed { rIdx, rowText ->
+                                        if (rIdx > 0) ssb.append('\n')
+                                        if (lBr.isNotEmpty()) ssb.append(lBr)
+                                        val cols = rowText.split("&")
+                                        cols.forEachIndexed { cIdx, col ->
+                                            if (cIdx > 0) ssb.append("   ")
+                                            ssb.append(formatMathSpan(col.trim(), pal, depth + 1))
+                                        }
+                                        if (rBr.isNotEmpty()) ssb.append(rBr)
+                                    }
+                                }
+                                else -> {
+                                    rows.forEachIndexed { rIdx, rowText ->
+                                        if (rIdx > 0) ssb.append('\n')
+                                        ssb.append(formatMathSpan(rowText.replace("&", " "), pal, depth + 1))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    "end" -> {
+                        val (_, afterName) = readLatexGroup(src, i)
+                        i = afterName
+                    }
+                    "frac", "dfrac", "tfrac", "cfrac" -> {
+                        val (numRaw, afterNum) = readLatexGroup(src, i)
+                        val (denRaw, afterDen) = readLatexGroup(src, afterNum)
+                        i = afterDen
+                        val numSpan = formatMathSpan(numRaw, pal, depth + 1)
+                        val denSpan = formatMathSpan(denRaw, pal, depth + 1)
+                        val numParen = needsFracParens(numSpan.toString())
+                        val denParen = needsFracParens(denSpan.toString())
+                        if (numParen) ssb.append('(')
+                        ssb.append(numSpan)
+                        if (numParen) ssb.append(')')
+                        ssb.append('/')
+                        if (denParen) ssb.append('(')
+                        ssb.append(denSpan)
+                        if (denParen) ssb.append(')')
+                    }
+                    "sqrt" -> {
+                        var p = i
+                        while (p < n && src[p].isWhitespace()) p++
+                        if (p < n && src[p] == '[') {
+                            val close = src.indexOf(']', p + 1)
+                            if (close > p) {
+                                val deg = src.substring(p + 1, close).trim()
+                                if (deg.isNotEmpty()) {
+                                    val ds = ssb.length
+                                    ssb.append(formatMathSpan(deg, pal, depth + 1))
+                                    val de = ssb.length
+                                    ssb.setSpan(SuperscriptSpan(), ds, de, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                                    ssb.setSpan(RelativeSizeSpan(0.70f), ds, de, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                                }
+                                p = close + 1
+                            }
+                        }
+                        val (radRaw, afterRad) = readLatexGroup(src, p)
+                        i = afterRad
+                        val radSpan = formatMathSpan(radRaw, pal, depth + 1)
+                        ssb.append('√')
+                        val wrap = needsSqrtParens(radSpan.toString())
+                        if (wrap) ssb.append('(')
+                        ssb.append(radSpan)
+                        if (wrap) ssb.append(')')
+                    }
+                    "vec", "overrightarrow" -> {
+                        val (arg, afterArg) = readLatexGroup(src, i)
+                        i = afterArg
+                        val argSpan = formatMathSpan(arg, pal, depth + 1)
+                        val plain = argSpan.toString().trim()
+                        if (plain.length == 1) {
+                            ssb.append(argSpan)
+                            ssb.append('\u20D7')
+                        } else {
+                            val vs = ssb.length
+                            ssb.append("vec(")
+                            ssb.setSpan(ForegroundColorSpan(pal.onSurfaceVariant), vs, ssb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                            ssb.append(argSpan)
+                            val ve = ssb.length
+                            ssb.append(')')
+                            ssb.setSpan(ForegroundColorSpan(pal.onSurfaceVariant), ve, ssb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                        }
+                    }
+                    "overline", "bar" -> {
+                        val (arg, afterArg) = readLatexGroup(src, i)
+                        i = afterArg
+                        val argSpan = formatMathSpan(arg, pal, depth + 1)
+                        ssb.append(argSpan)
+                        if (argSpan.length == 1) ssb.append('\u0304')
+                    }
+                    "hat" -> {
+                        val (arg, afterArg) = readLatexGroup(src, i)
+                        i = afterArg
+                        val argSpan = formatMathSpan(arg, pal, depth + 1)
+                        ssb.append(argSpan)
+                        if (argSpan.length == 1) ssb.append('\u0302')
+                    }
+                    "text", "textrm", "mathrm", "operatorname", "mbox" -> {
+                        val (arg, afterArg) = readLatexGroup(src, i)
+                        i = afterArg
+                        ssb.append(arg)
+                    }
+                    "mathbf", "boldsymbol", "bm", "textbf" -> {
+                        val (arg, afterArg) = readLatexGroup(src, i)
+                        i = afterArg
+                        val bs = ssb.length
+                        ssb.append(formatMathSpan(arg, pal, depth + 1))
+                        ssb.setSpan(StyleSpan(Typeface.BOLD), bs, ssb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    }
+                    "mathbb" -> {
+                        val (arg, afterArg) = readLatexGroup(src, i)
+                        i = afterArg
+                        for (ch in arg) {
+                            ssb.append(MATHBB_MAP[ch] ?: ch.toString())
+                        }
+                    }
+                    "left", "right", "big", "Big", "bigg", "Bigg", "displaystyle", "textstyle", "limits" -> {
+                        if (cmd == "left" || cmd == "right") {
+                            var p = i
+                            while (p < n && src[p].isWhitespace()) p++
+                            if (p < n && src[p] == '.') {
+                                i = p + 1
+                            }
+                        }
+                    }
+                    else -> {
+                        val sym = LATEX_SYMBOLS[cmd]
+                        if (sym != null) {
+                            ssb.append(sym)
+                        } else if (cmd in LATEX_FUNCTIONS) {
+                            ssb.append(cmd)
+                        } else {
+                            ssb.append(cmd)
+                        }
+                    }
+                }
+                continue
+            }
+
+            // Степень ^ и индекс _
+            if (c == '^' || c == '_') {
+                val isSup = c == '^'
+                val (arg, afterArg) = readLatexGroup(src, i + 1)
+                i = afterArg
+                val cleanArg = arg.trim()
+                if (isSup && (cleanArg == "\\circ" || cleanArg == "\\degree" || cleanArg == "°")) {
+                    ssb.append('°')
+                } else if (cleanArg.isNotEmpty()) {
+                    val s = ssb.length
+                    ssb.append(formatMathSpan(cleanArg, pal, depth + 1))
+                    val e = ssb.length
+                    if (e > s) {
+                        ssb.setSpan(if (isSup) SuperscriptSpan() else SubscriptSpan(), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                        ssb.setSpan(RelativeSizeSpan(0.75f), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    }
+                }
+                continue
+            }
+
+            // Скобки группировки { ... } внутри формулы просто разворачиваем
+            if (c == '{') {
+                val (arg, afterArg) = readLatexGroup(src, i)
+                i = afterArg
+                ssb.append(formatMathSpan(arg, pal, depth + 1))
+                continue
+            }
+            if (c == '}') {
+                i++
+                continue
+            }
+
+            // Пробелы внутри формул сжимаем
+            if (c.isWhitespace()) {
+                if (ssb.isNotEmpty() && ssb.last() != ' ' && ssb.last() != '\n') {
+                    ssb.append(' ')
+                }
+                while (i < n && src[i].isWhitespace()) i++
+                continue
+            }
+
+            // Латинские переменные курсивом (стандарт математической типографики)
+            if (c in 'A'..'Z' || c in 'a'..'z') {
+                var j = i + 1
+                while (j < n && (src[j] in 'A'..'Z' || src[j] in 'a'..'z')) j++
+                val word = src.substring(i, j)
+                val s = ssb.length
+                ssb.append(word)
+                if (word.lowercase() !in LATEX_FUNCTIONS) {
+                    ssb.setSpan(StyleSpan(Typeface.ITALIC), s, ssb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                }
+                i = j
+                continue
+            }
+
+            ssb.append(c)
+            i++
+        }
+        return ssb
+    }
+
     fun formatInlineSpan(line: String, pal: ExpressivePalette): SpannableStringBuilder {
         val ssb = SpannableStringBuilder()
         val n = line.length
@@ -724,6 +1326,35 @@ object MarkdownRenderer {
                     ssb.setSpan(ForegroundColorSpan(pal.primary), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                     i = end + 1
                     continue
+                }
+            }
+
+            // Inline LaTeX: $$...$$, \(...\), $...$
+            if (i + 1 < n && line[i] == '$' && line[i + 1] == '$') {
+                val end = line.indexOf("$$", i + 2)
+                if (end > i + 2) {
+                    ssb.append(formatMathSpan(line.substring(i + 2, end), pal))
+                    i = end + 2
+                    continue
+                }
+            }
+            if (i + 1 < n && line[i] == '\\' && line[i + 1] == '(') {
+                val end = line.indexOf("\\)", i + 2)
+                if (end > i + 2) {
+                    ssb.append(formatMathSpan(line.substring(i + 2, end), pal))
+                    i = end + 2
+                    continue
+                }
+            }
+            if (line[i] == '$' && (i == 0 || line[i - 1] != '\\') && (i + 1 >= n || line[i + 1] != '$')) {
+                val end = findClosingDollar(line, i + 1)
+                if (end > i + 1) {
+                    val inner = line.substring(i + 1, end)
+                    if (isLikelyInlineMath(inner, line, end)) {
+                        ssb.append(formatMathSpan(inner, pal))
+                        i = end + 1
+                        continue
+                    }
                 }
             }
 
