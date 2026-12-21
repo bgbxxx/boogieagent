@@ -2,12 +2,12 @@ package com.boogie.agent
 
 import android.content.ContentUris
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Outline
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
-import android.graphics.BitmapFactory
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -31,6 +31,7 @@ import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.bottomsheet.BottomSheetBehavior
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 object MediaPickerSheet {
 
@@ -53,7 +54,8 @@ object MediaPickerSheet {
         onRequestGalleryPermission: () -> Unit,
         onPickFiles: () -> Unit,
         onTakePhoto: () -> Unit,
-        onDone: (List<Uri>) -> Unit
+        onDone: (List<Uri>) -> Unit,
+        isPartialAccess: Boolean = false
     ) {
         val d = activity.resources.displayMetrics.density
         val dp: (Int) -> Int = { (it * d).toInt() }
@@ -61,6 +63,7 @@ object MediaPickerSheet {
         val screenH = activity.resources.displayMetrics.heightPixels
 
         val dialog = BottomSheetDialog(activity)
+        val dismissed = AtomicBoolean(false)
 
         fun applySpring(view: View) {
             view.setOnTouchListener { v, ev ->
@@ -105,7 +108,7 @@ object MediaPickerSheet {
 
         val selectedUris = linkedSetOf<Uri>()
 
-        // Верхняя панель: [Галерея] ... [Камера] [Файлы] [✓ Готово]
+        // Верхняя панель: [Медиа] ... [Камера] [Файлы] [✓ Готово]
         val topBar = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -211,6 +214,8 @@ object MediaPickerSheet {
         topBar.addView(doneBtn)
         root.addView(topBar)
 
+        var startGalleryLoad: (() -> Unit)? = null
+
         if (!hasGalleryAccess) {
             val emptyBox = LinearLayout(activity).apply {
                 orientation = LinearLayout.VERTICAL
@@ -247,6 +252,48 @@ object MediaPickerSheet {
             })
             root.addView(emptyBox)
         } else {
+            if (isPartialAccess) {
+                val partialBar = LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dp(12), dp(8), dp(10), dp(8))
+                    background = GradientDrawable().apply {
+                        setColor(pal.surfaceContainer)
+                        cornerRadius = dp(16).toFloat()
+                        setStroke(dp(1), pal.outlineVariant)
+                    }
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { bottomMargin = dp(8) }
+                }
+                partialBar.addView(TextView(activity).apply {
+                    text = "Выбран частичный доступ к фото"
+                    textSize = 12f
+                    setTextColor(pal.onSurfaceVariant)
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        marginEnd = dp(8)
+                    }
+                })
+                partialBar.addView(TextView(activity).apply {
+                    text = "Выбрать ещё"
+                    textSize = 12f
+                    typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                    setTextColor(pal.onSecondaryContainer)
+                    setPadding(dp(11), dp(6), dp(11), dp(6))
+                    background = GradientDrawable().apply {
+                        setColor(pal.secondaryContainer)
+                        cornerRadius = dp(14).toFloat()
+                    }
+                    applySpring(this)
+                    setOnClickListener {
+                        dialog.dismiss()
+                        onRequestGalleryPermission()
+                    }
+                })
+                root.addView(partialBar)
+            }
+
             val items = mutableListOf<GalleryItem>()
             val cellGap = dp(4)
             val cellSize = ((screenW - dp(24) - cellGap * 3) / 4).coerceAtLeast(dp(72))
@@ -361,7 +408,7 @@ object MediaPickerSheet {
                     } else {
                         holder.imageView.setImageDrawable(null)
                         thumbExecutor.execute {
-                            if (activity.isFinishing || activity.isDestroyed || !dialog.isShowing) return@execute
+                            if (activity.isFinishing || activity.isDestroyed || dismissed.get()) return@execute
                             val appResolver = activity.applicationContext.contentResolver
                             val bmp = try {
                                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -378,7 +425,7 @@ object MediaPickerSheet {
                             if (bmp != null) {
                                 thumbCache.put(item.id, bmp)
                                 mainHandler.post {
-                                    if (!activity.isFinishing && !activity.isDestroyed && dialog.isShowing && holder.boundId == item.id) {
+                                    if (!activity.isFinishing && !activity.isDestroyed && !dismissed.get() && holder.boundId == item.id) {
                                         holder.imageView.setImageBitmap(bmp)
                                     }
                                 }
@@ -402,56 +449,116 @@ object MediaPickerSheet {
                 }
             }
 
-            val rv = RecyclerView(activity).apply {
-                layoutManager = GridLayoutManager(activity, 4)
-                this.adapter = adapter
-                setHasFixedSize(true)
-                overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+            val bodyFrame = FrameLayout(activity).apply {
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     0,
                     1f
                 )
             }
-            root.addView(rv)
 
-            // Загружаем последние 160 фото из MediaStore в фоне
-            thumbExecutor.execute {
-                if (activity.isFinishing || activity.isDestroyed || !dialog.isShowing) return@execute
-                val appResolver = activity.applicationContext.contentResolver
-                val loaded = mutableListOf<GalleryItem>()
-                try {
-                    val projection = arrayOf(MediaStore.Images.Media._ID)
-                    val sortOrder = "${MediaStore.Images.Media.DATE_ADDED} DESC"
-                    appResolver.query(
-                        MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-                        projection,
-                        null,
-                        null,
-                        sortOrder
-                    )?.use { c ->
-                        val idCol = c.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
-                        var count = 0
-                        while (c.moveToNext() && count < 160) {
-                            val id = c.getLong(idCol)
-                            val uri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
-                            loaded.add(GalleryItem(id, uri))
-                            count++
+            val rv = RecyclerView(activity).apply {
+                layoutManager = GridLayoutManager(activity, 4)
+                this.adapter = adapter
+                setHasFixedSize(true)
+                overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+                layoutParams = FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT
+                )
+            }
+            bodyFrame.addView(rv)
+
+            val statusBox = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                setPadding(dp(20), dp(24), dp(20), dp(24))
+                layoutParams = FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT
+                )
+            }
+            val statusTv = TextView(activity).apply {
+                text = "Загружаю галерею…"
+                textSize = 14f
+                gravity = Gravity.CENTER
+                setTextColor(pal.onSurfaceVariant)
+            }
+            val grantMoreBtn = TextView(activity).apply {
+                text = if (isPartialAccess) "Выбрать фото" else "Открыть файлы"
+                textSize = 13.5f
+                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                setTextColor(pal.onPrimary)
+                setPadding(dp(16), dp(10), dp(16), dp(10))
+                background = GradientDrawable().apply {
+                    setColor(pal.primary)
+                    cornerRadius = dp(20).toFloat()
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(12) }
+                visibility = View.GONE
+                applySpring(this)
+                setOnClickListener {
+                    dialog.dismiss()
+                    if (isPartialAccess) onRequestGalleryPermission() else onPickFiles()
+                }
+            }
+            statusBox.addView(statusTv)
+            statusBox.addView(grantMoreBtn)
+            bodyFrame.addView(statusBox)
+            root.addView(bodyFrame)
+
+            // Загружаем последние 160 фото из MediaStore строго ПОСЛЕ показа диалога (без гонки с dialog.isShowing)
+            startGalleryLoad = {
+                thumbExecutor.execute {
+                    if (activity.isFinishing || activity.isDestroyed || dismissed.get()) return@execute
+                    val appResolver = activity.applicationContext.contentResolver
+                    val loaded = mutableListOf<GalleryItem>()
+                    try {
+                        val projection = arrayOf(MediaStore.Images.Media._ID)
+                        val sortOrder = "${MediaStore.Images.Media.DATE_MODIFIED} DESC, ${MediaStore.Images.Media.DATE_ADDED} DESC"
+                        appResolver.query(
+                            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                            projection,
+                            null,
+                            null,
+                            sortOrder
+                        )?.use { c ->
+                            val idCol = c.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
+                            var count = 0
+                            while (c.moveToNext() && count < 160) {
+                                val id = c.getLong(idCol)
+                                val uri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
+                                loaded.add(GalleryItem(id, uri))
+                                count++
+                            }
+                        }
+                    } catch (_: Exception) {}
+                    mainHandler.post {
+                        if (activity.isFinishing || activity.isDestroyed || dismissed.get()) return@post
+                        items.clear()
+                        items.addAll(loaded)
+                        adapter.notifyDataSetChanged()
+                        if (loaded.isEmpty()) {
+                            statusTv.text = if (isPartialAccess) {
+                                "Нет выбранных фото — разреши доступ к нужным снимкам"
+                            } else {
+                                "В галерее пока не найдено изображений"
+                            }
+                            grantMoreBtn.visibility = View.VISIBLE
+                            statusBox.visibility = View.VISIBLE
+                        } else {
+                            statusBox.visibility = View.GONE
                         }
                     }
-                } catch (_: Exception) {}
-                mainHandler.post {
-                    if (activity.isFinishing || activity.isDestroyed || !dialog.isShowing) return@post
-                    items.clear()
-                    items.addAll(loaded)
-                    adapter.notifyDataSetChanged()
                 }
             }
         }
 
-        var activePopup: android.widget.PopupWindow? = null
         dialog.setOnDismissListener {
-            mainHandler.removeCallbacksAndMessages(null)
+            dismissed.set(true)
         }
         dialog.setContentView(root)
         dialog.setOnShowListener {
@@ -464,5 +571,6 @@ object MediaPickerSheet {
             }
         }
         dialog.show()
+        startGalleryLoad?.invoke()
     }
 }

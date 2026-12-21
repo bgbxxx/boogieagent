@@ -198,6 +198,12 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun isPartialGalleryAccess(): Boolean {
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+            androidx.core.content.ContextCompat.checkSelfPermission(this, android.Manifest.permission.READ_MEDIA_IMAGES) != android.content.pm.PackageManager.PERMISSION_GRANTED &&
+            androidx.core.content.ContextCompat.checkSelfPermission(this, android.Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) == android.content.pm.PackageManager.PERMISSION_GRANTED
+    }
+
     private fun requestGalleryPermissionAndOpen() {
         val perms = when {
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE -> arrayOf(
@@ -222,6 +228,7 @@ class MainActivity : AppCompatActivity() {
             pal = pal,
             hasGalleryAccess = hasGalleryPermission(),
             maxSelectable = remaining,
+            isPartialAccess = isPartialGalleryAccess(),
             onRequestGalleryPermission = { requestGalleryPermissionAndOpen() },
             onPickFiles = {
                 try {
