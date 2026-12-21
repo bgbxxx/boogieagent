@@ -281,7 +281,7 @@ object WebSearchEngine {
             put("query", query)
             put("search_depth", "basic")
             put("max_results", maxResults.coerceIn(3, 10))
-            put("include_answer", true)
+            put("include_answer", false)
             put("include_raw_content", false)
         }.toString()
         val req = Request.Builder()

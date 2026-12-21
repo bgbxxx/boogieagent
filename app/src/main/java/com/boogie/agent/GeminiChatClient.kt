@@ -287,11 +287,11 @@ object GeminiChatClient {
     }
 
     private val WEB_HINT_REGEX = Regex(
-        """(поищи|загугл|найди|проверь|курс|погод|новост|актуальн|сейчас|цен[аеуы]|стои[тм]|тариф|подписк|бесплатн|free\s*tier|лимит|сколько|когда|где|кто\s+так|выш(ел|ла|ли)|202[5-9]|сегодня|вчера|завтра|матч|сч[её]т|сайт|ссылк|дискограф|трек|релиз|расписан|\bapi\b|апи|модел[ьией]|верси[яию]|документац|\bdocs\b|есть\s+ли|поддержива|доступн)""",
+        """(поищи|загугл|прогугл|найди|проверь|чекн|в\s+инет|в\s+интернет|в\s+сети|курс|погод|новост|актуальн|сейчас|цен[аеуы]|стои[тм]|тариф|подписк|бесплатн|free\s*tier|лимит|сколько|когда|где|кто\s+так|выш(ел|ла|ли)|202[5-9]|сегодня|вчера|завтра|матч|сч[её]т|сайт|ссылк|дискограф|трек|релиз|расписан|\bapi\b|апи|модел[ьией]|верси[яию]|документац|\bdocs\b|есть\s+ли|поддержива|доступн)""",
         RegexOption.IGNORE_CASE
     )
     private val PROACTIVE_WEB_REGEX = Regex(
-        """(поищи|загугл|найди\s+в\s+(?:сети|интернете)|погод|курс\s+(?:доллар|евро|валют|биткоин|рубл|ton|btc|eth)|новост|сегодня|вчера|202[6-9]|актуальн|сейчас\s+доступн|какие\s+модел[иь].*доступн|free\s*tier|есть\s+(?:ли\s+)?(?:api|апи)|api\s*ключ|тариф|подписк|цен[аыу]\s+на|стоимост|выш(?:ел|ла|ли))""",
+        """(поищи|загугл|прогугл|чекн[иь].*(?:инет|интернет|сети)|в\s+(?:инете|интернете|сети)\s+(?:чекн|посмотр|поищ|найд)|найди\s+в\s+(?:сети|интернете|инете)|погод|курс\s+(?:доллар|евро|валют|биткоин|рубл|ton|btc|eth)|новост|сегодня|вчера|202[6-9]|актуальн|сейчас\s+доступн|какие\s+модел[иь].*доступн|free\s*tier|есть\s+(?:ли\s+)?(?:api|апи)|api\s*ключ|тариф|подписк|цен[аыу]\s+на|стоимост|выш(?:ел|ла|ли))""",
         RegexOption.IGNORE_CASE
     )
     private val SELF_TOPIC_REGEX = Regex("(ниоби|niobi|пасхалк|easter)", RegexOption.IGNORE_CASE)
@@ -885,7 +885,7 @@ object GeminiChatClient {
             var geminiGeoBlocked = false
             var geminiDnsError = false
             var searchFailedThisRequest = false
-            val pTrim = userPrompt.trim()
+            val pTrim = userPrompt.substringAfter("Запрос пользователя:", userPrompt).trim().ifEmpty { userPrompt.trim() }
             val skipSearchForMedia = !allowClientWebSearch ||
                 (attachments.isNotEmpty() && !WEB_HINT_REGEX.containsMatchIn(pTrim)) ||
                 (pTrim.length <= 48 && !WEB_HINT_REGEX.containsMatchIn(pTrim)) ||
@@ -1440,6 +1440,11 @@ object GeminiChatClient {
     private val BULLET_STAR_REGEX = Regex("""^\s*\*\s+""")
     private val UNESCAPED_STAR_REGEX = Regex("""(?<!\\)\*""")
 
+    private val DANGLING_TAIL_WORD_REGEX = Regex(
+        """(?:^|[\s,(«—–])(?:и|а|но|или|либо|что|чтобы|если|когда|потому|поэтому|однако|прич[её]м|например|для|без|при|через|после|перед|между|среди|кроме|вместо|из-за|из-под|в|во|к|ко|с|со|о|об|от|до|из|по|за|под|над|про|у|the|and|or|but|with|for|from|into|because|to)$""",
+        RegexOption.IGNORE_CASE
+    )
+
     private fun looksTruncatedReply(
         text: String,
         finishReason: String,
@@ -1448,19 +1453,20 @@ object GeminiChatClient {
         val fr = finishReason.uppercase()
         if (fr == "MAX_TOKENS" || fr == "LENGTH") return true
         val t = text.trimEnd()
-        if (streamBroken && t.length >= 250) return true
-        if (t.length < 450) return false
-        val fenceCount = FENCE_LINE_REGEX.findAll(t).count()
-        if (fenceCount % 2 == 1) return true
-        if (!streamBroken && (fr == "STOP" || fr == "END_TURN")) return false
+        if (t.isEmpty()) return false
+        if (streamBroken && t.length >= 30) return true
+        if (t.length >= 20 && FENCE_LINE_REGEX.findAll(t).count() % 2 == 1) return true
+
         val last = t.last()
         val lastLine = t.substringAfterLast('\n').trimEnd()
-        if (last in charArrayOf('[', '(', '{', '«', ',', '\\', '/')) {
-            return true
+        if (t.length >= 45) {
+            if (last in charArrayOf('[', '(', '{', '«', ',', '\\', '/')) return true
+            if ((last == '-' || last == '—' || last == '–') && !lastLine.matches(HR_DASH_REGEX)) return true
+            if (DANGLING_TAIL_WORD_REGEX.containsMatchIn(lastLine)) return true
         }
-        if ((last == '-' || last == '—' || last == '–') && !lastLine.matches(HR_DASH_REGEX)) {
-            return true
-        }
+
+        if (t.length < 450) return false
+        if (!streamBroken && (fr == "STOP" || fr == "END_TURN")) return false
         val lineNoBullet = lastLine.replaceFirst(BULLET_STAR_REGEX, "")
         val unescapedStars = UNESCAPED_STAR_REGEX.findAll(lineNoBullet).count()
         if (unescapedStars % 2 == 1) return true
