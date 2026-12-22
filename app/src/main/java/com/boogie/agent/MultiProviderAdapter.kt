@@ -29,7 +29,7 @@ data class ProviderStreamResult(
 )
 
 object MultiProviderAdapter {
-    private val visionDisabledKeys = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    internal val visionDisabledKeys = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private const val VISION_DISABLED_COOLDOWN_MS = 1_800_000L
 
     private val noTemperatureModels = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
@@ -60,11 +60,11 @@ object MultiProviderAdapter {
         } catch (_: Exception) {}
     }
 
-    private fun providerScopeKey(provider: AiProvider, baseUrl: String): String {
+    internal fun providerScopeKey(provider: AiProvider, baseUrl: String): String {
         return if (provider == AiProvider.CUSTOM) "custom|${baseUrl.lowercase()}" else provider.id
     }
 
-    private fun modelCacheKey(provScope: String, model: String): String = "$provScope|$model"
+    internal fun modelCacheKey(provScope: String, model: String): String = "$provScope|$model"
 
     private fun isNonChatModel(model: String): Boolean {
         val low = model.lowercase()

@@ -5,6 +5,8 @@ import okhttp3.Request
 import org.json.JSONObject
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import kotlin.math.ln
+import kotlin.math.roundToInt
 
 object ModelScanner {
     private val client = GeminiKeyValidator.sharedHttpClient.newBuilder()
@@ -14,13 +16,51 @@ object ModelScanner {
         .build()
 
     private val TINY_MODEL_REGEX = Regex("""(?:^|[-_/:])(?:0\.\d+b|[1-4](?:\.\d+)?b)(?:$|[-_/:])""")
-    private val LARGE_MODEL_REGEX = Regex("""(?:^|[-_/:])(?:[2-9]\d|\d{3,})b(?:$|[-_/:])""")
-    private val DATE_SUFFIX_REGEX = Regex("""-\d{4}-\d{2}-\d{2}$""")
+    private val DATE_SUFFIX_REGEX = Regex("""-\d{4}-\d{2}-\d{2}(?=$|[-_/:])""")
+    private val DATE_8_REGEX = Regex("""-\d{8}(?=$|[-_/:])""")
+    private val PARAM_B_REGEX = Regex("""(?:^|[-_/:])(\d+(?:\.\d+)?)b(?:$|[-_/:])""")
+
+    private val TOK_PRO = Regex("""(?:^|[-_/.:\s])pro(?:$|[-_/.:\s])""")
+    private val TOK_MINI = Regex("""(?:^|[-_/.:\s])mini(?:$|[-_/.:\s])""")
+    private val TOK_LITE = Regex("""(?:^|[-_/.:\s])lite(?:$|[-_/.:\s])""")
+    private val TOK_NANO = Regex("""(?:^|[-_/.:\s])nano(?:$|[-_/.:\s])""")
+    private val TOK_FLASH = Regex("""(?:^|[-_/.:\s])flash(?:$|[-_/.:\s])""")
+    private val TOK_SOL = Regex("""(?:^|[-_/.:\s])sol(?:$|[-_/.:\s])""")
+    private val TOK_LUNA = Regex("""(?:^|[-_/.:\s])luna(?:$|[-_/.:\s])""")
+    private val TOK_ASTRA = Regex("""(?:^|[-_/.:\s])astra(?:$|[-_/.:\s])""")
+    private val TOK_MAX = Regex("""(?:^|[-_/.:\s])max(?:$|[-_/.:\s])""")
+    private val TOK_PLUS = Regex("""(?:^|[-_/.:\s])plus(?:$|[-_/.:\s])""")
+    private val TOK_LARGE = Regex("""(?:^|[-_/.:\s])large(?:$|[-_/.:\s])""")
+    private val TOK_MEDIUM = Regex("""(?:^|[-_/.:\s])medium(?:$|[-_/.:\s])""")
+    private val TOK_SMALL = Regex("""(?:^|[-_/.:\s])small(?:$|[-_/.:\s])""")
+    private val TOK_SUPER = Regex("""(?:^|[-_/.:\s])super(?:$|[-_/.:\s])""")
+    private val TOK_ULTRA = Regex("""(?:^|[-_/.:\s])ultra(?:$|[-_/.:\s])""")
+    private val TOK_INSTANT = Regex("""(?:^|[-_/.:\s])instant(?:$|[-_/.:\s])""")
+    private val TOK_TURBO = Regex("""(?:^|[-_/.:\s])turbo(?:$|[-_/.:\s])""")
+    private val TOK_O_SERIES = Regex("""(?:^|[-_/.])o[134](?:$|[-_/.:])""")
+    private val TOK_R1 = Regex("""(?:^|[-_/.])r1(?:$|[-_/.:])""")
+    private val TOK_EXP = Regex("""(?:^|[-_/.])exp(?:$|[-_/.])""")
+    private val FREE_SUFFIX_REGEX = Regex(""":free$""")
+
+    private val CLAUDE_VER_REGEX = Regex("""(?:opus|sonnet|haiku)[-_](\d+)(?:[-.](\d{1,2}))?(?!\d|b)""")
+    private val VERSION_PATTERNS = listOf(
+        Regex("""(?:gpt|chatgpt)[-_]?(\d+)(?:\.(\d{1,2}))?(?!\d|b)"""),
+        Regex("""(?:claude|sonnet|opus|haiku)[-_](\d+)(?:[-.](\d{1,2}))?(?!\d|b)"""),
+        Regex("""gemini[-_](\d+)(?:\.(\d{1,2}))?(?!\d|b)"""),
+        Regex("""nemotron[-_](\d+)(?:\.(\d{1,2}))?(?!\d|b)"""),
+        Regex("""deepseek[-_]v?(\d+)(?:\.(\d{1,2}))?(?!\d|b)"""),
+        Regex("""llama[-_](\d+)(?:\.(\d{1,2}))?(?!\d|b)"""),
+        Regex("""qwen[-_]?(\d+)(?:\.(\d{1,2}))?(?!\d|b)"""),
+        Regex("""glm[-_](\d+)(?:\.(\d{1,2}))?(?!\d|b)"""),
+        Regex("""kimi[-_]k?(\d+)(?:\.(\d{1,2}))?(?!\d|b)"""),
+        Regex("""gemma[-_](\d+)(?:\.(\d{1,2}))?(?!\d|b)"""),
+        Regex("""(?:^|[-_/.])o([134])(?=$|[-_/.:])""")
+    )
 
     private fun sortModels(provider: AiProvider, found: List<String>): List<String> {
         return found.distinct()
-            .map { it to scoreModel(provider, it) }
-            .sortedWith(compareByDescending<Pair<String, Int>> { it.second }.thenBy { it.first })
+            .map { it to routingScore(provider, it) }
+            .sortedWith(compareByDescending<Pair<String, Int>> { it.second }.thenBy { it.first.lowercase() })
             .map { it.first }
     }
 
@@ -37,15 +77,16 @@ object ModelScanner {
         "riva", "flux", "sdxl", "stable-diffusion", "cosmos", "trellis", "clip", "deplot"
     )
 
+    fun isNonChatModel(name: String): Boolean {
+        val low = name.lowercase()
+        return excludedCommon.any { low.contains(it) } || isImageOnlyOpenAiModel(low)
+    }
+
     private fun isTinyModel(low: String): Boolean {
         return TINY_MODEL_REGEX.containsMatchIn(low) ||
             low.contains("lfm-") ||
             low.contains("smollm") ||
             low.contains("tinyllama")
-    }
-
-    private fun isLargeModel(low: String): Boolean {
-        return LARGE_MODEL_REGEX.containsMatchIn(low)
     }
 
     private fun isImageOnlyOpenAiModel(low: String): Boolean {
@@ -56,6 +97,171 @@ object ModelScanner {
             low.contains("midjourney") ||
             low.contains("ideogram") ||
             low.contains("recraft")
+    }
+
+    private fun extractVersion(base: String): Double {
+        val cleaned = DATE_SUFFIX_REGEX.replace(DATE_8_REGEX.replace(base, ""), "")
+        val cm = CLAUDE_VER_REGEX.find(cleaned)
+        if (cm != null) {
+            val maj = cm.groupValues[1].toIntOrNull() ?: 0
+            val mn = cm.groupValues.getOrNull(2)?.toIntOrNull() ?: 0
+            if (maj in 1..10 && mn in 0..20) return maj + mn / 10.0
+        }
+        for ((idx, pat) in VERSION_PATTERNS.withIndex()) {
+            val m = pat.find(cleaned) ?: continue
+            if (idx == VERSION_PATTERNS.lastIndex) {
+                return (m.groupValues[1].toIntOrNull() ?: 0).toDouble()
+            }
+            val maj = m.groupValues[1].toIntOrNull() ?: 0
+            val mn = m.groupValues.getOrNull(2)?.toIntOrNull() ?: 0
+            if (maj in 1..10 && mn in 0..20) return maj + mn / 10.0
+        }
+        return 0.0
+    }
+
+    /**
+     * Эвристическая оценка «ума» модели (выше = умнее/мощнее).
+     * Используется для сортировки внутри групп доступности в ModelPickerDialog и внутри тиров маршрутизации.
+     */
+    fun intelligenceScore(provider: AiProvider, name: String): Int {
+        val low = name.trim().lowercase()
+        if (low.isEmpty() || isNonChatModel(low)) return -1000
+        if (low == "openrouter/auto") return 420
+        if (low == "openrouter/free") return 290
+
+        val short = low.substringAfterLast('/')
+        val base = FREE_SUFFIX_REGEX.replace(short, "")
+        var score = 0
+
+        val hasLite = TOK_LITE.containsMatchIn(base)
+        val hasNano = TOK_NANO.containsMatchIn(base) || TOK_INSTANT.containsMatchIn(base) || base.contains("tiny")
+        val hasMini = TOK_MINI.containsMatchIn(base)
+        val hasFlash = TOK_FLASH.containsMatchIn(base)
+        val hasHaiku = base.contains("haiku")
+        val hasOpus = base.contains("opus")
+        val hasSonnet = base.contains("sonnet")
+        val hasUltra = TOK_ULTRA.containsMatchIn(base)
+        val hasAstra = TOK_ASTRA.containsMatchIn(base)
+        val hasPro = TOK_PRO.containsMatchIn(base)
+        val hasMax = TOK_MAX.containsMatchIn(base)
+        val hasPlus = TOK_PLUS.containsMatchIn(base)
+        val hasHydrogen = base.contains("hydrogen")
+        val hasSuper = TOK_SUPER.containsMatchIn(base)
+        val hasLarge = TOK_LARGE.containsMatchIn(base)
+        val hasMedium = TOK_MEDIUM.containsMatchIn(base)
+        val hasSmall = TOK_SMALL.containsMatchIn(base)
+        val hasSol = TOK_SOL.containsMatchIn(base)
+        val hasLuna = TOK_LUNA.containsMatchIn(base)
+        val isOSeries = TOK_O_SERIES.containsMatchIn(base)
+        val isR1OrReasoner = base.contains("reasoner") || TOK_R1.containsMatchIn(base)
+        val isReasoning = isR1OrReasoner || base.contains("reasoning") || base.contains("thinking")
+        val isMinistral = base.contains("ministral")
+
+        // 1. Базовый тир класса модели
+        score += when {
+            hasUltra || hasAstra || hasOpus -> 340
+            hasPro || hasMax -> 290
+            isOSeries && !hasMini && !hasNano -> 300
+            isR1OrReasoner -> 285
+            hasLarge || hasSonnet || hasPlus -> 265
+            hasHydrogen -> 268
+            hasSuper || hasMedium || base.contains("maverick") -> 240
+            hasSol -> 230
+            base.contains("codestral") -> 210
+            hasLite -> 105
+            hasNano -> 80
+            hasMini -> 145
+            hasFlash -> 185
+            isMinistral -> 130
+            hasSmall -> 175
+            hasHaiku -> 155
+            base.contains("lightning") -> 150
+            hasLuna || base.contains("scout") || base.contains("versatile") -> 180
+            TOK_TURBO.containsMatchIn(base) -> 140
+            else -> 225
+        }
+
+        // Бонус за reasoning-версии (например, o4-mini, nemotron-...-reasoning)
+        if (isReasoning && !(isOSeries && !hasMini && !hasNano) && !isR1OrReasoner) {
+            score += 30
+        }
+
+        // 2. Версия поколения (6.3 > 6.2 > 6 > 5.6 > 4.5 > 4 > 3.8 > 2.5)
+        val ver = extractVersion(base)
+        score += when {
+            ver > 0.0 -> (ver * 22.0).roundToInt()
+            base == "gemini-flash-latest" -> (3.8 * 22.0).roundToInt() + 2
+            base == "gemini-flash-lite-latest" -> (3.5 * 22.0).roundToInt() + 2
+            base == "deepseek-reasoner" -> (3.2 * 22.0).roundToInt() + 10
+            base == "deepseek-chat" -> (3.2 * 22.0).roundToInt()
+            base == "mistral-large-latest" -> 70
+            base == "mistral-medium-latest" -> 70
+            base == "mistral-small-latest" -> 70
+            base.endsWith("-latest") -> 65
+            else -> 0
+        }
+
+        // Поправка на флагманские семейства
+        if (base.contains("claude-") || base.contains("gpt-6") || base.contains("gpt-5")) {
+            score += 15
+        } else if (base.contains("deepseek") && (base.contains("v3") || base.contains("v4") || base.contains("r1") || base.contains("chat") || base.contains("reasoner"))) {
+            score += 10
+        }
+
+        // 3. Размер параметров (пропуская активные параметры MoE вроде -a12b, -a55b)
+        val pm = PARAM_B_REGEX.find(base)
+        if (pm != null) {
+            val params = pm.groupValues[1].toDoubleOrNull() ?: 0.0
+            if (params <= 4.5) {
+                score -= 140
+            } else if (!isMinistral) {
+                score += (ln(params + 1.0) * 14.0).roundToInt()
+            } else {
+                score += (ln(params + 1.0) * 6.0).roundToInt()
+            }
+        }
+        if (isTinyModel(base) && pm == null) {
+            score -= 180
+        }
+
+        // 4. Небольшие штрафы / тай-брейкеры
+        if (base.endsWith("-cli") || base.contains("-cli-")) score -= 300
+        if (base.contains("preview") || TOK_EXP.containsMatchIn(base)) score -= 3
+        if (DATE_8_REGEX.containsMatchIn(base) || DATE_SUFFIX_REGEX.containsMatchIn(base)) score -= 4
+        if (base.contains("vision") || base.contains("-vl") || base.contains("omni")) score += 4
+
+        return score
+    }
+
+    /**
+     * Сортировка для сохранения в scannedModels (используется в авто-маршрутизации).
+     * На OpenRouter/Custom сохраняет приоритет :free моделей, чтобы $0-ключи не ловили 402 на платных,
+     * а внутри каждой группы сортирует от самой умной к простой.
+     */
+    private fun routingScore(provider: AiProvider, name: String): Int {
+        val low = name.trim().lowercase()
+        val intel = intelligenceScore(provider, name)
+        if (intel <= -1000) return intel
+        return when (provider) {
+            AiProvider.OPENROUTER -> when {
+                low == "openrouter/free" -> 10_000
+                low.endsWith(":free") -> 5_000 + intel
+                low == "openrouter/auto" -> 2_500
+                else -> intel
+            }
+            AiProvider.CUSTOM -> when {
+                low == "openrouter/free" -> 10_000
+                low.endsWith(":free") -> 5_000 + intel
+                else -> intel
+            }
+            AiProvider.GEMINI -> {
+                var r = intel
+                if (low.contains("preview") || TOK_EXP.containsMatchIn(low)) r -= 20
+                if (low.contains("lite")) r -= 40
+                r
+            }
+            else -> intel
+        }
     }
 
     fun scanCustomEndpointAsync(
@@ -109,9 +315,7 @@ object ModelScanner {
                     for (i in 0 until arr.length()) {
                         val id = arr.optJSONObject(i)?.optString("id", "")?.trim().orEmpty()
                         if (id.isEmpty()) continue
-                        val low = id.lowercase()
-                        if (excludedCommon.any { low.contains(it) }) continue
-                        if (isImageOnlyOpenAiModel(low)) continue
+                        if (isNonChatModel(id)) continue
                         found.add(id)
                     }
                     val sorted = sortModels(AiProvider.CUSTOM, found).take(60)
@@ -268,8 +472,7 @@ object ModelScanner {
                         val id = m.optString("id", "").trim()
                         if (id.isEmpty()) continue
                         val low = id.lowercase()
-                        if (excludedCommon.any { low.contains(it) }) continue
-                        if (isImageOnlyOpenAiModel(low)) continue
+                        if (isNonChatModel(id)) continue
                         if (provider == AiProvider.OPENAI) {
                             val okPrefix = low.startsWith("gpt-") || low.startsWith("o1") ||
                                 low.startsWith("o3") || low.startsWith("o4") || low.startsWith("chatgpt-")
@@ -364,111 +567,5 @@ object ModelScanner {
             }
         }
         onResult(emptyList(), lastErr)
-    }
-
-    private fun scoreModel(provider: AiProvider, name: String): Int {
-        val low = name.lowercase()
-        var score = 0
-        when (provider) {
-            AiProvider.GEMINI -> {
-                if (low == "gemini-flash-latest") score += 120
-                if (low == "gemini-flash-lite-latest") score += 115
-                if (low.contains("3.8")) score += 100
-                else if (low.contains("3.7")) score += 95
-                else if (low.contains("3.6")) score += 90
-                else if (low.contains("3.5")) score += 85
-                else if (low.contains("3.1") || low.contains("3.0") || low.contains("3-")) score += 80
-                else if (low.contains("2.5")) score += 60
-                else if (low.contains("2.0")) score += 40
-                if (low.contains("flash")) score += 20
-                if (low.contains("lite")) score += 10
-                if (low.contains("pro")) score += 5
-                if (low.contains("preview") || low.contains("exp")) score -= 15
-                if (low.contains("image")) score -= 40
-            }
-            AiProvider.GROQ -> {
-                if (low.contains("llama-4")) score += 100
-                else if (low.contains("gpt-oss")) score += 95
-                else if (low.contains("llama-3.3")) score += 90
-                else if (low.contains("qwen3") || low.contains("qwen-3")) score += 85
-                else if (low.contains("llama-3.1")) score += 70
-                if (low.contains("70b") || low.contains("120b") || low.contains("scout") || low.contains("maverick")) score += 20
-                if (low.contains("versatile") || low.contains("instant")) score += 10
-            }
-            AiProvider.MISTRAL -> {
-                if (low == "mistral-small-latest") score += 120
-                else if (low == "mistral-medium-latest") score += 115
-                else if (low == "mistral-large-latest") score += 110
-                else if (low == "ministral-8b-latest") score += 100
-                else if (low == "ministral-14b-latest") score += 98
-                else if (low == "codestral-latest") score += 90
-                if (low.endsWith("-latest")) score += 30
-                if (low.contains("mistral-large") || low.contains("mistral-medium") || low.contains("mistral-small")) score += 20
-            }
-            AiProvider.NVIDIA -> {
-                if (low.contains("nemotron-3.5")) score += 130
-                else if (low.contains("nemotron-3")) score += 115
-                else if (low.contains("deepseek")) score += 110
-                else if (low.contains("kimi") || low.contains("glm")) score += 105
-                else if (low.contains("qwen3") || low.contains("qwen-3") || low.contains("qwen2.5")) score += 100
-                else if (low.contains("llama-4")) score += 95
-                else if (low.contains("llama-3.3")) score += 90
-                else if (low.contains("gemma")) score += 85
-                if (low.contains("-vl") || low.contains("vision") || low.contains("omni")) score += 20
-                if (low.contains("super") || low.contains("lightning") || low.contains("instruct")) score += 10
-            }
-            AiProvider.OPENROUTER -> {
-                if (low == "openrouter/free") score += 1000
-                else if (low.endsWith(":free")) {
-                    score += 500
-                    if (low.contains("nemotron") || low.contains("gemma") || low.contains("deepseek")) score += 40
-                    if (low.contains("vl") || low.contains("vision") || low.contains("flash")) score += 25
-                    if (low.contains("qwen") || low.contains("llama-4")) score += 20
-                    if (isLargeModel(low)) score += 25
-                    if (isTinyModel(low)) score -= 300
-                } else if (low == "openrouter/auto") {
-                    score += 220
-                } else {
-                    if (low.startsWith("anthropic/claude")) score += 150
-                    else if (low.startsWith("openai/gpt-")) score += 140
-                    else if (low.startsWith("google/gemini")) score += 135
-                    else if (low.startsWith("deepseek/")) score += 130
-                    if (low.contains("flash") || low.contains("mini") || low.contains("sonnet")) score += 15
-                }
-            }
-            AiProvider.CUSTOM -> {
-                if (low == "openrouter/free") score += 1000
-                else if (low.endsWith(":free")) score += 500
-                if (low.contains("deepseek") || low.contains("qwen") || low.contains("gemma") || low.contains("nemotron") || low.contains("llama-4") || low.contains("llama-3.3") || low.contains("glm")) score += 60
-                if (low.contains("gemini") || low.contains("claude") || low.contains("gpt-")) score += 40
-                if (isLargeModel(low)) score += 35
-                if (low.contains("flash") || low.contains("mini") || low.contains("chat") || low.contains("instruct")) score += 20
-                if (isTinyModel(low)) score -= 300
-                if (low.endsWith("-cli") || low.contains("-cli-")) score -= 200
-            }
-            AiProvider.DEEPSEEK -> {
-                if (low == "deepseek-chat") score += 100
-                if (low == "deepseek-reasoner") score += 90
-            }
-            AiProvider.OPENAI -> {
-                if (low.startsWith("gpt-5")) score += 110
-                else if (low.startsWith("gpt-4.1")) score += 100
-                else if (low.startsWith("gpt-4o")) score += 90
-                else if (low.startsWith("o4") || low.startsWith("o3")) score += 80
-                if (low.contains("mini")) score += 15
-                if (low.contains("nano")) score += 5
-                if (DATE_SUFFIX_REGEX.containsMatchIn(low)) score -= 10
-            }
-            AiProvider.CLAUDE -> {
-                if (low.contains("4-5") || low.contains("4.5")) score += 110
-                else if (low.contains("claude-4") || low.contains("sonnet-4") || low.contains("opus-4")) score += 100
-                else if (low.contains("3-7")) score += 90
-                else if (low.contains("3-5")) score += 80
-                if (low.contains("sonnet")) score += 20
-                if (low.contains("haiku")) score += 12
-                if (low.contains("opus")) score += 8
-            }
-        }
-        return score
     }
 }

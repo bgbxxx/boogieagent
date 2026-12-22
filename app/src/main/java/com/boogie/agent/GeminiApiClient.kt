@@ -561,6 +561,7 @@ $chatStyleRule
                         }
 
                         modelBlockedUntilMs.remove("gemini|$model")
+                        ModelAvailabilityTester.recordPassiveOk("gemini", model, durMs)
                         AgentState.lastUsedModel = "Gemini/$effectiveModel"
                         return@withContext Result.success(parseAndApplyAgentResponse(textResponse))
                     }

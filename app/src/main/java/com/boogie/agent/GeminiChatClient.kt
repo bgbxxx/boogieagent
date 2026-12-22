@@ -1061,6 +1061,7 @@ object GeminiChatClient {
 
                             modelOverloadedUntilMs.remove(model)
                             GeminiApiClient.modelBlockedUntilMs.remove("gemini|$model")
+                            ModelAvailabilityTester.recordPassiveOk("gemini", model, 0L)
                             if (model != primaryModel) {
                                 log("[CHAT-FALLBACK] Ответ от $effModel (основная $primaryModel сохранена)")
                             }

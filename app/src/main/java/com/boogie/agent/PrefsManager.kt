@@ -387,6 +387,37 @@ class PrefsManager(context: Context) {
         }
     }
 
+    private fun pinnedKey(provider: AiProvider, customEndpointId: String): String {
+        val scope = if (provider == AiProvider.CUSTOM) {
+            val cid = customEndpointId.ifBlank { getActiveCustomEndpoint()?.id.orEmpty() }
+            "custom_$cid"
+        } else {
+            provider.id
+        }
+        return "pinned_models_$scope"
+    }
+
+    fun getPinnedModels(provider: AiProvider, customEndpointId: String = ""): Set<String> {
+        val raw = prefs.getString(pinnedKey(provider, customEndpointId), "") ?: ""
+        return raw.split("\n").map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+    }
+
+    fun togglePinnedModel(provider: AiProvider, model: String, customEndpointId: String = ""): Boolean {
+        val key = pinnedKey(provider, customEndpointId)
+        val clean = model.trim()
+        if (clean.isEmpty()) return false
+        val current = (prefs.getString(key, "") ?: "").split("\n").map { it.trim() }.filter { it.isNotEmpty() }.toMutableList()
+        val nowPinned = if (clean in current) {
+            current.removeAll { it == clean }
+            false
+        } else {
+            current.add(clean)
+            true
+        }
+        prefs.edit().putString(key, current.joinToString("\n")).apply()
+        return nowPinned
+    }
+
     var thinkingMode: String
         get() = prefs.getString("thinking_mode", "auto") ?: "auto"
         set(value) = prefs.edit().putString("thinking_mode", value).apply()
