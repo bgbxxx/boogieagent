@@ -346,6 +346,7 @@ object MultiProviderAdapter {
                             return@use
                         }
 
+                        val ttfbMs = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
                         consecutiveGatewayErrors = 0
                         GeminiApiClient.overloadedUntilMs.remove(modelSlot)
                         GeminiApiClient.modelBlockedUntilMs.remove(modelSlot)
@@ -426,6 +427,7 @@ object MultiProviderAdapter {
 
                         val finalRaw = acc.toString().trim()
                         if (finalRaw.isNotEmpty()) {
+                            ModelAvailabilityTester.recordPassiveOk(provScope, model, ttfbMs)
                             val sseCutShort = streamReadInterrupted || (gotSse && !sawDone && lastFinishReason.isEmpty() && finalRaw.length >= 600)
                             val usedFallback = modelIdx > 0 ||
                                 (prefs.modelSelectionMode == "manual" && !model.equals(primaryExpected, ignoreCase = true))
@@ -760,6 +762,7 @@ object MultiProviderAdapter {
                                 )
                             }
                             if (rawAnswer.isNotEmpty()) {
+                                ModelAvailabilityTester.recordPassiveOk(provScope, model, durMs)
                                 AgentState.lastUsedModel = "$provLabel/$model"
                                 return@withContext Result.success(rawAnswer)
                             }

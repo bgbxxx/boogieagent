@@ -3840,77 +3840,246 @@ class AgentAccessibilityService : AccessibilityService() {
             (goalL.contains("жди от") || goalL.contains("жди ответ") ||
                 goalL.contains("дождись") || goalL.contains("как ответит") || goalL.contains("когда ответит"))
 
-        val priorityNodes = mutableListOf<AccessibilityNodeInfo>()
-        val textNodes = mutableListOf<AccessibilityNodeInfo>()
-        collectNodes(root, priorityNodes, textNodes, 0, hideOldChatText)
+        val (realSw, realSh) = getRealScreenSize()
+        val screenBounds = Rect(0, 0, realSw.coerceAtLeast(1080), realSh.coerceAtLeast(1920))
+        val priorityCandidates = mutableListOf<DumpCandidate>()
+        val textCandidates = mutableListOf<DumpCandidate>()
+        collectDumpCandidates(root, priorityCandidates, textCandidates, 0, hideOldChatText, screenBounds)
 
         val minInputTop = if (winRect.height() > 0) winRect.top + (winRect.height() * 0.55f).toInt() else 1200
-        val hasBottomChatInput = priorityNodes.any { n ->
-            if (!n.isEditable) return@any false
-            val r = Rect()
-            n.getBoundsInScreen(r)
-            r.top > minInputTop
-        }
-        val elements = JSONArray()
-        val ordered = (priorityNodes + textNodes).take(80)
-        for (node in ordered) {
-            val rect = Rect()
-            node.getBoundsInScreen(rect)
-            if (rect.width() <= 0 || rect.height() <= 0) continue
+        val hasBottomChatInput = priorityCandidates.any { it.isEditable && it.rect.top > minInputTop }
 
-            val text = node.text?.toString()?.trim() ?: ""
-            val desc = node.contentDescription?.toString()?.trim() ?: ""
-            if (text.length >= 2 && !node.isEditable) informativeTextCount++
-            val isBlindRow = !hasBottomChatInput && text.isEmpty() && desc.isEmpty() && node.childCount == 0 && rect.width() > 500 && rect.height() in 105..480 && rect.top in 270..1300
-            if (isBlindRow) hasBlindListRows = true
+        val combined = ArrayList<DumpCandidate>(priorityCandidates.size + textCandidates.size)
+        for (cand in priorityCandidates) {
+            if (cand.isBlindRow && hasBottomChatInput) continue
+            combined.add(cand)
+        }
+        for (cand in textCandidates) {
+            combined.add(cand)
+        }
+
+        // Пространственная дедупликация: убираем дубли с тем же текстом/описанием рядом (<=22px)
+        val deduped = ArrayList<DumpCandidate>(combined.size)
+        for (cand in combined) {
+            val cx = cand.rect.centerX()
+            val cy = cand.rect.centerY()
+            val cKey = (cand.text.lowercase() + "|" + cand.desc.lowercase())
+            val dupIdx = deduped.indexOfFirst { ex ->
+                val dx = kotlin.math.abs(ex.rect.centerX() - cx)
+                val dy = kotlin.math.abs(ex.rect.centerY() - cy)
+                if (cand.text.isEmpty() && cand.desc.isEmpty()) {
+                    ex.text.isEmpty() && ex.desc.isEmpty() && ex.isBlindRow == cand.isBlindRow &&
+                        ex.isEditable == cand.isEditable && ex.isCheckable == cand.isCheckable &&
+                        dx <= 16 && dy <= 16
+                } else {
+                    (ex.text.lowercase() + "|" + ex.desc.lowercase()) == cKey &&
+                        ex.isEditable == cand.isEditable && ex.isCheckable == cand.isCheckable &&
+                        dx <= 22 && dy <= 22
+                }
+            }
+            if (dupIdx >= 0) {
+                val ex = deduped[dupIdx]
+                val candScore = (if (cand.isEditable) 8 else 0) + (if (cand.isCheckable) 4 else 0) + (if (cand.isClickable) 2 else 0)
+                val exScore = (if (ex.isEditable) 8 else 0) + (if (ex.isCheckable) 4 else 0) + (if (ex.isClickable) 2 else 0)
+                val candArea = cand.rect.width().toLong() * cand.rect.height().toLong()
+                val exArea = ex.rect.width().toLong() * ex.rect.height().toLong()
+                if (candScore > exScore || (candScore == exScore && candArea < exArea)) {
+                    deduped[dupIdx] = cand
+                }
+            } else {
+                deduped.add(cand)
+            }
+        }
+
+        // Оставляем до 65 наиболее полезных узлов и сортируем сверху вниз / слева направо
+        val selected = deduped.take(65).sortedWith(
+            compareBy<DumpCandidate> { it.rect.centerY() / 24 }.thenBy { it.rect.centerX() }
+        )
+
+        val elements = JSONArray()
+        for (cand in selected) {
+            if (cand.informativePieces > 0 && !cand.isEditable) {
+                informativeTextCount += cand.informativePieces
+            }
+            if (cand.isBlindRow) hasBlindListRows = true
             val id = "n${elements.length() + 1}"
-            nodeMap[id] = node
+            nodeMap[id] = cand.node
 
             val obj = JSONObject().apply {
                 put("i", id)
-                if (text.isNotEmpty()) put("t", text.take(110))
-                if (desc.isNotEmpty()) put("d", desc.take(75)) else if (isBlindRow) put("d", "list_row")
-                if (node.isClickable || node.parent?.isClickable == true || isBlindRow) put("c", 1)
-                if (node.isEditable) put("e", 1)
-                if (node.isCheckable) put("k", node.isChecked)
-                put("x", rect.centerX())
-                put("y", rect.centerY())
+                if (cand.text.isNotEmpty()) put("t", cand.text)
+                if (cand.desc.isNotEmpty()) put("d", cand.desc) else if (cand.isBlindRow) put("d", "list_row")
+                if (cand.isClickable || cand.isBlindRow) put("c", 1)
+                if (cand.isEditable) put("e", 1)
+                if (cand.isCheckable) put("k", cand.isChecked)
+                put("x", cand.rect.centerX())
+                put("y", cand.rect.centerY())
             }
             elements.put(obj)
         }
         return Pair(elements.toString(), elements.length())
     }
 
-    private fun collectNodes(
+    private data class DumpCandidate(
+        val node: AccessibilityNodeInfo,
+        val rect: Rect,
+        val text: String,
+        val desc: String,
+        val isClickable: Boolean,
+        val isEditable: Boolean,
+        val isCheckable: Boolean,
+        val isChecked: Boolean,
+        val isBlindRow: Boolean,
+        val informativePieces: Int
+    )
+
+    private fun compactUiStr(raw: String?, maxLen: Int): String {
+        if (raw.isNullOrBlank()) return ""
+        val norm = raw.replace('\n', ' ').replace('\r', ' ').replace(diffWsRegex, " ").trim()
+        if (norm.length <= maxLen) return norm
+        val head = (maxLen * 0.72f).toInt().coerceAtLeast(16)
+        val tail = (maxLen - head - 1).coerceAtLeast(8)
+        return norm.take(head).trimEnd() + "…" + norm.takeLast(tail).trimStart()
+    }
+
+    private fun mergeRedundantTextAndDesc(rawText: String, rawDesc: String, isEditable: Boolean): Pair<String, String> {
+        val t = compactUiStr(rawText, 95)
+        val d = compactUiStr(rawDesc, 64)
+        if (t.isEmpty() || d.isEmpty()) return Pair(t, d)
+        val tl = t.lowercase()
+        val dl = d.lowercase()
+        if (tl == dl || tl.contains(dl)) return Pair(t, "")
+        if (!isEditable && dl.contains(tl) && d.length <= 95) return Pair(d, "")
+        return Pair(t, d)
+    }
+
+    private fun tryMergeAtomicClickableCard(
+        node: AccessibilityNodeInfo,
+        rect: Rect,
+        screenBounds: Rect
+    ): Pair<String, Int>? {
+        if (!node.isClickable || node.isEditable || node.isCheckable || node.childCount == 0) return null
+        val sw = screenBounds.width().coerceAtLeast(1)
+        val sh = screenBounds.height().coerceAtLeast(1)
+        if (rect.height() > (sh * 0.28f).toInt()) return null
+        if (rect.width().toLong() * rect.height().toLong() > sw.toLong() * sh.toLong() * 35L / 100L) return null
+
+        val parts = LinkedHashSet<String>()
+        var visited = 0
+        var hasSeparateInteractive = false
+
+        fun walk(cur: AccessibilityNodeInfo?, d: Int) {
+            if (cur == null || hasSeparateInteractive || d > 5) return
+            if (++visited > 16) {
+                hasSeparateInteractive = true
+                return
+            }
+            if (!cur.isVisibleToUser) return
+            if (cur !== node && (cur.isClickable || cur.isEditable || cur.isCheckable)) {
+                hasSeparateInteractive = true
+                return
+            }
+            val t = compactUiStr(cur.text?.toString(), 70)
+            val desc = compactUiStr(cur.contentDescription?.toString(), 55)
+            val best = when {
+                t.isNotEmpty() && desc.isNotEmpty() -> if (desc.lowercase().contains(t.lowercase())) desc else t
+                t.isNotEmpty() -> t
+                else -> desc
+            }
+            if (best.isNotEmpty()) {
+                val bl = best.lowercase()
+                if (parts.none { it.lowercase() == bl || it.lowercase().contains(bl) }) {
+                    parts.add(best)
+                }
+            }
+            for (i in 0 until cur.childCount) {
+                walk(cur.getChild(i), d + 1)
+                if (hasSeparateInteractive) return
+            }
+        }
+
+        walk(node, 0)
+        if (hasSeparateInteractive || parts.isEmpty()) return null
+        val merged = compactUiStr(parts.joinToString(" · "), 95)
+        val pieces = parts.count { it.length >= 2 }.coerceAtLeast(if (merged.length >= 2) 1 else 0)
+        return Pair(merged, pieces)
+    }
+
+    private fun collectDumpCandidates(
         node: AccessibilityNodeInfo?,
-        priorityOut: MutableList<AccessibilityNodeInfo>,
-        textOut: MutableList<AccessibilityNodeInfo>,
+        priorityOut: MutableList<DumpCandidate>,
+        textOut: MutableList<DumpCandidate>,
         depth: Int,
-        hideOldChatText: Boolean
+        hideOldChatText: Boolean,
+        screenBounds: Rect
     ) {
         if (node == null || depth > 26 || !node.isVisibleToUser) return
-        val text = node.text?.toString()?.trim() ?: ""
-        val desc = node.contentDescription?.toString()?.trim() ?: ""
-        val isInteractive = node.isClickable || node.isEditable || node.isCheckable || node.parent?.isClickable == true
-
         val rect = Rect()
         node.getBoundsInScreen(rect)
-        val isBlindListRow = !isInteractive && text.isEmpty() && desc.isEmpty() &&
-                node.childCount == 0 && rect.width() > 500 && rect.height() in 105..480 && rect.top in 270..1300
+        if (rect.width() < 6 || rect.height() < 6 || !Rect.intersects(rect, screenBounds)) return
 
-        if (isInteractive || text.isNotEmpty() || desc.isNotEmpty() || isBlindListRow) {
-            if (rect.width() > 0 && rect.height() > 0) {
-                if (isBlindListRow) {
-                    if (priorityOut.size < 45) priorityOut.add(node)
-                } else if (isInteractive || desc.isNotEmpty() || rect.top < 260) {
-                    if (priorityOut.size < 45) priorityOut.add(node)
-                } else if (!hideOldChatText) {
-                    if (textOut.size < 50) textOut.add(node)
-                }
+        // Попытка схлопнуть атомарную кликабельную карточку (кнопка/строка списка + внутренние TextView) в 1 узел
+        val mergedCard = tryMergeAtomicClickableCard(node, rect, screenBounds)
+        if (mergedCard != null) {
+            if (priorityOut.size < 55) {
+                priorityOut.add(
+                    DumpCandidate(
+                        node = node,
+                        rect = rect,
+                        text = mergedCard.first,
+                        desc = "",
+                        isClickable = true,
+                        isEditable = false,
+                        isCheckable = false,
+                        isChecked = false,
+                        isBlindRow = false,
+                        informativePieces = mergedCard.second
+                    )
+                )
+            }
+            return
+        }
+
+        val rawText = node.text?.toString()?.trim() ?: ""
+        val rawDesc = node.contentDescription?.toString()?.trim() ?: ""
+        val (text, desc) = mergeRedundantTextAndDesc(rawText, rawDesc, node.isEditable)
+        val hasLabel = text.isNotEmpty() || desc.isNotEmpty()
+        val selfInteractive = node.isClickable || node.isEditable || node.isCheckable
+        val inheritedClick = hasLabel && node.parent?.isClickable == true
+        val isClickable = node.isClickable || inheritedClick
+        val isInteractive = selfInteractive || inheritedClick
+
+        val isBlindListRow = !selfInteractive && !hasLabel &&
+            node.childCount == 0 && rect.width() > 500 && rect.height() in 105..480 && rect.top in 270..1300
+
+        // Пустой контейнер-обёртка (clickable=true, без текста/описания, с дочерними узлами) пропускается — его дети будут собраны ниже
+        val isEmptyWrapperContainer = node.isClickable && !node.isEditable && !node.isCheckable &&
+            !hasLabel && node.childCount > 0 && !(rect.width() <= 180 && rect.height() <= 180 && node.childCount <= 2)
+        // Пустой не-редактируемый лист слишком большого размера — вероятно фон, а не иконка-кнопка
+        val isOversizedEmptyClickable = node.isClickable && !node.isEditable && !node.isCheckable &&
+            !hasLabel && !isBlindListRow && (rect.width() > 260 || rect.height() > 260)
+
+        if ((isInteractive || hasLabel || isBlindListRow) && !isEmptyWrapperContainer && !isOversizedEmptyClickable) {
+            val cand = DumpCandidate(
+                node = node,
+                rect = rect,
+                text = text,
+                desc = desc,
+                isClickable = isClickable,
+                isEditable = node.isEditable,
+                isCheckable = node.isCheckable,
+                isChecked = node.isChecked,
+                isBlindRow = isBlindListRow,
+                informativePieces = if (text.length >= 2 && !node.isEditable) 1 else 0
+            )
+            if (isBlindListRow || isInteractive || desc.isNotEmpty() || rect.top < 260) {
+                if (priorityOut.size < 55) priorityOut.add(cand)
+            } else if (!hideOldChatText) {
+                if (textOut.size < 45) textOut.add(cand)
             }
         }
         for (i in 0 until node.childCount) {
-            collectNodes(node.getChild(i), priorityOut, textOut, depth + 1, hideOldChatText)
+            collectDumpCandidates(node.getChild(i), priorityOut, textOut, depth + 1, hideOldChatText, screenBounds)
         }
     }
 

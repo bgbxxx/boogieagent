@@ -1033,7 +1033,7 @@ class MainActivity : AppCompatActivity() {
                     val cur = ChatHistoryStore.getOrCreateActiveSession(this@MainActivity, activeSessionId)
                     activeSessionId = cur.id
                     prefs.lastSessionId = activeSessionId
-                    if (activeLiveBodyTv == null && !isChatStreaming) renderSession(cur)
+                    if (activeLiveBodyTv == null && !isChatStreaming && attachedHubSessionId == null) renderSession(cur)
                     drawerController.refreshSessions(activeSessionId)
                 }
             }
@@ -1260,165 +1260,34 @@ class MainActivity : AppCompatActivity() {
             hasPlaceholderCard = false
         }
 
-        val headerTv: TextView
-        val bodyTv: TextView
-        val cardHooks: CardHooks?
         val initialProvLabel = prefs.getActiveProviderDisplayLabel()
         if (isReusing) {
             reuseCard!!.findViewWithTag<View>("gen_attachments_box")?.let { reuseCard.removeView(it) }
             reuseHooks?.resetBody?.invoke()
             reusedHeader!!.text = initialProvLabel
             reusedBody!!.text = ""
-            headerTv = reusedHeader
-            bodyTv = reusedBody
-            cardHooks = reuseHooks
-        } else {
-            if (appendUser) {
-                val savedUser = ChatHistoryStore.appendUserMessage(this, targetSessionId, prompt, attachments)
-                appendUserBubble(prompt, attachments, messageId = savedUser.id, timestamp = savedUser.timestamp)
-                drawerController.refreshSessions(targetSessionId)
-            }
-            val created = createAgentCardViews(initialProvLabel, "", showCopyLogs = true, isDirectChat = true)
-            headerTv = created.headerTv
-            bodyTv = created.bodyTv
-            cardHooks = created.hooks
+        } else if (appendUser) {
+            val savedUser = ChatHistoryStore.appendUserMessage(this, targetSessionId, prompt, attachments)
+            appendUserBubble(prompt, attachments, messageId = savedUser.id, timestamp = savedUser.timestamp)
+            drawerController.refreshSessions(targetSessionId)
         }
 
-        val tw = startTypewriter(bodyTv, showCursor = true)
-        isChatStreaming = true
-        animateModeToggle()
-        updateModeUi()
-
-        var lastStreamSnapshot = ""
-        activeChatJob = lifecycleScope.launch {
-            try {
-                val res = GeminiChatClient.streamReply(
-                    context = this@MainActivity,
-                    prefs = prefs,
-                    history = priorHistory,
-                    userPrompt = prompt,
-                    attachments = attachments,
-                    onDelta = { snapshot ->
-                        lastStreamSnapshot = snapshot
-                        if (activeSessionId == targetSessionId) {
-                            tw.updateTarget(snapshot)
-                        }
-                    }
-                )
-                val cardTitle = if (res.isError) "Ошибка ${res.providerName}" else res.providerName
-                val savedMsg = if (isReusing) {
-                    ChatHistoryStore.replaceLastAgentReport(
-                        context = this@MainActivity,
-                        sessionId = targetSessionId,
-                        header = cardTitle,
-                        body = res.reply,
-                        detailedLogs = res.detailedLogs,
-                        attachments = res.generatedAttachments,
-                        modelUsed = res.modelUsed,
-                        latencyMs = res.latencyMs,
-                        isFallback = res.isFallback,
-                        searchQueries = res.searchQueries
-                    )
-                } else {
-                    ChatHistoryStore.appendAgentReport(
-                        context = this@MainActivity,
-                        sessionId = targetSessionId,
-                        header = cardTitle,
-                        body = res.reply,
-                        detailedLogs = res.detailedLogs,
-                        attachments = res.generatedAttachments,
-                        modelUsed = res.modelUsed,
-                        latencyMs = res.latencyMs,
-                        isFallback = res.isFallback,
-                        searchQueries = res.searchQueries
-                    )
-                }
-                val replyMeta = MessageMeta(
-                    modelUsed = res.modelUsed,
-                    latencyMs = res.latencyMs,
-                    isFallback = res.isFallback,
-                    searchQueries = res.searchQueries
-                )
-                if (activeSessionId == targetSessionId) {
-                    headerTv.text = cardTitle
-                    cardHooks?.freezeLogs?.invoke(res.detailedLogs)
-                    cardHooks?.updateMeta?.invoke(replyMeta)
-                    savedMsg?.let { cardHooks?.bindMessageId?.invoke(it.id) }
-                    if (res.memoryApplied.isNotBlank()) {
-                        Toast.makeText(this@MainActivity, "Память: ${res.memoryApplied}", Toast.LENGTH_SHORT).show()
-                    }
-                    tw.updateTarget(res.reply)
-                    tw.finishAndAwait()
-                    if (!tw.wasCanceled && activeSessionId == targetSessionId) {
-                        cardHooks?.renderMarkdown?.invoke(res.reply)
-                        scrollToBottomIfNearEnd()
-                    }
-                    if (res.generatedAttachments.isNotEmpty()) {
-                        (bodyTv.parent as? LinearLayout)?.let { card ->
-                            attachGeneratedAttachmentsToCard(card, res.generatedAttachments)
-                        }
-                        scrollToBottom()
-                    }
-                    if (res.suggestSwitchToAgent && !res.isError) {
-                        (bodyTv.parent as? LinearLayout)?.let { card ->
-                            attachModeSwitchBar(
-                                card = card,
-                                targetIsAgent = true,
-                                promptToRun = res.suggestedAgentGoal.ifBlank { prompt },
-                                attachmentsToPass = attachments,
-                                cardHooks = cardHooks
-                            )
-                        }
-                    }
-                } else {
-                    tw.cancel()
-                }
-                drawerController.refreshSessions(activeSessionId)
-            } catch (_: kotlinx.coroutines.CancellationException) {
-                tw.cancel()
-                val partial = lastStreamSnapshot
-                    .replace(CloudRevealController.BREATHE_MARK_STR, "")
-                    .replace(CloudRevealController.DOTS_MARK_STR, "")
-                    .trim()
-                val isOnlyStatus = partial == "Ищу в интернете…" || partial == "•••"
-                val hasRealPartial = partial.isNotEmpty() && !isOnlyStatus
-                val stoppedBody = if (hasRealPartial) "$partial\n\n(остановлено)" else "(Генерация остановлена)"
-                val liveLogs = GeminiChatClient.getLiveLogSnapshot()
-                val savedStopped = if (isReusing) {
-                    ChatHistoryStore.replaceLastAgentReport(
-                        context = this@MainActivity,
-                        sessionId = targetSessionId,
-                        header = initialProvLabel,
-                        body = stoppedBody,
-                        detailedLogs = liveLogs
-                    )
-                } else {
-                    ChatHistoryStore.appendAgentReport(
-                        context = this@MainActivity,
-                        sessionId = targetSessionId,
-                        header = initialProvLabel,
-                        body = stoppedBody,
-                        detailedLogs = liveLogs
-                    )
-                }
-                if (!isFinishing && !isDestroyed && activeSessionId == targetSessionId) {
-                    if (hasRealPartial) {
-                        cardHooks?.renderMarkdown?.invoke(stoppedBody)
-                    } else {
-                        bodyTv.text = stoppedBody
-                    }
-                    cardHooks?.freezeLogs?.invoke(liveLogs)
-                    savedStopped?.let { cardHooks?.bindMessageId?.invoke(it.id) }
-                    drawerController.refreshSessions(activeSessionId)
-                }
-            } finally {
-                activeChatJob = null
-                val wasStreaming = isChatStreaming
-                isChatStreaming = false
-                if (wasStreaming) animateModeToggle()
-                updateModeUi()
-            }
-        }
+        ChatStreamHub.startStream(
+            appContext = applicationContext,
+            sessionId = targetSessionId,
+            priorHistory = priorHistory,
+            promptForModel = prompt,
+            userDisplayPrompt = prompt,
+            attachments = attachments,
+            initialHeader = initialProvLabel,
+            replaceLastReport = isReusing,
+            includeModelInHeader = false
+        )
+        attachHubStreamIfActive(
+            sessionId = targetSessionId,
+            reuseCard = if (isReusing) reuseCard else null,
+            reuseHooks = if (isReusing) reuseHooks else null
+        )
     }
 
     private fun updateRunBtnAppearance() {
@@ -1459,7 +1328,11 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun attachHubStreamIfActive(sessionId: String) {
+    private fun attachHubStreamIfActive(
+        sessionId: String,
+        reuseCard: LinearLayout? = null,
+        reuseHooks: CardHooks? = null
+    ) {
         if (sessionId.isBlank() || activeSessionId != sessionId) return
         if (attachedHubSessionId == sessionId && attachedHubCollector?.isActive == true) return
         val flow = ChatStreamHub.getStreamFlow(sessionId) ?: return
@@ -1481,12 +1354,19 @@ class MainActivity : AppCompatActivity() {
             hasPlaceholderCard = false
         }
         isChatMode = true
-        val created = createAgentCardViews(
-            initial.header.ifBlank { prefs.getActiveProviderDisplayLabel() },
-            "",
-            showCopyLogs = true,
-            isDirectChat = true
-        )
+        val reusedHeader = reuseCard?.getChildAt(0) as? TextView
+        val reusedBody = reuseCard?.getChildAt(1) as? TextView
+        val isReusingCard = reuseCard != null && reusedHeader != null && reusedBody != null
+        val created = if (isReusingCard) {
+            AgentCardCreated(reusedHeader!!, reusedBody!!, reuseHooks ?: CardHooks({}, {}, {}, {}, {}))
+        } else {
+            createAgentCardViews(
+                initial.header.ifBlank { prefs.getActiveProviderDisplayLabel() },
+                "",
+                showCopyLogs = true,
+                isDirectChat = true
+            )
+        }
         val tw = startTypewriter(created.bodyTv, showCursor = true)
         if (initial.snapshot.isNotEmpty()) {
             tw.updateTarget(initial.snapshot)
@@ -1551,6 +1431,9 @@ class MainActivity : AppCompatActivity() {
                                             cardHooks = created.hooks
                                         )
                                     }
+                                }
+                                if (finalState.replaceLastReport && !isReusingCard) {
+                                    ChatHistoryStore.getSession(this@MainActivity, sessionId)?.let { renderSession(it) }
                                 }
                             }
                         } else {

@@ -31,7 +31,8 @@ data class HubStreamState(
     val attachments: List<ChatAttachment> = emptyList(),
     val result: DirectChatResult? = null,
     val savedMessageId: String = "",
-    val detailedLogs: String = ""
+    val detailedLogs: String = "",
+    val replaceLastReport: Boolean = false
 )
 
 object ChatStreamHub {
@@ -54,7 +55,9 @@ object ChatStreamHub {
         promptForModel: String,
         userDisplayPrompt: String,
         attachments: List<ChatAttachment>,
-        initialHeader: String = "Niobi • думаю..."
+        initialHeader: String = "Niobi • думаю...",
+        replaceLastReport: Boolean = false,
+        includeModelInHeader: Boolean = true
     ): StateFlow<HubStreamState> {
         val ctx = appContext.applicationContext
         cancel(sessionId, savePartial = false)
@@ -66,7 +69,8 @@ object ChatStreamHub {
                 header = initialHeader,
                 snapshot = "",
                 userDisplayPrompt = userDisplayPrompt,
-                attachments = attachments
+                attachments = attachments,
+                replaceLastReport = replaceLastReport
             )
         )
         flows[sessionId] = stateFlow
@@ -88,25 +92,40 @@ object ChatStreamHub {
                     }
                 }
 
-                val header = if (res.modelUsed.isNotBlank()) {
-                    "${res.providerName} • ${res.modelUsed}"
-                } else {
-                    res.providerName
+                val header = when {
+                    res.isError -> "Ошибка ${res.providerName}"
+                    includeModelInHeader && res.modelUsed.isNotBlank() -> "${res.providerName} • ${res.modelUsed}"
+                    else -> res.providerName
                 }
                 val finalReply = res.reply.ifBlank { lastSnap }
                 val savedMsg = withContext(NonCancellable) {
-                    val m = ChatHistoryStore.appendAgentReport(
-                        context = ctx,
-                        sessionId = sessionId,
-                        header = header,
-                        body = finalReply,
-                        detailedLogs = res.detailedLogs,
-                        attachments = res.generatedAttachments,
-                        modelUsed = res.modelUsed,
-                        latencyMs = res.latencyMs,
-                        isFallback = res.isFallback,
-                        searchQueries = res.searchQueries
-                    )
+                    val m = if (replaceLastReport) {
+                        ChatHistoryStore.replaceLastAgentReport(
+                            context = ctx,
+                            sessionId = sessionId,
+                            header = header,
+                            body = finalReply,
+                            detailedLogs = res.detailedLogs,
+                            attachments = res.generatedAttachments,
+                            modelUsed = res.modelUsed,
+                            latencyMs = res.latencyMs,
+                            isFallback = res.isFallback,
+                            searchQueries = res.searchQueries
+                        )
+                    } else {
+                        ChatHistoryStore.appendAgentReport(
+                            context = ctx,
+                            sessionId = sessionId,
+                            header = header,
+                            body = finalReply,
+                            detailedLogs = res.detailedLogs,
+                            attachments = res.generatedAttachments,
+                            modelUsed = res.modelUsed,
+                            latencyMs = res.latencyMs,
+                            isFallback = res.isFallback,
+                            searchQueries = res.searchQueries
+                        )
+                    }
                     AgentState.notifyHistoryChanged()
                     m
                 }
@@ -134,14 +153,25 @@ object ChatStreamHub {
                         "(Генерация остановлена)"
                     }
                     val liveLogs = GeminiChatClient.getLiveLogSnapshot()
+                    val stopHeader = stateFlow.value.header.ifBlank { "Niobi" }
                     val savedMsg = withContext(NonCancellable) {
-                        val m = ChatHistoryStore.appendAgentReport(
-                            context = ctx,
-                            sessionId = sessionId,
-                            header = stateFlow.value.header.ifBlank { "Niobi" },
-                            body = stoppedBody,
-                            detailedLogs = liveLogs
-                        )
+                        val m = if (replaceLastReport) {
+                            ChatHistoryStore.replaceLastAgentReport(
+                                context = ctx,
+                                sessionId = sessionId,
+                                header = stopHeader,
+                                body = stoppedBody,
+                                detailedLogs = liveLogs
+                            )
+                        } else {
+                            ChatHistoryStore.appendAgentReport(
+                                context = ctx,
+                                sessionId = sessionId,
+                                header = stopHeader,
+                                body = stoppedBody,
+                                detailedLogs = liveLogs
+                            )
+                        }
                         AgentState.notifyHistoryChanged()
                         m
                     }
@@ -161,13 +191,23 @@ object ChatStreamHub {
                 val errBody = "Ошибка при генерации ответа: ${t.message ?: t.javaClass.simpleName}"
                 val liveLogs = GeminiChatClient.getLiveLogSnapshot()
                 val savedMsg = withContext(NonCancellable) {
-                    val m = ChatHistoryStore.appendAgentReport(
-                        context = ctx,
-                        sessionId = sessionId,
-                        header = "Ошибка",
-                        body = errBody,
-                        detailedLogs = liveLogs
-                    )
+                    val m = if (replaceLastReport) {
+                        ChatHistoryStore.replaceLastAgentReport(
+                            context = ctx,
+                            sessionId = sessionId,
+                            header = "Ошибка",
+                            body = errBody,
+                            detailedLogs = liveLogs
+                        )
+                    } else {
+                        ChatHistoryStore.appendAgentReport(
+                            context = ctx,
+                            sessionId = sessionId,
+                            header = "Ошибка",
+                            body = errBody,
+                            detailedLogs = liveLogs
+                        )
+                    }
                     AgentState.notifyHistoryChanged()
                     m
                 }
@@ -184,7 +224,6 @@ object ChatStreamHub {
                     jobs.remove(sessionId)
                 }
                 saveOnCancel.remove(sessionId)
-                // Держим завершённое состояние 30с, чтобы MainActivity успел подхватить при переходе
                 hubScope.launch {
                     delay(30_000L)
                     if (flows[sessionId] === stateFlow && stateFlow.value.status != HubStreamStatus.RUNNING) {
