@@ -112,6 +112,28 @@ class NiobiVoiceInteractionSession(ctx: Context) : VoiceInteractionSession(ctx) 
     private var gotAssist = false
     private val wsRegex = Regex("\\s+")
 
+    companion object {
+        private const val MAX_VISITED_NODES = 480
+        private const val MAX_COLLECTED_RAW = 140
+        private const val MAX_ITEM_CHARS = 200
+        private const val MAX_TOTAL_CHARS = 1600
+
+        private val UI_CHROME_EXACT = setOf(
+            "назад", "поиск", "отправить", "отмена", "закрыть", "меню", "ещё", "еще",
+            "дополнительные параметры", "другие параметры", "фотография профиля",
+            "прикрепить медиа", "прикрепить", "голосовое сообщение",
+            "записать голосовое сообщение", "видеосообщение", "записать видеосообщение",
+            "эмодзи, стикеры и gif", "эмодзи", "стикеры", "команды бота",
+            "веб-вкладки", "ии-редактор", "расширенный редактор", "перейти в конец",
+            "перейти вниз", "таймер для удаления", "удалить черновик",
+            "отправить уведомления", "отложенная отправка", "темы", "возобновить тему",
+            "back", "search", "send", "cancel", "close", "menu", "more",
+            "more options", "navigate up", "profile photo", "attach", "attach media",
+            "emoji", "stickers", "voice message", "record voice message",
+            "video message", "record video message", "scroll to bottom", "go to bottom"
+        )
+    }
+
     override fun onCreateContentView(): View = View(context).apply { alpha = 0f }
 
     override fun onComputeInsets(outInsets: Insets) {
@@ -161,6 +183,14 @@ class NiobiVoiceInteractionSession(ctx: Context) : VoiceInteractionSession(ctx) 
         if (!gotAssist) processAssistPayload(structure, content)
     }
 
+    private fun cleanRawText(raw: String?): String {
+        if (raw.isNullOrBlank()) return ""
+        val t = raw.replace(wsRegex, " ").trim()
+        if (t.length < 2 || t.equals("null", ignoreCase = true)) return ""
+        if (t.lowercase() in UI_CHROME_EXACT) return ""
+        return if (t.length > MAX_ITEM_CHARS) t.take(MAX_ITEM_CHARS).trimEnd() else t
+    }
+
     private fun processAssistPayload(structure: AssistStructure?, content: AssistContent?) {
         gotAssist = true
         try {
@@ -170,36 +200,94 @@ class NiobiVoiceInteractionSession(ctx: Context) : VoiceInteractionSession(ctx) 
             val webUrl = content?.webUri?.toString()?.trim().orEmpty()
             val structData = content?.structuredData?.trim().orEmpty()
 
-            val sb = StringBuilder()
-            val seen = LinkedHashSet<String>()
+            val rawItems = ArrayList<String>()
+            val seenExact = HashSet<String>()
             var visited = 0
-            fun walk(node: AssistStructure.ViewNode?) {
-                if (node == null || visited >= 320 || sb.length >= 1800) return
-                visited++
-                val candidates = listOf(
-                    node.text?.toString(),
-                    node.contentDescription?.toString(),
-                    node.webDomain?.takeIf { it.isNotBlank() }?.let { "domain:$it" }
-                )
-                for (raw in candidates) {
-                    val t = raw?.replace(wsRegex, " ")?.trim().orEmpty()
-                    if (t.length >= 2 && !t.equals("null", true) && seen.add(t)) {
-                        if (sb.isNotEmpty()) sb.append(" | ")
-                        sb.append(t.take(160))
-                        if (sb.length >= 1800) break
-                    }
+
+            fun addCandidate(raw: String?) {
+                val cleaned = cleanRawText(raw)
+                if (cleaned.isEmpty()) return
+                val key = cleaned.lowercase()
+                if (seenExact.add(key)) {
+                    rawItems.add(cleaned)
                 }
+            }
+
+            fun walk(node: AssistStructure.ViewNode?) {
+                if (node == null || visited >= MAX_VISITED_NODES || rawItems.size >= MAX_COLLECTED_RAW) return
+                // Отсекаем скрытые поддеревья (GONE / INVISIBLE / прозрачные)
+                if (node.visibility != View.VISIBLE || node.alpha < 0.05f) return
+                visited++
+
+                val txt = cleanRawText(node.text?.toString())
+                val desc = cleanRawText(node.contentDescription?.toString())
+                when {
+                    txt.isNotEmpty() && desc.isNotEmpty() -> {
+                        val tl = txt.lowercase()
+                        val dl = desc.lowercase()
+                        when {
+                            dl == tl || dl.contains(tl) -> addCandidate(desc)
+                            tl.contains(dl) -> addCandidate(txt)
+                            else -> {
+                                addCandidate(txt)
+                                addCandidate(desc)
+                            }
+                        }
+                    }
+                    txt.isNotEmpty() -> addCandidate(txt)
+                    desc.isNotEmpty() -> addCandidate(desc)
+                }
+
+                if (webUrl.isBlank()) {
+                    val dom = node.webDomain?.trim().orEmpty()
+                    if (dom.isNotEmpty()) addCandidate("domain:$dom")
+                }
+
                 val cnt = node.childCount
                 for (i in 0 until cnt) {
-                    if (visited >= 320 || sb.length >= 1800) break
+                    if (visited >= MAX_VISITED_NODES || rawItems.size >= MAX_COLLECTED_RAW) break
                     walk(node.getChildAt(i))
                 }
             }
+
             if (structure != null) {
                 for (wIdx in 0 until structure.windowNodeCount) {
-                    walk(structure.getWindowNodeAt(wIdx).rootViewNode)
+                    val win = structure.getWindowNodeAt(wIdx)
+                    val wTitle = win.title?.toString().orEmpty()
+                    if (wTitle.equals("StatusBar", ignoreCase = true) || wTitle.equals("NavigationBar", ignoreCase = true)) {
+                        continue
+                    }
+                    walk(win.rootViewNode)
                 }
             }
+
+            // Убираем префиксные/подстрочные дубли (например голый текст сообщения, если рядом есть версия с "Отправлено/Получено в ...")
+            val lows = rawItems.map { it.lowercase() }
+            val sb = StringBuilder()
+            for (i in rawItems.indices) {
+                val li = lows[i]
+                var redundant = false
+                for (j in lows.indices) {
+                    if (i == j) continue
+                    val lj = lows[j]
+                    if (lj.length <= li.length) continue
+                    if (lj.startsWith(li) && (li.length >= 6 || lj[li.length] in " ,.;:!?(")) {
+                        redundant = true
+                        break
+                    }
+                    if (li.length >= 14 && lj.contains(li)) {
+                        redundant = true
+                        break
+                    }
+                }
+                if (redundant) continue
+                val item = rawItems[i]
+                val nextLen = sb.length + (if (sb.isNotEmpty()) 1 else 0) + item.length
+                if (nextLen > MAX_TOTAL_CHARS) break
+                if (sb.isNotEmpty()) sb.append('\n')
+                sb.append(item)
+            }
+
             if (pkg.isNotEmpty() || webUrl.isNotEmpty() || sb.isNotEmpty()) {
                 AssistContextHolder.put(
                     AssistScreenContext(
@@ -207,7 +295,7 @@ class NiobiVoiceInteractionSession(ctx: Context) : VoiceInteractionSession(ctx) 
                         activityName = act,
                         webUrl = webUrl,
                         structuredData = structData,
-                        screenText = sb.toString().take(1800)
+                        screenText = sb.toString()
                     )
                 )
             }
