@@ -1,24 +1,13 @@
 package com.boogie.agent
 
-import android.animation.ValueAnimator
-import android.annotation.SuppressLint
-import android.content.Context
-import android.graphics.Canvas
+import android.content.Intent
 import android.graphics.Color
-import android.graphics.LinearGradient
-import android.graphics.Paint
-import android.graphics.PorterDuff
-import android.graphics.PorterDuffXfermode
-import android.graphics.RadialGradient
-import android.graphics.RectF
-import android.graphics.RenderEffect
-import android.graphics.RenderNode
-import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
-import android.os.Build
+import android.net.Uri
 import android.os.Bundle
+import android.os.SystemClock
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.Gravity
@@ -40,210 +29,13 @@ import java.util.Date
 import java.util.Locale
 
 class SettingsActivity : AppCompatActivity() {
+
     private var apiKeysSummaryTv: TextView? = null
     private var onResumeSyncProviders: (() -> Unit)? = null
-    private fun blendColors(c1: Int, c2: Int, ratio: Float): Int {
-        val t = ratio.coerceIn(0f, 1f)
-        val inv = 1f - t
-        val a = (Color.alpha(c1) * inv + Color.alpha(c2) * t).toInt().coerceIn(0, 255)
-        val r = (Color.red(c1) * inv + Color.red(c2) * t).toInt().coerceIn(0, 255)
-        val g = (Color.green(c1) * inv + Color.green(c2) * t).toInt().coerceIn(0, 255)
-        val b = (Color.blue(c1) * inv + Color.blue(c2) * t).toInt().coerceIn(0, 255)
-        return Color.argb(a, r, g, b)
-    }
-
-    private inner class Md3eToggleView(
-        ctx: Context,
-        initialChecked: Boolean
-    ) : View(ctx) {
-        private var checkedState: Boolean = initialChecked
-        private var progress: Float = if (initialChecked) 1f else 0f
-        private var animator: ValueAnimator? = null
-        private val d = resources.displayMetrics.density
-
-        private val trackFillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-        private val trackDepthPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-        private val trackRimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeWidth = 1.6f * d
-        }
-        private val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-        private val thumbOuterPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-        private val thumbInnerPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-        private val thumbHighlightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeWidth = 0.9f * d
-        }
-        private val trackRect = RectF()
-        private val rimRect = RectF()
-
-        fun isCheckedNow(): Boolean = checkedState
-
-        fun setCheckedState(checked: Boolean, animate: Boolean) {
-            if (checkedState == checked && animator == null) return
-            checkedState = checked
-            val target = if (checked) 1f else 0f
-            animator?.cancel()
-            if (!animate) {
-                progress = target
-                invalidate()
-                return
-            }
-            animator = ValueAnimator.ofFloat(progress, target).apply {
-                duration = 230L
-                interpolator = OvershootInterpolator(0.85f)
-                addUpdateListener {
-                    progress = it.animatedValue as Float
-                    invalidate()
-                }
-                start()
-            }
-        }
-
-        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-            setMeasuredDimension((56f * d).toInt(), (32f * d).toInt())
-        }
-
-        override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
-            super.onSizeChanged(w, h, oldw, oldh)
-            if (h > 0) {
-                val pad = 1.0f * d
-                trackDepthPaint.shader = LinearGradient(
-                    0f, pad, 0f, h - pad,
-                    intArrayOf(Color.argb(42, 0, 0, 0), Color.argb(0, 0, 0, 0), Color.argb(18, 255, 255, 255)),
-                    floatArrayOf(0f, 0.42f, 1f),
-                    Shader.TileMode.CLAMP
-                )
-            }
-        }
-
-        override fun onDetachedFromWindow() {
-            animator?.cancel()
-            animator = null
-            super.onDetachedFromWindow()
-        }
-
-        override fun onDraw(canvas: Canvas) {
-            val w = width.toFloat()
-            val h = height.toFloat()
-            if (w <= 0f || h <= 0f) return
-
-            val cp = progress.coerceIn(0f, 1f)
-            val offTrack = blendColors(surfaceContainerHigh, outlineVariant, 0.42f)
-            val onTrack = primaryColor
-            val trackColor = blendColors(offTrack, onTrack, cp)
-            val rimColor = blendColors(trackColor, Color.BLACK, 0.24f)
-
-            val pad = 1.0f * d
-            trackRect.set(pad, pad, w - pad, h - pad)
-            val radius = trackRect.height() / 2f
-
-            // Основной скруглённый трек
-            trackFillPaint.color = trackColor
-            canvas.drawRoundRect(trackRect, radius, radius, trackFillPaint)
-
-            // Лёгкая внутренняя тень трека сверху вниз для мягкой глубины
-            canvas.drawRoundRect(trackRect, radius, radius, trackDepthPaint)
-
-            // Чёткий тёмный контур по краю трека (как на референсе)
-            val rimInset = pad + trackRimPaint.strokeWidth / 2f
-            rimRect.set(rimInset, rimInset, w - rimInset, h - rimInset)
-            trackRimPaint.color = rimColor
-            canvas.drawRoundRect(rimRect, rimRect.height() / 2f, rimRect.height() / 2f, trackRimPaint)
-
-            // Геометрия объёмного круглого бегунка
-            val thumbR = (h / 2f) - 3.3f * d
-            val minCx = h / 2f
-            val maxCx = w - h / 2f
-            val cx = (minCx + (maxCx - minCx) * progress).coerceIn(minCx - 1.5f * d, maxCx + 1.5f * d)
-            val cy = h / 2f
-
-            // Мягкая аппаратная тень под бегунком
-            val shY = cy + 1.6f * d
-            val shR = thumbR + 3.2f * d
-            shadowPaint.shader = RadialGradient(
-                cx, shY, shR,
-                intArrayOf(
-                    Color.argb(105, 0, 0, 0),
-                    Color.argb(58, 0, 0, 0),
-                    Color.TRANSPARENT
-                ),
-                floatArrayOf(0f, 0.66f, 1f),
-                Shader.TileMode.CLAMP
-            )
-            canvas.drawCircle(cx, shY, shR, shadowPaint)
-
-            // Внешнее кольцо бегунка в тонах MD3E
-            val thumbOff = blendColors(onSurface, onSurfaceVariant, 0.25f)
-            val thumbOn = blendColors(Color.WHITE, onSecondaryContainer, 0.16f)
-            val thumbBase = blendColors(thumbOff, thumbOn, cp)
-            thumbOuterPaint.color = thumbBase
-            canvas.drawCircle(cx, cy, thumbR, thumbOuterPaint)
-
-            // Внутренний мягкий рельеф диска бегунка (эффект как на примере)
-            val innerR = thumbR * 0.80f
-            thumbInnerPaint.shader = LinearGradient(
-                cx, cy - innerR, cx, cy + innerR,
-                blendColors(thumbBase, Color.BLACK, 0.08f),
-                blendColors(thumbBase, Color.WHITE, 0.35f),
-                Shader.TileMode.CLAMP
-            )
-            canvas.drawCircle(cx, cy, innerR, thumbInnerPaint)
-
-            // Тонкий световой блик по внешнему ободку
-            thumbHighlightPaint.color = Color.argb(130, 255, 255, 255)
-            canvas.drawCircle(cx, cy, thumbR - 0.45f * d, thumbHighlightPaint)
-        }
-    }
-
-    private inner class Md3eSwitchRow(
-        ctx: Context,
-        label: String,
-        initialChecked: Boolean,
-        bottomPadDp: Int = 6
-    ) : LinearLayout(ctx) {
-        private val toggle = Md3eToggleView(ctx, initialChecked)
-        private var onChanged: ((View, Boolean) -> Unit)? = null
-
-        var isChecked: Boolean
-            get() = toggle.isCheckedNow()
-            set(value) {
-                toggle.setCheckedState(value, animate = false)
-            }
-
-        fun setOnCheckedChangeListener(listener: (View, Boolean) -> Unit) {
-            onChanged = listener
-        }
-
-        init {
-            orientation = HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            isClickable = true
-            isFocusable = true
-            setPadding(0, dp(4), 0, dp(bottomPadDp))
-            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
-
-            addView(TextView(ctx).apply {
-                text = label
-                setTextColor(onSurface)
-                textSize = 14.5f
-                layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply {
-                    marginEnd = dp(12)
-                }
-            })
-            addView(toggle)
-
-            setOnClickListener {
-                val next = !toggle.isCheckedNow()
-                toggle.setCheckedState(next, animate = true)
-                performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                onChanged?.invoke(this, next)
-            }
-        }
-    }
-
 
     private lateinit var prefs: PrefsManager
+    private lateinit var pal: ExpressivePalette
+
     private data class ExportParams(
         val modelName: String,
         val windowModeId: String,
@@ -329,7 +121,7 @@ class SettingsActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         supportActionBar?.hide()
 
-        val pal = DynamicTheme.getPalette(this)
+        pal = DynamicTheme.getPalette(this)
         bgSurface = pal.bgSurface
         surfaceContainer = pal.surfaceContainer
         surfaceContainerHigh = pal.surfaceContainerHigh
@@ -344,13 +136,14 @@ class SettingsActivity : AppCompatActivity() {
         window.statusBarColor = bgSurface
         window.navigationBarColor = bgSurface
         prefs = PrefsManager(this)
+        val density = resources.displayMetrics.density
 
         val root = FrameLayout(this).apply {
             setBackgroundColor(bgSurface)
             fitsSystemWindows = true
         }
 
-        // Верхняя панель экрана настроек (лежит поверх прогрессивного блюра)
+        // Верхняя панель экрана настроек (поверх прогрессивного блюра)
         val topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -371,7 +164,6 @@ class SettingsActivity : AppCompatActivity() {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
                 setColor(surfaceContainerHigh)
-                setStroke(dp(1), outlineVariant)
             }
             layoutParams = LinearLayout.LayoutParams(dp(42), dp(42)).apply {
                 marginEnd = dp(12)
@@ -407,7 +199,6 @@ class SettingsActivity : AppCompatActivity() {
         topBar.addView(titleCol)
         topBar.addView(topSaveBtn)
 
-        // Прокручиваемое тело настроек (уходит под верхнее и нижнее размытие)
         val scroll = ElasticScrollView(this).apply {
             isVerticalScrollBarEnabled = false
             clipToPadding = false
@@ -450,38 +241,85 @@ class SettingsActivity : AppCompatActivity() {
             bottomBlurView.invalidateNow()
         }
 
-        fun makeSection(title: String, subtitle: String? = null): LinearLayout {
-            val card = LinearLayout(this).apply {
+        fun makeSegmentGroup(): LinearLayout {
+            return LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
-                setPadding(dp(16), dp(14), dp(16), dp(14))
-                background = GradientDrawable().apply {
-                    setColor(surfaceContainer)
-                    cornerRadius = dp(24).toFloat()
-                    setStroke(dp(1), outlineVariant)
-                }
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply {
-                    bottomMargin = dp(12)
+                ).apply { bottomMargin = dp(4) }
+            }
+        }
+
+        fun makeCaption(textStr: String = "", topDp: Int = 7, bottomDp: Int = 4): TextView {
+            return TextView(this).apply {
+                text = textStr
+                textSize = 12.2f
+                setTextColor(onSurfaceVariant)
+                setLineSpacing(dp(1).toFloat(), 1.08f)
+                setPadding(dp(4), dp(topDp), dp(4), dp(bottomDp))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                )
+            }
+        }
+
+        fun makeActionRow(
+            title: String,
+            subtitle: String? = null,
+            trailing: String = "›",
+            trailingColor: Int = onSurfaceVariant,
+            trailingMono: Boolean = false,
+            onClick: () -> Unit
+        ): Triple<LinearLayout, TextView, TextView?> {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                isClickable = true
+                isFocusable = true
+                minimumHeight = dp(56)
+                setPadding(dp(16), dp(13), dp(16), dp(13))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                )
+            }
+            val col = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginEnd = dp(12)
                 }
             }
-            card.addView(TextView(this).apply {
+            val titleTv = TextView(this).apply {
                 text = title
-                textSize = 13.5f
+                textSize = 14.5f
                 typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-                setTextColor(primaryColor)
-                setPadding(0, 0, 0, if (subtitle != null) dp(2) else dp(10))
-            })
-            if (subtitle != null) {
-                card.addView(TextView(this).apply {
+                setTextColor(onSurface)
+            }
+            col.addView(titleTv)
+            val subTv = if (subtitle != null) {
+                TextView(this).apply {
                     text = subtitle
                     textSize = 12f
                     setTextColor(onSurfaceVariant)
-                    setPadding(0, 0, 0, dp(10))
+                    setPadding(0, dp(2), 0, 0)
+                }.also { col.addView(it) }
+            } else {
+                null
+            }
+            row.addView(col)
+            if (trailing.isNotEmpty()) {
+                row.addView(TextView(this).apply {
+                    text = trailing
+                    textSize = if (trailing == "›") 20f else 13f
+                    typeface = if (trailingMono) Typeface.MONOSPACE else Typeface.create("sans-serif-medium", Typeface.BOLD)
+                    setTextColor(trailingColor)
                 })
             }
-            return card
+            Md3eStyle.applySpringPress(row, 0.985f)
+            row.setOnClickListener { onClick() }
+            return Triple(row, titleTv, subTv)
         }
 
         fun makeStyledEdit(hintText: String, initial: String, minL: Int = 1, maxL: Int = 1): EditText {
@@ -494,11 +332,10 @@ class SettingsActivity : AppCompatActivity() {
                 minLines = minL
                 maxLines = maxL
                 gravity = if (minL > 1) Gravity.TOP or Gravity.START else Gravity.CENTER_VERTICAL
-                setPadding(dp(14), dp(11), dp(14), dp(11))
+                setPadding(dp(16), dp(13), dp(16), dp(13))
                 background = GradientDrawable().apply {
-                    setColor(surfaceContainerHigh)
-                    cornerRadius = dp(18).toFloat()
-                    setStroke(dp(1), outlineVariant)
+                    setColor(surfaceContainer)
+                    cornerRadius = dp(20).toFloat()
                 }
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
@@ -520,76 +357,72 @@ class SettingsActivity : AppCompatActivity() {
             }
         }
 
-        // 1. Поведение
-        val behaviorSec = makeSection("Поведение")
+        // 1. Поведение (сегментированные плитки + плоские MD3E тумблеры)
+        content.addView(Md3eStyle.makeSectionHeader(this, "Поведение", pal, topMarginDp = 4))
+        val behaviorGroup = makeSegmentGroup()
         val autoSendSwitch = Md3eSwitchRow(
-            this,
+            this, pal,
             "Отправлять сообщения без подтверждения",
             prefs.autoSendMessages,
-            bottomPadDp = 10
+            subtitle = "Сразу жмёт «Отправить» после ввода текста в чате"
         )
         val hideWaitsSwitch = Md3eSwitchRow(
-            this,
+            this, pal,
             "Скрывать ожидания в отчёте",
             prefs.hideWaitsInReport,
-            bottomPadDp = 2
+            subtitle = "Не засоряет лог шагов паузами ожидания"
         )
-        behaviorSec.addView(autoSendSwitch)
-        behaviorSec.addView(hideWaitsSwitch)
-        content.addView(behaviorSec)
+        behaviorGroup.addView(autoSendSwitch)
+        behaviorGroup.addView(hideWaitsSwitch)
+        Md3eStyle.applySegmentedGroup(behaviorGroup, surfaceContainer, density)
+        content.addView(behaviorGroup)
 
-        // 2. Режим открытия приложений
-        val winSec = makeSection("Режим открытия приложений", "Как Niobi сворачивает целевое приложение во время работы")
+        // 2. Режим открытия приложений (горизонтальная Connected Button Group)
+        content.addView(Md3eStyle.makeSectionHeader(this, "Режим открытия приложений", pal))
         var selectedWinMode = WindowMode.fromId(prefs.windowModeId)
-        val allWinModes = WindowMode.values()
-        val winItemViews = mutableListOf<Pair<WindowMode, TextView>>()
-
-        fun refreshWinPills() {
-            winItemViews.forEach { (mode, tv) ->
-                val active = mode == selectedWinMode
-                tv.text = (if (active) "●  " else "○  ") + mode.label
-                tv.setTextColor(if (active) onPrimaryColor else onSurface)
-                (tv.background as? GradientDrawable)?.setColor(if (active) primaryColor else surfaceContainerHigh)
-            }
+        val allWinModes = WindowMode.values().toList()
+        val winScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            isFillViewport = true
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
         }
-
-        allWinModes.forEach { mode ->
-            val pill = TextView(this).apply {
-                textSize = 14f
-                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                setPadding(dp(14), dp(11), dp(14), dp(11))
-                background = GradientDrawable().apply {
-                    cornerRadius = dp(16).toFloat()
-                }
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply {
-                    bottomMargin = dp(6)
-                }
-                applySpringTouch(this)
-                setOnClickListener {
-                    selectedWinMode = mode
-                    refreshWinPills()
-                }
-            }
-            winItemViews.add(Pair(mode, pill))
-            winSec.addView(pill)
+        val winGroup = Md3eConnectedGroup(this, pal, fillWidth = false, buttonHeightDp = 44, textSizeSp = 13f)
+        val winDescTv = makeCaption()
+        fun refreshWinDesc() {
+            winDescTv.text = "${selectedWinMode.label} — как Niobi сворачивает целевое приложение во время работы"
         }
-        refreshWinPills()
-        content.addView(winSec)
+        winGroup.setItems(
+            allWinModes.map { Md3eConnectedGroup.SegmentItem(it.id, it.shortLabel) },
+            initialSelectedId = selectedWinMode.id
+        )
+        winGroup.onItemSelected = { id, _ ->
+            selectedWinMode = WindowMode.fromId(id)
+            refreshWinDesc()
+        }
+        winScroll.addView(winGroup)
+        refreshWinDesc()
+        content.addView(winScroll)
+        content.addView(winDescTv)
 
-        // 3. Модель активного провайдера с пресетами
-        val modelSec = makeSection(
-            "Модель (${prefs.activeProvider.shortName})",
-            "Выбери пресет или впиши название модели вручную"
-        ).apply {
+        // 3. Модель активного провайдера
+        val modelSecTitleTv = Md3eStyle.makeSectionHeader(this, "Модель (${prefs.getActiveProviderDisplayLabel()})", pal)
+        content.addView(modelSecTitleTv)
+
+        val modelSecWrap = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
             layoutTransition = android.animation.LayoutTransition().apply {
                 enableTransitionType(android.animation.LayoutTransition.CHANGING)
                 setDuration(200L)
             }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
         }
-        val modelSecTitleTv = modelSec.getChildAt(0) as? TextView
+
         val geminiPresets = listOf(
             "Быстрая" to "gemini-3.5-flash-lite",
             "Умная" to "gemini-3.8-flash",
@@ -597,110 +430,80 @@ class SettingsActivity : AppCompatActivity() {
             "Auto Lite" to "gemini-flash-lite-latest"
         )
         var activePresets: List<Pair<String, String>> = geminiPresets
+
         val presetScroll = HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
-            setPadding(0, 0, 0, dp(10))
+            isFillViewport = true
+            setPadding(0, dp(4), 0, dp(8))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
         }
-        val presetRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-        }
-        presetScroll.addView(presetRow)
-        val modelInput = makeStyledEdit(prefs.activeProvider.defaultModel, prefs.getProviderModel(prefs.activeProvider), 1, 1)
-        val presetChips = mutableListOf<Pair<String, TextView>>()
+        val presetGroup = Md3eConnectedGroup(this, pal, fillWidth = false, buttonHeightDp = 40, textSizeSp = 12.5f)
+        presetScroll.addView(presetGroup)
 
-        fun refreshModelChips(currentModel: String) {
+        val modelInput = makeStyledEdit(prefs.activeProvider.defaultModel, prefs.getProviderModel(prefs.activeProvider), 1, 1).apply {
+            (layoutParams as LinearLayout.LayoutParams).bottomMargin = dp(8)
+        }
+
+        fun refreshModelChips(currentModel: String, animate: Boolean = true) {
             val cur = currentModel.trim()
-            val matchedAny = activePresets.any { it.second.equals(cur, ignoreCase = true) }
-            presetChips.forEach { (target, chip) ->
-                val active = if (target == "custom") !matchedAny else target.equals(cur, ignoreCase = true)
-                chip.setTextColor(if (active) onPrimaryColor else onSecondaryContainer)
-                (chip.background as? GradientDrawable)?.setColor(if (active) primaryColor else secondaryContainer)
-            }
+            val matched = activePresets.firstOrNull { it.second.equals(cur, ignoreCase = true) }
+            val targetId = matched?.second ?: "custom"
+            presetGroup.selectById(targetId, animate = animate, notify = false)
         }
 
         fun rebuildProviderPresets(prov: AiProvider) {
-            modelSecTitleTv?.text = "Модель (${prefs.getActiveProviderDisplayLabel()})"
+            modelSecTitleTv.text = "Модель (${prefs.getActiveProviderDisplayLabel()})"
             modelInput.hint = prov.defaultModel
             val scanned = prefs.getScannedModelsList(prov)
             activePresets = if (prov == AiProvider.GEMINI) {
                 geminiPresets
             } else {
                 (scanned.ifEmpty { prov.defaultModels }).take(5).map { id ->
-                    val shortLbl = id.substringAfterLast("/").take(22)
+                    val shortLbl = id.substringAfterLast("/").take(20)
                     shortLbl to id
                 }
             }
-            presetRow.removeAllViews()
-            presetChips.clear()
-            activePresets.forEach { (label, modelId) ->
-                val chip = TextView(this).apply {
-                    text = label
-                    textSize = 13f
-                    typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-                    setPadding(dp(14), dp(8), dp(14), dp(8))
-                    background = GradientDrawable().apply {
-                        cornerRadius = dp(18).toFloat()
-                    }
-                    layoutParams = LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.WRAP_CONTENT,
-                        LinearLayout.LayoutParams.WRAP_CONTENT
-                    ).apply { marginEnd = dp(8) }
-                    applySpringTouch(this)
-                    setOnClickListener {
-                        modelInput.setText(modelId)
-                        modelInput.setSelection(modelId.length)
-                    }
-                }
-                presetChips.add(Pair(modelId, chip))
-                presetRow.addView(chip)
-            }
-            val customChip = TextView(this).apply {
-                text = "Своя"
-                textSize = 13f
-                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-                setPadding(dp(14), dp(8), dp(14), dp(8))
-                background = GradientDrawable().apply {
-                    cornerRadius = dp(18).toFloat()
-                }
-                applySpringTouch(this)
-                setOnClickListener {
+            val segItems = activePresets.map { (label, modelId) ->
+                Md3eConnectedGroup.SegmentItem(modelId, label)
+            } + Md3eConnectedGroup.SegmentItem("custom", "Своя")
+            val cur = modelInput.text?.toString()?.trim().orEmpty()
+            val matched = activePresets.firstOrNull { it.second.equals(cur, ignoreCase = true) }
+            presetGroup.setItems(segItems, initialSelectedId = matched?.second ?: "custom")
+            presetGroup.onItemSelected = { targetId, _ ->
+                if (targetId == "custom") {
                     modelInput.requestFocus()
                     modelInput.setSelection(modelInput.text.length)
+                } else {
+                    modelInput.setText(targetId)
+                    modelInput.setSelection(targetId.length)
                 }
             }
-            presetChips.add(Pair("custom", customChip))
-            presetRow.addView(customChip)
-            refreshModelChips(modelInput.text?.toString() ?: "")
         }
 
         modelInput.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
             override fun afterTextChanged(s: Editable?) {
-                refreshModelChips(s?.toString() ?: "")
+                refreshModelChips(s?.toString() ?: "", animate = true)
             }
         })
         rebuildProviderPresets(prefs.activeProvider)
 
         var selectedModelMode = prefs.modelSelectionMode.takeIf { it in listOf("auto", "manual") } ?: "auto"
-        val modelModeRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, 0, 0, dp(10))
+        val modelModeGroup = Md3eConnectedGroup(this, pal, fillWidth = true, buttonHeightDp = 44, textSizeSp = 13.5f).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
         }
-        val modelModeDescTv = TextView(this).apply {
-            textSize = 12f
-            setTextColor(onSurfaceVariant)
-            setPadding(dp(2), 0, dp(2), dp(10))
-        }
-        val modelModePills = mutableListOf<Pair<String, TextView>>()
+        val modelModeDescTv = makeCaption(topDp = 7, bottomDp = 6)
 
-        fun refreshModelModeUi() {
-            modelModePills.forEach { (id, tv) ->
-                val active = id == selectedModelMode
-                tv.setTextColor(if (active) onPrimaryColor else onSurface)
-                (tv.background as? GradientDrawable)?.setColor(if (active) primaryColor else surfaceContainerHigh)
-            }
+        fun refreshModelModeUi(animateGroup: Boolean = false) {
+            if (animateGroup) modelModeGroup.selectById(selectedModelMode, animate = true, notify = false)
+            else modelModeGroup.selectById(selectedModelMode, animate = false, notify = false)
             val isManual = selectedModelMode == "manual"
             presetScroll.visibility = if (isManual) View.VISIBLE else View.GONE
             modelInput.visibility = if (isManual) View.VISIBLE else View.GONE
@@ -711,32 +514,23 @@ class SettingsActivity : AppCompatActivity() {
             }
         }
 
-        listOf("auto" to "Авто-выбор", "manual" to "Вручную").forEachIndexed { idx, (mId, mLabel) ->
-            val pill = TextView(this).apply {
-                text = mLabel
-                textSize = 13.5f
-                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-                gravity = Gravity.CENTER
-                setPadding(dp(12), dp(9), dp(12), dp(9))
-                background = GradientDrawable().apply { cornerRadius = dp(18).toFloat() }
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    if (idx == 0) marginEnd = dp(8)
-                }
-                applySpringTouch(this)
-                setOnClickListener {
-                    selectedModelMode = mId
-                    prefs.modelSelectionMode = mId
-                    refreshModelModeUi()
-                }
-            }
-            modelModePills.add(mId to pill)
-            modelModeRow.addView(pill)
+        modelModeGroup.setItems(
+            listOf(
+                Md3eConnectedGroup.SegmentItem("auto", "Авто-выбор"),
+                Md3eConnectedGroup.SegmentItem("manual", "Вручную")
+            ),
+            initialSelectedId = selectedModelMode
+        )
+        modelModeGroup.onItemSelected = { mId, _ ->
+            selectedModelMode = mId
+            prefs.modelSelectionMode = mId
+            refreshModelModeUi(animateGroup = false)
         }
 
         val scanRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(10), 0, 0)
+            setPadding(0, dp(4), 0, dp(2))
         }
         lateinit var pickScannedBtn: TextView
         fun refreshScannedCountBtn() {
@@ -744,18 +538,25 @@ class SettingsActivity : AppCompatActivity() {
             pickScannedBtn.text = if (cnt > 0) "Доступные ($cnt)" else "Список пуст"
             pickScannedBtn.alpha = if (cnt > 0) 1f else 0.55f
         }
-        val scanModelsBtn = createPillButton("Сканировать модели", secondaryContainer, onSecondaryContainer).apply {
+        val scanModelsBtn = TextView(this).apply {
+            text = "Сканировать"
+            textSize = 13.5f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setTextColor(onSecondaryContainer)
             gravity = Gravity.CENTER
+            setPadding(dp(12), dp(11), dp(12), dp(11))
+            background = Md3eStyle.connectedHorizontalDrawable(secondaryContainer, 0, 2, density)
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginEnd = dp(8)
+                marginEnd = dp(3)
             }
+            applySpringTouch(this)
             setOnClickListener {
                 text = "Сканирую..."
                 isEnabled = false
                 ModelScanner.scanAsync(prefs, prefs.activeProvider) { models, err ->
                     runOnUiThread {
                         if (isFinishing || isDestroyed) return@runOnUiThread
-                        text = "Сканировать модели"
+                        text = "Сканировать"
                         isEnabled = true
                         refreshScannedCountBtn()
                         if (err != null) {
@@ -767,9 +568,16 @@ class SettingsActivity : AppCompatActivity() {
                 }
             }
         }
-        pickScannedBtn = createPillButton("Доступные", surfaceContainerHigh, onSurface).apply {
+        pickScannedBtn = TextView(this).apply {
+            text = "Доступные"
+            textSize = 13.5f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setTextColor(onSurface)
             gravity = Gravity.CENTER
+            setPadding(dp(12), dp(11), dp(12), dp(11))
+            background = Md3eStyle.connectedHorizontalDrawable(surfaceContainerHigh, 1, 2, density)
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            applySpringTouch(this)
             setOnClickListener {
                 ModelPickerDialog.show(this@SettingsActivity, prefs) {
                     selectedModelMode = prefs.modelSelectionMode
@@ -785,110 +593,81 @@ class SettingsActivity : AppCompatActivity() {
         scanRow.addView(scanModelsBtn)
         scanRow.addView(pickScannedBtn)
 
-        modelSec.addView(modelModeRow)
-        modelSec.addView(modelModeDescTv)
-        modelSec.addView(presetScroll)
-        modelSec.addView(modelInput)
-        modelSec.addView(scanRow)
+        modelSecWrap.addView(modelModeGroup)
+        modelSecWrap.addView(modelModeDescTv)
+        modelSecWrap.addView(presetScroll)
+        modelSecWrap.addView(modelInput)
+        modelSecWrap.addView(scanRow)
         modelInput.setText(prefs.getProviderModel(prefs.activeProvider))
         refreshModelModeUi()
-        content.addView(modelSec)
+        content.addView(modelSecWrap)
 
-        // 3.5. Режим размышлений (thinkingBudget)
-        val thinkSec = makeSection("Режим размышлений", "Внутренний анализ перед действиями на моделях с поддержкой Thinking")
+        // 3.5. Режим размышлений (Connected Button Group 1-в-1 как на референсе)
+        content.addView(Md3eStyle.makeSectionHeader(this, "Режим размышлений", pal))
         var selectedThinkingMode = prefs.thinkingMode.takeIf { it in listOf("auto", "always", "off") } ?: "auto"
-        val thinkingModes = listOf(
-            "auto" to "Авто",
-            "always" to "Всегда",
-            "off" to "Выкл"
-        )
-        val thinkRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+        val thinkGroup = Md3eConnectedGroup(this, pal, fillWidth = true, buttonHeightDp = 44, textSizeSp = 13.5f).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
         }
-        val thinkingDescTv = TextView(this).apply {
-            textSize = 12f
-            setTextColor(onSurfaceVariant)
-            setPadding(dp(2), dp(8), dp(2), 0)
-        }
-        val thinkingPills = mutableListOf<Pair<String, TextView>>()
-
-        fun refreshThinkingPills() {
-            thinkingPills.forEach { (id, tv) ->
-                val active = id == selectedThinkingMode
-                tv.setTextColor(if (active) onPrimaryColor else onSurface)
-                (tv.background as? GradientDrawable)?.setColor(if (active) primaryColor else surfaceContainerHigh)
-            }
+        val thinkingDescTv = makeCaption()
+        fun refreshThinkingDesc() {
             thinkingDescTv.text = when (selectedThinkingMode) {
                 "always" -> "Думает на каждом шаге (1024–2048 ток.) — умнее, но ответы немного медленнее."
                 "off" -> "Без размышлений (thinkingBudget = 0) — максимальная скорость отклика."
                 else -> "Авто: думает (1024–2048 ток.) на Vision-экранах, в играх и при промахах; в простых меню — 0."
             }
         }
-
-        thinkingModes.forEachIndexed { idx, (modeId, label) ->
-            val pill = TextView(this).apply {
-                text = label
-                textSize = 13.5f
-                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-                gravity = Gravity.CENTER
-                setPadding(dp(12), dp(10), dp(12), dp(10))
-                background = GradientDrawable().apply {
-                    cornerRadius = dp(18).toFloat()
-                }
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    if (idx < thinkingModes.lastIndex) marginEnd = dp(8)
-                }
-                applySpringTouch(this)
-                setOnClickListener {
-                    selectedThinkingMode = modeId
-                    refreshThinkingPills()
-                }
-            }
-            thinkingPills.add(Pair(modeId, pill))
-            thinkRow.addView(pill)
+        thinkGroup.setItems(
+            listOf(
+                Md3eConnectedGroup.SegmentItem("auto", "Авто"),
+                Md3eConnectedGroup.SegmentItem("always", "Всегда"),
+                Md3eConnectedGroup.SegmentItem("off", "Выкл")
+            ),
+            initialSelectedId = selectedThinkingMode
+        )
+        thinkGroup.onItemSelected = { modeId, _ ->
+            selectedThinkingMode = modeId
+            refreshThinkingDesc()
         }
-        refreshThinkingPills()
-        thinkSec.addView(thinkRow)
-        thinkSec.addView(thinkingDescTv)
-        content.addView(thinkSec)
+        refreshThinkingDesc()
+        content.addView(thinkGroup)
+        content.addView(thinkingDescTv)
 
-        // 4. API-ключи и провайдеры
-        val kPal = DynamicTheme.getPalette(this)
-        val apiKeysEntrySec = makeSection("API-ключи и провайдеры", "Проверка, удаление, ручное и автополучение")
-        val openKeysBtn = createPillButton("API-ключи и провайдеры", kPal.primary, kPal.onPrimary).apply {
-            gravity = Gravity.CENTER
+        // 4. API-ключи и провайдеры (сегментированная группа карточек)
+        content.addView(Md3eStyle.makeSectionHeader(this, "API-ключи и провайдеры", pal))
+        val keysGroup = makeSegmentGroup()
+        val (keysNavRow, _, keysSubTv) = makeActionRow(
+            title = "Управление ключами и шлюзами",
+            subtitle = "Проверка, удаление, ручное и автополучение",
+            trailing = "›"
+        ) {
+            startActivity(Intent(this@SettingsActivity, ApiKeysActivity::class.java))
+        }
+        apiKeysSummaryTv = keysSubTv
+
+        val autoSwitchProviderRow = Md3eSwitchRow(
+            this, pal,
+            "Автопереключение провайдера",
+            prefs.autoSwitchProvider,
+            subtitle = "Переходить на резерв при лимитах или сбоях"
+        )
+
+        val exclTile = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(12), dp(16), dp(13))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             )
-            setOnClickListener {
-                startActivity(android.content.Intent(this@SettingsActivity, ApiKeysActivity::class.java))
-            }
         }
-        apiKeysSummaryTv = TextView(this).apply {
-            textSize = 12f
-            setTextColor(kPal.onSurfaceVariant)
-            setPadding(dp(2), dp(8), dp(2), 0)
-        }
-        apiKeysEntrySec.addView(openKeysBtn)
-        apiKeysEntrySec.addView(apiKeysSummaryTv)
-
-        val pPal = DynamicTheme.getPalette(this)
-        val autoSwitchProviderRow = Md3eSwitchRow(
-            this,
-            "Автопереключение провайдера при лимитах/сбоях",
-            prefs.autoSwitchProvider,
-            bottomPadDp = 8
-        ).apply {
-            (layoutParams as? LinearLayout.LayoutParams)?.topMargin = dp(10)
-        }
-        val exclTitleTv = TextView(this).apply {
-            text = "Участвуют в автопереключении (нажми, чтобы исключить):"
+        exclTile.addView(TextView(this).apply {
+            text = "Участвуют в автопереключении (тап — исключить)"
             textSize = 12f
             setTextColor(onSurfaceVariant)
-            setPadding(dp(2), dp(2), dp(2), dp(8))
-        }
+            setPadding(0, 0, 0, dp(8))
+        })
         val exclScroll = HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
         }
@@ -896,6 +675,7 @@ class SettingsActivity : AppCompatActivity() {
             orientation = LinearLayout.HORIZONTAL
         }
         exclScroll.addView(exclRow)
+        exclTile.addView(exclScroll)
 
         fun refreshAutoProviderChips() {
             exclRow.removeAllViews()
@@ -907,12 +687,11 @@ class SettingsActivity : AppCompatActivity() {
                     text = if (excluded) "✕ ${prov.shortName}" else "✓ ${prov.shortName}"
                     textSize = 12.5f
                     typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-                    setTextColor(if (excluded) onSurfaceVariant else onSecondaryContainer)
+                    setTextColor(if (excluded) onSurfaceVariant else onPrimaryColor)
                     setPadding(dp(12), dp(7), dp(12), dp(7))
                     background = GradientDrawable().apply {
-                        setColor(if (excluded) surfaceContainerHigh else secondaryContainer)
-                        cornerRadius = dp(16).toFloat()
-                        if (excluded) setStroke(dp(1), pPal.outlineVariant)
+                        setColor(if (excluded) surfaceContainerHigh else primaryColor)
+                        cornerRadius = dp(if (excluded) 12 else 18).toFloat()
                     }
                     layoutParams = LinearLayout.LayoutParams(
                         LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -933,10 +712,11 @@ class SettingsActivity : AppCompatActivity() {
         }
         refreshAutoProviderChips()
 
-        apiKeysEntrySec.addView(autoSwitchProviderRow)
-        apiKeysEntrySec.addView(exclTitleTv)
-        apiKeysEntrySec.addView(exclScroll)
-        content.addView(apiKeysEntrySec)
+        keysGroup.addView(keysNavRow)
+        keysGroup.addView(autoSwitchProviderRow)
+        keysGroup.addView(exclTile)
+        Md3eStyle.applySegmentedGroup(keysGroup, surfaceContainer, density)
+        content.addView(keysGroup)
         updateApiKeysSummary()
 
         onResumeSyncProviders = {
@@ -950,33 +730,43 @@ class SettingsActivity : AppCompatActivity() {
         }
 
         // 5. Память агента
-        val memSec = makeSection("Память агента о тебе", "Контекст, контакты, приоритетные приложения и привычки")
-        val memInput = makeStyledEdit("Опиши себя, контакты и предпочтения...", prefs.userMemory, 6, 12)
-        memSec.addView(memInput)
-        content.addView(memSec)
+        content.addView(Md3eStyle.makeSectionHeader(this, "Память агента о тебе", pal))
+        val memInput = makeStyledEdit("Опиши себя, контакты и предпочтения...", prefs.userMemory, 5, 11)
+        content.addView(memInput)
+        content.addView(makeCaption("Контекст, контакты, приоритетные приложения и привычки"))
 
         // 6. Резервное копирование
-        val backupSec = makeSection(
-            "Резервное копирование",
-            "Экспорт настроек, ключей (нейросетей и поиска), памяти, чатов и медиа в один ZIP-архив (импорт старых JSON тоже поддерживается)"
-        )
+        content.addView(Md3eStyle.makeSectionHeader(this, "Резервное копирование", pal))
+        val backupGroup = makeSegmentGroup()
         val includeKeysSwitch = Md3eSwitchRow(
-            this,
+            this, pal,
             "Включать API-ключи в бэкап",
             prefs.backupIncludeApiKeys,
-            bottomPadDp = 12
+            subtitle = "Настройки, память, чаты и медиа в один ZIP-архив"
         ).apply {
             setOnCheckedChangeListener { _, checked -> prefs.backupIncludeApiKeys = checked }
         }
-        val backupBtnRow = LinearLayout(this).apply {
+        val backupActionsTile = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
         }
-        val exportBtn = createPillButton("Экспорт ZIP", primaryColor, onPrimaryColor).apply {
+        val exportBtn = TextView(this).apply {
+            text = "Экспорт ZIP"
+            textSize = 13.5f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setTextColor(onPrimaryColor)
             gravity = Gravity.CENTER
+            setPadding(dp(12), dp(11), dp(12), dp(11))
+            background = Md3eStyle.connectedHorizontalDrawable(primaryColor, 0, 2, density)
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginEnd = dp(8)
+                marginEnd = dp(3)
             }
+            applySpringTouch(this)
             setOnClickListener {
                 val curProv = prefs.activeProvider
                 val chosenModel = modelInput.text.toString().trim().ifEmpty { prefs.getProviderModel(curProv) }
@@ -994,117 +784,122 @@ class SettingsActivity : AppCompatActivity() {
                 exportLauncher.launch("niobi_backup_$ts.zip")
             }
         }
-        val importBtn = createPillButton("Импорт", secondaryContainer, onSecondaryContainer).apply {
+        val importBtn = TextView(this).apply {
+            text = "Импорт"
+            textSize = 13.5f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setTextColor(onSecondaryContainer)
             gravity = Gravity.CENTER
+            setPadding(dp(12), dp(11), dp(12), dp(11))
+            background = Md3eStyle.connectedHorizontalDrawable(secondaryContainer, 1, 2, density)
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            applySpringTouch(this)
             setOnClickListener {
                 importLauncher.launch(arrayOf("application/zip", "application/json", "text/plain", "*/*"))
             }
         }
-        backupBtnRow.addView(exportBtn)
-        backupBtnRow.addView(importBtn)
-        backupSec.addView(includeKeysSwitch)
-        backupSec.addView(backupBtnRow)
-        content.addView(backupSec)
+        backupActionsTile.addView(exportBtn)
+        backupActionsTile.addView(importBtn)
+        backupGroup.addView(includeKeysSwitch)
+        backupGroup.addView(backupActionsTile)
+        Md3eStyle.applySegmentedGroup(backupGroup, surfaceContainer, density)
+        content.addView(backupGroup)
 
-        // 7. Система
-        val sysSec = makeSection("Система и оболочка", "Оболочка: ${RomAdapter.current.fullDescription} • рекомендуемый режим: ${RomAdapter.current.recommendedWindowMode.shortLabel}")
-        val rescanStatusTv = TextView(this).apply {
-            textSize = 12.5f
-            setTextColor(onSurfaceVariant)
-            visibility = View.GONE
-            setPadding(0, dp(10), 0, 0)
-        }
-        val rescanBtn = createPillButton("Пересканировать систему", secondaryContainer, onSecondaryContainer).apply {
-            gravity = Gravity.CENTER
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            )
-            setOnClickListener {
-                isEnabled = false
-                text = "Сканирую систему..."
-                lifecycleScope.launch {
-                    val info = withContext(Dispatchers.IO) { SystemScanner.scanAndSave(this@SettingsActivity, prefs) }
-                    if (!isFinishing && !isDestroyed) {
-                        isEnabled = true
-                        text = "Пересканировать систему"
-                        rescanStatusTv.text = info
-                        rescanStatusTv.visibility = View.VISIBLE
-                        Toast.makeText(this@SettingsActivity, "Индекс системы обновлён", Toast.LENGTH_SHORT).show()
-                    }
-                }
-            }
-        }
-        val onboardingBtn = createPillButton("Открыть обучение", surfaceContainerHigh, onSurface).apply {
-            gravity = Gravity.CENTER
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(8) }
-            setOnClickListener {
-                startActivity(android.content.Intent(this@SettingsActivity, OnboardingActivity::class.java))
-            }
-        }
-        val oemBatteryBtn = createPillButton("Автозапуск и батарея (${RomAdapter.current.displayName})", surfaceContainerHigh, onSurface).apply {
-            gravity = Gravity.CENTER
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(8) }
-            setOnClickListener { RomAdapter.openBackgroundSettings(this@SettingsActivity) }
-        }
-        val updateBtn = createPillButton("Проверить обновления (v${BuildConfig.VERSION_NAME})", surfaceContainerHigh, onSurface).apply {
-            gravity = Gravity.CENTER
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(8) }
-            setOnClickListener {
-                text = "Проверяю GitHub Releases..."
-                isEnabled = false
-                UpdateChecker.checkAndShow(this@SettingsActivity) {
-                    if (!isFinishing && !isDestroyed) {
-                        text = "Проверить обновления (v${BuildConfig.VERSION_NAME})"
-                        isEnabled = true
-                    }
-                }
-            }
-        }
+        // 7. Система и оболочка (единая сегментированная стопка карточек)
+        content.addView(Md3eStyle.makeSectionHeader(this, "Система и оболочка", pal))
+        val sysGroup = makeSegmentGroup()
         val visualEffectsSwitch = Md3eSwitchRow(
-            this,
-            "Свечение экрана и призрачный курсор агента",
-            prefs.agentVisualEffectsEnabled
+            this, pal,
+            "Свечение и призрачный курсор",
+            prefs.agentVisualEffectsEnabled,
+            subtitle = "Визуальные эффекты во время работы агента"
         ).apply {
             setOnCheckedChangeListener { _, checked ->
                 prefs.agentVisualEffectsEnabled = checked
                 AgentAccessibilityService.instance?.refreshEffectsOverlayState()
             }
         }
-        sysSec.addView(visualEffectsSwitch)
-        sysSec.addView(rescanBtn)
-        sysSec.addView(oemBatteryBtn)
-        val faqBtn = createPillButton("FAQ и подсказки", surfaceContainerHigh, onSurface).apply {
-            gravity = Gravity.CENTER
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(8) }
-            setOnClickListener { showFaqDialog() }
+
+        lateinit var rescanTitleTv: TextView
+        var rescanSubTv: TextView? = null
+        var isRescanning = false
+        val (rescanRow, rTitle, rSub) = makeActionRow(
+            title = "Пересканировать систему",
+            subtitle = "${RomAdapter.current.fullDescription} • рек.: ${RomAdapter.current.recommendedWindowMode.shortLabel}",
+            trailing = "↻",
+            trailingColor = primaryColor
+        ) {
+            if (isRescanning) return@makeActionRow
+            isRescanning = true
+            rescanTitleTv.text = "Сканирую систему..."
+            lifecycleScope.launch {
+                val info = withContext(Dispatchers.IO) { SystemScanner.scanAndSave(this@SettingsActivity, prefs) }
+                if (!isFinishing && !isDestroyed) {
+                    isRescanning = false
+                    rescanTitleTv.text = "Пересканировать систему"
+                    rescanSubTv?.text = info
+                    Toast.makeText(this@SettingsActivity, "Индекс системы обновлён", Toast.LENGTH_SHORT).show()
+                }
+            }
         }
-        sysSec.addView(onboardingBtn)
-        sysSec.addView(faqBtn)
-        sysSec.addView(updateBtn)
-        sysSec.addView(rescanStatusTv)
-        content.addView(sysSec)
+        rescanTitleTv = rTitle
+        rescanSubTv = rSub
+
+        val (oemBatteryRow, _, _) = makeActionRow(
+            title = "Автозапуск и батарея",
+            subtitle = RomAdapter.current.displayName
+        ) {
+            RomAdapter.openBackgroundSettings(this@SettingsActivity)
+        }
+        val (onboardingRow, _, _) = makeActionRow(
+            title = "Открыть обучение",
+            subtitle = "Пошаговая настройка разрешений и режимов"
+        ) {
+            startActivity(Intent(this@SettingsActivity, OnboardingActivity::class.java))
+        }
+        val (faqRow, _, _) = makeActionRow(
+            title = "FAQ и подсказки",
+            subtitle = "Ответы по режимам, VPN, шлюзам и ошибкам"
+        ) {
+            showFaqDialog()
+        }
+
+        lateinit var updateTitleTv: TextView
+        var isCheckingUpd = false
+        val (updateRow, uTitle, _) = makeActionRow(
+            title = "Проверить обновления",
+            subtitle = "Установлена сборка v${BuildConfig.VERSION_NAME}"
+        ) {
+            if (isCheckingUpd) return@makeActionRow
+            isCheckingUpd = true
+            updateTitleTv.text = "Проверяю GitHub Releases..."
+            UpdateChecker.checkAndShow(this@SettingsActivity) {
+                if (!isFinishing && !isDestroyed) {
+                    isCheckingUpd = false
+                    updateTitleTv.text = "Проверить обновления"
+                }
+            }
+        }
+        updateTitleTv = uTitle
+
+        sysGroup.addView(visualEffectsSwitch)
+        sysGroup.addView(rescanRow)
+        sysGroup.addView(oemBatteryRow)
+        sysGroup.addView(onboardingRow)
+        sysGroup.addView(faqRow)
+        sysGroup.addView(updateRow)
+        Md3eStyle.applySegmentedGroup(sysGroup, surfaceContainer, density)
+        content.addView(sysGroup)
 
         onBackupImported = {
             autoSendSwitch.isChecked = prefs.autoSendMessages
             hideWaitsSwitch.isChecked = prefs.hideWaitsInReport
             selectedWinMode = WindowMode.fromId(prefs.windowModeId)
-            refreshWinPills()
+            winGroup.selectById(selectedWinMode.id, animate = false, notify = false)
+            refreshWinDesc()
             selectedThinkingMode = prefs.thinkingMode.takeIf { it in listOf("auto", "always", "off") } ?: "auto"
-            refreshThinkingPills()
+            thinkGroup.selectById(selectedThinkingMode, animate = false, notify = false)
+            refreshThinkingDesc()
             memInput.setText(prefs.userMemory)
             visualEffectsSwitch.isChecked = prefs.agentVisualEffectsEnabled
             onResumeSyncProviders?.invoke()
@@ -1117,7 +912,6 @@ class SettingsActivity : AppCompatActivity() {
             prefs.setProviderModel(curProv, chosenModel)
             prefs.modelSelectionMode = selectedModelMode
             prefs.thinkingMode = selectedThinkingMode
-            // ключи управляются через ApiKeysActivity: prefs.apiKeysRaw = keysInput.text.toString()
             prefs.userMemory = memInput.text.toString()
             prefs.autoSendMessages = autoSendSwitch.isChecked
             prefs.hideWaitsInReport = hideWaitsSwitch.isChecked
@@ -1134,17 +928,67 @@ class SettingsActivity : AppCompatActivity() {
 
         val bottomSaveBtn = createPillButton("Сохранить настройки", primaryColor, onPrimaryColor).apply {
             gravity = Gravity.CENTER
-            setPadding(dp(18), dp(13), dp(18), dp(13))
+            setPadding(dp(18), dp(14), dp(18), dp(14))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply {
-                topMargin = dp(10)
-                bottomMargin = dp(14)
+                topMargin = dp(16)
+                bottomMargin = dp(6)
             }
             setOnClickListener { saveAction() }
         }
         content.addView(bottomSaveBtn)
+
+        // 8. О приложении (сегментированная пара карточек, сохраняет пасхалку 7 тапов)
+        content.addView(Md3eStyle.makeSectionHeader(this, "О приложении", pal, topMarginDp = 12))
+        val aboutGroup = makeSegmentGroup()
+        val currentVersionName = try {
+            packageManager.getPackageInfo(packageName, 0).versionName ?: "?"
+        } catch (_: Exception) {
+            "?"
+        }
+        var verTapCount = 0
+        var lastVerTapMs = 0L
+        val (versionRow, _, _) = makeActionRow(
+            title = "Текущая версия",
+            subtitle = null,
+            trailing = "v$currentVersionName",
+            trailingColor = primaryColor,
+            trailingMono = true
+        ) {}
+        versionRow.setOnClickListener { v ->
+            val nowTap = SystemClock.uptimeMillis()
+            if (nowTap - lastVerTapMs > 1800L) verTapCount = 0
+            lastVerTapMs = nowTap
+            verTapCount++
+            if (verTapCount in 4..6) v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            if (verTapCount >= 7) {
+                verTapCount = 0
+                v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                startActivity(Intent(this@SettingsActivity, EasterEggActivity::class.java))
+            }
+        }
+        val (authorRow, _, _) = makeActionRow(
+            title = "Автор — boogiebeexxx",
+            subtitle = "t.me/wybio",
+            trailing = "↗",
+            trailingColor = primaryColor
+        ) {
+            try {
+                startActivity(
+                    Intent(Intent.ACTION_VIEW, Uri.parse("https://t.me/wybio")).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                )
+            } catch (_: Exception) {
+                Toast.makeText(this@SettingsActivity, "Не удалось открыть ссылку", Toast.LENGTH_SHORT).show()
+            }
+        }
+        aboutGroup.addView(versionRow)
+        aboutGroup.addView(authorRow)
+        Md3eStyle.applySegmentedGroup(aboutGroup, surfaceContainer, density)
+        content.addView(aboutGroup)
 
         topBar.background = null
         topBar.clipChildren = false
@@ -1192,116 +1036,6 @@ class SettingsActivity : AppCompatActivity() {
                     .start()
             }
         }
-
-
-        // Карточка «О приложении»: версия и ссылка на автора
-        val aboutPal = DynamicTheme.getPalette(this)
-        val aboutDp: (Int) -> Int = { v -> (v * resources.displayMetrics.density).toInt() }
-        val currentVersionName = try {
-            packageManager.getPackageInfo(packageName, 0).versionName ?: "?"
-        } catch (_: Exception) {
-            "?"
-        }
-        val aboutCard = android.widget.LinearLayout(this).apply {
-            orientation = android.widget.LinearLayout.VERTICAL
-            setPadding(aboutDp(16), aboutDp(14), aboutDp(16), aboutDp(14))
-            background = android.graphics.drawable.GradientDrawable().apply {
-                setColor(aboutPal.surfaceContainer)
-                cornerRadius = aboutDp(24).toFloat()
-                setStroke(aboutDp(1), aboutPal.outlineVariant)
-            }
-            layoutParams = android.widget.LinearLayout.LayoutParams(
-                android.widget.LinearLayout.LayoutParams.MATCH_PARENT,
-                android.widget.LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                topMargin = aboutDp(6)
-                bottomMargin = aboutDp(12)
-            }
-        }
-        val versionField = android.widget.LinearLayout(this).apply {
-            orientation = android.widget.LinearLayout.HORIZONTAL
-            gravity = android.view.Gravity.CENTER_VERTICAL
-            setPadding(aboutDp(14), aboutDp(10), aboutDp(14), aboutDp(10))
-            background = android.graphics.drawable.GradientDrawable().apply {
-                setColor(aboutPal.surfaceContainerHigh)
-                cornerRadius = aboutDp(16).toFloat()
-                setStroke(aboutDp(1), aboutPal.outlineVariant)
-            }
-            layoutParams = android.widget.LinearLayout.LayoutParams(
-                android.widget.LinearLayout.LayoutParams.MATCH_PARENT,
-                android.widget.LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = aboutDp(10) }
-        }
-        versionField.addView(android.widget.TextView(this).apply {
-            text = "Текущая версия"
-            textSize = 13f
-            setTextColor(aboutPal.onSurfaceVariant)
-            layoutParams = android.widget.LinearLayout.LayoutParams(
-                0,
-                android.widget.LinearLayout.LayoutParams.WRAP_CONTENT,
-                1f
-            )
-        })
-        versionField.addView(android.widget.TextView(this).apply {
-            text = "v$currentVersionName"
-            textSize = 13f
-            typeface = android.graphics.Typeface.MONOSPACE
-            setTextColor(aboutPal.onSurface)
-        })
-        var verTapCount = 0
-        var lastVerTapMs = 0L
-        versionField.isClickable = true
-        versionField.setOnClickListener { v ->
-            val nowTap = android.os.SystemClock.uptimeMillis()
-            if (nowTap - lastVerTapMs > 1800L) verTapCount = 0
-            lastVerTapMs = nowTap
-            verTapCount++
-            if (verTapCount in 4..6) v.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
-            if (verTapCount >= 7) {
-                verTapCount = 0
-                v.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
-                startActivity(android.content.Intent(this@SettingsActivity, EasterEggActivity::class.java))
-            }
-        }
-        applySpringTouch(versionField)
-        aboutCard.addView(versionField)
-        val authorBtn = android.widget.TextView(this).apply {
-            text = "Автор — boogiebeexxx ↗"
-            textSize = 13.5f
-            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.BOLD)
-            setTextColor(aboutPal.onSecondaryContainer)
-            gravity = android.view.Gravity.CENTER
-            setPadding(aboutDp(16), aboutDp(11), aboutDp(16), aboutDp(11))
-            background = android.graphics.drawable.GradientDrawable().apply {
-                setColor(aboutPal.secondaryContainer)
-                cornerRadius = aboutDp(22).toFloat()
-            }
-            layoutParams = android.widget.LinearLayout.LayoutParams(
-                android.widget.LinearLayout.LayoutParams.MATCH_PARENT,
-                android.widget.LinearLayout.LayoutParams.WRAP_CONTENT
-            )
-            setOnClickListener {
-                try {
-                    startActivity(
-                        android.content.Intent(
-                            android.content.Intent.ACTION_VIEW,
-                            android.net.Uri.parse("https://t.me/wybio")
-                        ).apply {
-                            addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-                        }
-                    )
-                } catch (_: Exception) {
-                    android.widget.Toast.makeText(
-                        this@SettingsActivity,
-                        "Не удалось открыть ссылку",
-                        android.widget.Toast.LENGTH_SHORT
-                    ).show()
-                }
-            }
-        }
-        applySpringTouch(authorBtn)
-        aboutCard.addView(authorBtn)
-        content.addView(aboutCard)
 
         fun syncSettingsPadding() {
             val topBarH = topBar.height
@@ -1478,7 +1212,7 @@ class SettingsActivity : AppCompatActivity() {
             if (c > 0) "${prov.shortName}: $c" else null
         }.joinToString(", ")
         apiKeysSummaryTv?.text = if (total == 0) {
-            "Ключи не добавлены — нажми для настройки провайдеров и API-ключей"
+            "Ключи не добавлены — нажми для настройки провайдеров"
         } else {
             "Основной: $activeLabel • ключей/слотов: $total ($breakdown)"
         }
@@ -1505,7 +1239,7 @@ class SettingsActivity : AppCompatActivity() {
 
         val items = listOf(
             "Чем отличаются режимы Агент и Чат?" to
-                "Иконка с галстуком — Агент (управляет смартфоном через Accessibility). Иконка диалога — прямой Чат с ИИ без кликов по экрану (поддерживает Markdown, код, таблицы, файлы и память).",
+                "Иконка с галстуком — Агент (управляет смартфоном через Accessibility). Иконка диалога — прямой Чат с ИИ без кликов по экрану (поддерживает Markdown, код, таблицы, формулы, файлы и память).",
             "HTTP 403 / геоблок / google.com/sorry" to
                 "Для Google Gemini, AI Studio и импорта публичных ссылок нужен VPN/прокси. Если при импорте вылезла страница sorry/index — пройди капчу прямо в окне импорта или зафиксируй один выходной узел VPN без ротации IP.",
             "HTTP 402 или 429 на провайдере" to
@@ -1516,19 +1250,21 @@ class SettingsActivity : AppCompatActivity() {
                 "Нажми на любой ответ в чате, чтобы увидеть использованную модель, время ответа, поисковые запросы, перегенерировать ответ, скопировать логи или удалить сообщение. Удержание включает мультивыбор."
         )
 
+        val faqGroup = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(10) }
+        }
         items.forEach { (q, a) ->
             val box = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
-                setPadding(dp(13), dp(10), dp(13), dp(10))
-                background = GradientDrawable().apply {
-                    setColor(surfaceContainer)
-                    cornerRadius = dp(16).toFloat()
-                    setStroke(dp(1), outlineVariant)
-                }
+                setPadding(dp(14), dp(11), dp(14), dp(11))
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { bottomMargin = dp(8) }
+                )
             }
             box.addView(TextView(this).apply {
                 text = q
@@ -1543,8 +1279,10 @@ class SettingsActivity : AppCompatActivity() {
                 setLineSpacing(dp(2).toFloat(), 1.07f)
                 setTextColor(onSurfaceVariant)
             })
-            card.addView(box)
+            faqGroup.addView(box)
         }
+        Md3eStyle.applySegmentedGroup(faqGroup, surfaceContainer, resources.displayMetrics.density, gapDp = 3, outerDp = 18f, innerDp = 5f)
+        card.addView(faqGroup)
 
         var dlg: AlertDialog? = null
         card.addView(createPillButton("Понятно", primaryColor, onPrimaryColor).apply {

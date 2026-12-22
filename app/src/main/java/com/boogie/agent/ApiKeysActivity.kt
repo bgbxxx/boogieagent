@@ -56,9 +56,7 @@ class ApiKeysActivity : AppCompatActivity() {
     private var selectedSearchProvider: SearchProvider = SearchProvider.TAVILY
     private var awaitingSearchClipboardProvider: SearchProvider? = null
 
-    private var tabAiBtn: TextView? = null
-    private var tabSearchBtn: TextView? = null
-    private var tabIndicatorView: View? = null
+    private var modeSwitchGroup: Md3eConnectedGroup? = null
     private var contentRef: LinearLayout? = null
     private var providerCardTitleTv: TextView? = null
     private var actionsCardTitleTv: TextView? = null
@@ -67,7 +65,7 @@ class ApiKeysActivity : AppCompatActivity() {
     private var searchGuideBadgeTv: TextView? = null
     private var searchGuideStepsTv: TextView? = null
 
-    private var providerChipsRow: LinearLayout? = null
+    private var providerGroup: Md3eConnectedGroup? = null
     private var makeActiveProvBtn: TextView? = null
     private var actionsCardRef: LinearLayout? = null
     private var listCardRef: LinearLayout? = null
@@ -150,68 +148,26 @@ class ApiKeysActivity : AppCompatActivity() {
         topBar.addView(titleCol)
         root.addView(topBar)
 
-        // Компактный переключатель [ Нейросети | Поиск ] со скользящей пилюлей
-        val modeSwitchWrap = FrameLayout(this).apply {
-            setPadding(dp(4), dp(4), dp(4), dp(4))
-            background = GradientDrawable().apply {
-                setColor(pal.surfaceContainerHigh)
-                cornerRadius = dp(22).toFloat()
-                setStroke(dp(1), pal.outlineVariant)
-            }
+        // MD3E Connected Button Group [ Нейросети | Поиск ]
+        val modeGroup = Md3eConnectedGroup(this, pal, fillWidth = true, buttonHeightDp = 44, textSizeSp = 13.5f).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(46)
+                LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = dp(12) }
         }
-        val indicator = View(this).apply {
-            background = GradientDrawable().apply {
-                setColor(pal.primary)
-                cornerRadius = dp(18).toFloat()
-            }
-            layoutParams = FrameLayout.LayoutParams(0, dp(38)).apply {
-                gravity = Gravity.CENTER_VERTICAL or Gravity.START
-            }
+        val initSearchCnt = prefs.getAllSearchKeysCount()
+        modeGroup.setItems(
+            listOf(
+                Md3eConnectedGroup.SegmentItem("ai", "Нейросети"),
+                Md3eConnectedGroup.SegmentItem("search", if (initSearchCnt > 0) "Поиск ($initSearchCnt)" else "Поиск")
+            ),
+            initialSelectedId = if (isSearchTab) "search" else "ai"
+        )
+        modeGroup.onItemSelected = { id, _ ->
+            switchModeTab(toSearch = (id == "search"))
         }
-        tabIndicatorView = indicator
-        val tabsRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT
-            )
-        }
-        tabAiBtn = TextView(this).apply {
-            text = "Нейросети"
-            textSize = 13.5f
-            gravity = Gravity.CENTER
-            setPadding(dp(10), dp(9), dp(10), dp(9))
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            applySpringTouch(this)
-            setOnClickListener { switchModeTab(toSearch = false) }
-        }
-        tabSearchBtn = TextView(this).apply {
-            text = "Поиск"
-            textSize = 13.5f
-            gravity = Gravity.CENTER
-            setPadding(dp(10), dp(9), dp(10), dp(9))
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            applySpringTouch(this)
-            setOnClickListener { switchModeTab(toSearch = true) }
-        }
-        tabsRow.addView(tabAiBtn)
-        tabsRow.addView(tabSearchBtn)
-        modeSwitchWrap.addView(indicator)
-        modeSwitchWrap.addView(tabsRow)
-        modeSwitchWrap.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
-            val halfW = (v.width - v.paddingLeft - v.paddingRight) / 2
-            if (halfW > 0 && indicator.layoutParams.width != halfW) {
-                indicator.layoutParams = (indicator.layoutParams as FrameLayout.LayoutParams).apply {
-                    width = halfW
-                }
-                indicator.translationX = if (isSearchTab) halfW.toFloat() else 0f
-            }
-        }
-        root.addView(modeSwitchWrap)
+        modeSwitchGroup = modeGroup
+        root.addView(modeGroup)
 
         // Прокручиваемое содержимое
         val scroll = ScrollView(this).apply {
@@ -330,11 +286,11 @@ class ApiKeysActivity : AppCompatActivity() {
 
         val provScroll = android.widget.HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
+            isFillViewport = true
         }
-        providerChipsRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-        }
-        provScroll.addView(providerChipsRow)
+        val pGroup = Md3eConnectedGroup(this, pal, fillWidth = false, buttonHeightDp = 40, textSizeSp = 12.5f)
+        providerGroup = pGroup
+        provScroll.addView(pGroup)
         providerCard.addView(provScroll)
         content.addView(providerCard, 0)
 
@@ -1185,15 +1141,7 @@ class ApiKeysActivity : AppCompatActivity() {
         if (isSearchTab == toSearch) return
         val dir = if (toSearch) 1f else -1f
         isSearchTab = toSearch
-        val ind = tabIndicatorView
-        if (ind != null && ind.width > 0) {
-            ind.animate().cancel()
-            ind.animate()
-                .translationX(if (toSearch) ind.width.toFloat() else 0f)
-                .setDuration(240L)
-                .setInterpolator(OvershootInterpolator(0.95f))
-                .start()
-        }
+        modeSwitchGroup?.selectById(if (toSearch) "search" else "ai", animate = true, notify = false)
         val box = contentRef
         if (box != null) {
             box.animate().cancel()
@@ -1221,29 +1169,8 @@ class ApiKeysActivity : AppCompatActivity() {
 
     private fun refreshModeSwitchUi() {
         val searchCnt = prefs.getAllSearchKeysCount()
-        tabSearchBtn?.text = if (searchCnt > 0) "Поиск ($searchCnt)" else "Поиск"
-
-        val aiBtn = tabAiBtn
-        val srchBtn = tabSearchBtn
-        if (aiBtn != null) {
-            aiBtn.setTextColor(if (!isSearchTab) pal.onPrimary else pal.onSurfaceVariant)
-            aiBtn.typeface = Typeface.create("sans-serif-medium", if (!isSearchTab) Typeface.BOLD else Typeface.NORMAL)
-            aiBtn.background = null
-        }
-        if (srchBtn != null) {
-            srchBtn.setTextColor(if (isSearchTab) pal.onPrimary else pal.onSurfaceVariant)
-            srchBtn.typeface = Typeface.create("sans-serif-medium", if (isSearchTab) Typeface.BOLD else Typeface.NORMAL)
-            srchBtn.background = null
-        }
-        tabIndicatorView?.let { ind ->
-            if (ind.width > 0) {
-                val targetX = if (isSearchTab) ind.width.toFloat() else 0f
-                if (kotlin.math.abs(ind.translationX - targetX) > 1f) {
-                    ind.animate().cancel()
-                    ind.translationX = targetX
-                }
-            }
-        }
+        modeSwitchGroup?.updateItemLabel("search", if (searchCnt > 0) "Поиск ($searchCnt)" else "Поиск")
+        modeSwitchGroup?.selectById(if (isSearchTab) "search" else "ai", animate = false, notify = false)
     }
 
     private fun refreshUi() {
@@ -1300,6 +1227,7 @@ class ApiKeysActivity : AppCompatActivity() {
                     keysListContainer.addView(
                         buildKeyRow(
                             index = idx + 1,
+                            totalCount = keys.size,
                             key = key,
                             density = density,
                             res = validationCache[searchCacheKey(sp, key)],
@@ -1365,6 +1293,7 @@ class ApiKeysActivity : AppCompatActivity() {
                 keysListContainer.addView(
                     buildKeyRow(
                         index = idx + 1,
+                        totalCount = keys.size,
                         key = key,
                         density = density,
                         res = validationCache[cacheKey(selectedProvider, key)],
@@ -1378,6 +1307,7 @@ class ApiKeysActivity : AppCompatActivity() {
 
     private fun buildKeyRow(
         index: Int,
+        totalCount: Int,
         key: String,
         density: Float,
         res: KeyValidationResult?,
@@ -1398,18 +1328,19 @@ class ApiKeysActivity : AppCompatActivity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(12), dp(11), dp(10), dp(11))
-            background = GradientDrawable().apply {
-                setColor(pal.surfaceContainerHigh)
-                cornerRadius = dp(18).toFloat()
-                setStroke(
-                    dp(1),
-                    if (status == KeyCheckStatus.INVALID) Color.parseColor("#F2B8B5") else pal.outlineVariant
-                )
-            }
+            background = Md3eStyle.segmentedDrawable(
+                bgColor = pal.surfaceContainerHigh,
+                index = index - 1,
+                count = totalCount,
+                density = density,
+                outerDp = 18f,
+                innerDp = 5f,
+                strokeColor = if (status == KeyCheckStatus.INVALID) Color.parseColor("#F2B8B5") else null
+            )
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(8) }
+            ).apply { bottomMargin = if (index < totalCount) dp(3) else 0 }
         }
 
         val infoCol = LinearLayout(this).apply {
@@ -1553,12 +1484,10 @@ class ApiKeysActivity : AppCompatActivity() {
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
     private fun refreshProviderTabsUi() {
-        val row = providerChipsRow ?: return
-        row.removeAllViews()
+        val group = providerGroup ?: return
 
         if (isSearchTab) {
-            SearchProvider.values().forEach { sp ->
-                val isSel = sp == selectedSearchProvider
+            val segItems = SearchProvider.values().map { sp ->
                 val isActive = sp == prefs.activeSearchProvider
                 val cnt = prefs.getSearchProviderKeysList(sp).size
                 val label = buildString {
@@ -1566,42 +1495,25 @@ class ApiKeysActivity : AppCompatActivity() {
                     append(sp.shortName)
                     if (cnt > 0) append(" ($cnt)")
                 }
-                val chip = TextView(this).apply {
-                    text = label
-                    textSize = 12.5f
-                    typeface = Typeface.create("sans-serif-medium", if (isSel) Typeface.BOLD else Typeface.NORMAL)
-                    setTextColor(
-                        when {
-                            isSel -> pal.onPrimary
-                            cnt > 0 -> pal.onSecondaryContainer
-                            else -> pal.onSurfaceVariant
-                        }
-                    )
-                    setPadding(dp(12), dp(7), dp(12), dp(7))
-                    background = GradientDrawable().apply {
-                        setColor(
-                            when {
-                                isSel -> pal.primary
-                                cnt > 0 -> pal.secondaryContainer
-                                else -> pal.surfaceContainerHigh
-                            }
-                        )
-                        cornerRadius = dp(16).toFloat()
-                    }
-                    layoutParams = LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.WRAP_CONTENT,
-                        LinearLayout.LayoutParams.WRAP_CONTENT
-                    ).apply { marginEnd = dp(6) }
-                    applySpringTouch(this)
-                    setOnClickListener {
-                        if (selectedSearchProvider == sp) return@setOnClickListener
+                Md3eConnectedGroup.SegmentItem("s:${sp.id}", label, mutedText = cnt == 0)
+            }
+            val expectedIds = segItems.map { it.id }
+            val selKey = "s:${selectedSearchProvider.id}"
+            if (group.currentIds() != expectedIds) {
+                group.setItems(segItems, initialSelectedId = selKey)
+                group.onItemSelected = { id, _ ->
+                    val sp = SearchProvider.fromId(id.removePrefix("s:"))
+                    if (selectedSearchProvider != sp) {
                         selectedSearchProvider = sp
                         updateAutoButtonState()
                         refreshUi()
                     }
                 }
-                row.addView(chip)
+            } else {
+                segItems.forEach { group.updateItemLabel(it.id, it.label, it.mutedText) }
+                group.selectById(selKey, animate = true, notify = false)
             }
+
             searchGuideCardRef?.visibility = View.VISIBLE
             customEndpointsCard?.visibility = View.GONE
             actionsCardRef?.visibility = View.VISIBLE
@@ -1616,8 +1528,7 @@ class ApiKeysActivity : AppCompatActivity() {
             return
         }
 
-        AiProvider.values().forEach { prov ->
-            val isSel = prov == selectedProvider
+        val segItems = AiProvider.values().map { prov ->
             val isActive = prov == prefs.activeProvider
             val cnt = if (prov == AiProvider.CUSTOM) prefs.getCustomEndpoints().count { it.isReady() } else prefs.getProviderKeysList(prov).size
             val label = buildString {
@@ -1625,42 +1536,25 @@ class ApiKeysActivity : AppCompatActivity() {
                 append(prov.shortName)
                 if (cnt > 0) append(" ($cnt)")
             }
-            val chip = TextView(this).apply {
-                text = label
-                textSize = 12.5f
-                typeface = Typeface.create("sans-serif-medium", if (isSel) Typeface.BOLD else Typeface.NORMAL)
-                setTextColor(
-                    when {
-                        isSel -> pal.onPrimary
-                        cnt > 0 -> pal.onSecondaryContainer
-                        else -> pal.onSurfaceVariant
-                    }
-                )
-                setPadding(dp(12), dp(7), dp(12), dp(7))
-                background = GradientDrawable().apply {
-                    setColor(
-                        when {
-                            isSel -> pal.primary
-                            cnt > 0 -> pal.secondaryContainer
-                            else -> pal.surfaceContainerHigh
-                        }
-                    )
-                    cornerRadius = dp(16).toFloat()
-                }
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { marginEnd = dp(6) }
-                applySpringTouch(this)
-                setOnClickListener {
-                    if (selectedProvider == prov) return@setOnClickListener
+            Md3eConnectedGroup.SegmentItem("a:${prov.id}", label, mutedText = cnt == 0)
+        }
+        val expectedIds = segItems.map { it.id }
+        val selKey = "a:${selectedProvider.id}"
+        if (group.currentIds() != expectedIds) {
+            group.setItems(segItems, initialSelectedId = selKey)
+            group.onItemSelected = { id, _ ->
+                val prov = AiProvider.fromId(id.removePrefix("a:"))
+                if (selectedProvider != prov) {
                     selectedProvider = prov
                     updateAutoButtonState()
                     refreshUi()
                 }
             }
-            row.addView(chip)
+        } else {
+            segItems.forEach { group.updateItemLabel(it.id, it.label, it.mutedText) }
+            group.selectById(selKey, animate = true, notify = false)
         }
+
         val isCustom = selectedProvider == AiProvider.CUSTOM
         searchGuideCardRef?.visibility = View.GONE
         customEndpointsCard?.visibility = if (isCustom) View.VISIBLE else View.GONE
@@ -1697,7 +1591,7 @@ class ApiKeysActivity : AppCompatActivity() {
             return
         }
         val density = resources.displayMetrics.density
-        eps.forEach { ep ->
+        eps.forEachIndexed { epIdx, ep ->
             val isAct = ep.id == activeId
             val cKey = "custom_ep|${ep.id}"
             val res = validationCache[cKey]
@@ -1714,15 +1608,19 @@ class ApiKeysActivity : AppCompatActivity() {
             val card = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 setPadding(dp(13), dp(11), dp(11), dp(11))
-                background = GradientDrawable().apply {
-                    setColor(pal.surfaceContainerHigh)
-                    cornerRadius = dp(18).toFloat()
-                    setStroke(dp(1), if (isAct) pal.primary else pal.outlineVariant)
-                }
+                background = Md3eStyle.segmentedDrawable(
+                    bgColor = pal.surfaceContainerHigh,
+                    index = epIdx,
+                    count = eps.size,
+                    density = density,
+                    outerDp = 18f,
+                    innerDp = 5f,
+                    strokeColor = if (isAct) pal.primary else null
+                )
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { bottomMargin = dp(8) }
+                ).apply { bottomMargin = if (epIdx < eps.lastIndex) dp(3) else 0 }
             }
 
             val topRow = LinearLayout(this).apply {
