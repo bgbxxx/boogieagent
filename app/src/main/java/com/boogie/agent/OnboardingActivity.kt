@@ -1,22 +1,28 @@
 package com.boogie.agent
 
+import android.content.Context
 import android.content.Intent
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
+import android.os.SystemClock
 import android.provider.Settings
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.animation.DecelerateInterpolator
-import android.view.animation.OvershootInterpolator
 import android.widget.*
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
 import kotlin.math.abs
+import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 class OnboardingActivity : AppCompatActivity() {
 
@@ -24,18 +30,145 @@ class OnboardingActivity : AppCompatActivity() {
     private lateinit var pal: ExpressivePalette
     private lateinit var stepCounterTv: TextView
     private lateinit var slideHost: FrameLayout
-    private lateinit var dotsRow: LinearLayout
+    private lateinit var dotsIndicator: OnboardingDotsView
     private lateinit var backBtn: TextView
     private lateinit var nextBtn: TextView
 
     private val totalPages = 5
     private var currentPage = 0
-    private val dotViews = mutableListOf<View>()
 
     private var touchSlop = 0
     private var swipeStartX = 0f
     private var swipeStartY = 0f
     private var swipeTracking = false
+
+    private inner class OnboardingDotsView(
+        ctx: Context,
+        private val count: Int,
+        private val onDotClick: (Int) -> Unit
+    ) : View(ctx) {
+        private val d = resources.displayMetrics.density
+        private val dotH = 8f * d
+        private val inactiveW = 8f * d
+        private val activeW = 26f * d
+        private val gap = 8f * d
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+        private val rect = RectF()
+        private val pos = FloatArray(count) { if (it == 0) 1f else 0f }
+        private val vel = FloatArray(count)
+        private val centers = FloatArray(count)
+        private var targetIdx = 0
+        private var running = false
+        private var lastNs = 0L
+        private val stepRunnable = Runnable { step() }
+
+        fun setSelectedIndex(idx: Int, animate: Boolean) {
+            targetIdx = idx.coerceIn(0, count - 1)
+            if (!animate) {
+                running = false
+                removeCallbacks(stepRunnable)
+                for (i in 0 until count) {
+                    pos[i] = if (i == targetIdx) 1f else 0f
+                    vel[i] = 0f
+                }
+                invalidate()
+                return
+            }
+            if (!running) {
+                running = true
+                lastNs = SystemClock.elapsedRealtimeNanos()
+                postOnAnimation(stepRunnable)
+            }
+        }
+
+        private fun step() {
+            if (!running) return
+            val now = SystemClock.elapsedRealtimeNanos()
+            val dt = ((now - lastNs) * 1e-9f).coerceIn(0.001f, 0.032f)
+            lastNs = now
+            val k = 420f
+            val c = 2f * sqrt(k) * 0.68f
+            var rem = dt
+            while (rem > 0f) {
+                val s = if (rem > 0.004f) 0.004f else rem
+                for (i in 0 until count) {
+                    val t = if (i == targetIdx) 1f else 0f
+                    val a = k * (t - pos[i]) - c * vel[i]
+                    vel[i] += a * s
+                    pos[i] += vel[i] * s
+                }
+                rem -= s
+            }
+            var settled = true
+            for (i in 0 until count) {
+                val t = if (i == targetIdx) 1f else 0f
+                if (abs(pos[i] - t) > 0.001f || abs(vel[i]) > 0.004f) {
+                    settled = false
+                    break
+                }
+            }
+            if (settled) {
+                for (i in 0 until count) {
+                    pos[i] = if (i == targetIdx) 1f else 0f
+                    vel[i] = 0f
+                }
+                running = false
+                invalidate()
+            } else {
+                invalidate()
+                postOnAnimation(stepRunnable)
+            }
+        }
+
+        override fun onTouchEvent(event: MotionEvent): Boolean {
+            if (event.actionMasked == MotionEvent.ACTION_UP) {
+                var best = -1
+                var bestDist = Float.MAX_VALUE
+                for (i in 0 until count) {
+                    val dist = abs(event.x - centers[i])
+                    if (dist < bestDist) {
+                        bestDist = dist
+                        best = i
+                    }
+                }
+                if (best in 0 until count && bestDist <= 26f * d) {
+                    onDotClick(best)
+                }
+                return true
+            }
+            return event.actionMasked == MotionEvent.ACTION_DOWN || super.onTouchEvent(event)
+        }
+
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val h = (28f * d).roundToInt()
+            setMeasuredDimension(MeasureSpec.getSize(widthMeasureSpec), resolveSize(h, heightMeasureSpec))
+        }
+
+        override fun onDetachedFromWindow() {
+            running = false
+            removeCallbacks(stepRunnable)
+            super.onDetachedFromWindow()
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            var totalW = gap * (count - 1)
+            for (i in 0 until count) {
+                totalW += inactiveW + (activeW - inactiveW) * pos[i].coerceIn(0f, 1.1f)
+            }
+            var x = (width - totalW) * 0.5f
+            val top = (height - dotH) * 0.5f
+            val r = dotH * 0.5f
+            for (i in 0 until count) {
+                val p = pos[i].coerceIn(0f, 1.1f)
+                val w = (inactiveW + (activeW - inactiveW) * p).coerceAtLeast(dotH)
+                paint.color = Md3eStyle.blendColors(pal.outlineVariant, pal.primary, p.coerceIn(0f, 1f))
+                rect.set(x, top, x + w, top + dotH)
+                canvas.drawRoundRect(rect, r, r, paint)
+                centers[i] = x + w * 0.5f
+                x += w + gap
+            }
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -94,33 +227,18 @@ class OnboardingActivity : AppCompatActivity() {
         }
         root.addView(slideHost)
 
-        dotsRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            setPadding(0, dp(12), 0, dp(14))
-            layoutTransition = android.animation.LayoutTransition().apply {
-                enableTransitionType(android.animation.LayoutTransition.CHANGING)
-                setDuration(200L)
+        dotsIndicator = OnboardingDotsView(this, totalPages) { i ->
+            if (i != currentPage) showPage(i, forward = i > currentPage, animate = true)
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(32)
+            ).apply {
+                topMargin = dp(6)
+                bottomMargin = dp(8)
             }
         }
-        for (i in 0 until totalPages) {
-            val dot = View(this).apply {
-                background = GradientDrawable().apply {
-                    cornerRadius = dp(6).toFloat()
-                    setColor(pal.outlineVariant)
-                }
-                layoutParams = LinearLayout.LayoutParams(dp(8), dp(8)).apply {
-                    marginStart = dp(4)
-                    marginEnd = dp(4)
-                }
-                setOnClickListener {
-                    if (i != currentPage) showPage(i, forward = i > currentPage, animate = true)
-                }
-            }
-            dotViews.add(dot)
-            dotsRow.addView(dot)
-        }
-        root.addView(dotsRow)
+        root.addView(dotsIndicator)
 
         val navRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -211,14 +329,7 @@ class OnboardingActivity : AppCompatActivity() {
         stepCounterTv.text = "Шаг ${currentPage + 1} из $totalPages"
         backBtn.visibility = if (currentPage == 0) View.GONE else View.VISIBLE
         nextBtn.text = if (currentPage == totalPages - 1) "Начать работу" else "Далее"
-
-        dotViews.forEachIndexed { i, dot ->
-            val active = i == currentPage
-            val lp = dot.layoutParams as LinearLayout.LayoutParams
-            lp.width = if (active) dp(24) else dp(8)
-            dot.layoutParams = lp
-            (dot.background as? GradientDrawable)?.setColor(if (active) pal.primary else pal.outlineVariant)
-        }
+        dotsIndicator.setSelectedIndex(currentPage, animate = animate)
 
         val nextView = buildPageScroll(currentPage)
         if (animate && slideHost.childCount > 0) {
@@ -307,56 +418,60 @@ class OnboardingActivity : AppCompatActivity() {
         })
     }
 
-    private fun addFeatureCard(parent: LinearLayout, badge: String, title: String, desc: String) {
-        val card = LinearLayout(this).apply {
+    private fun makeFeatureGroup(items: List<Triple<String, String, String>>): LinearLayout {
+        val group = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(14), dp(16), dp(14))
-            background = GradientDrawable().apply {
-                setColor(pal.surfaceContainer)
-                cornerRadius = dp(22).toFloat()
-                setStroke(dp(1), pal.outlineVariant)
-            }
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(10) }
+            ).apply { bottomMargin = dp(12) }
         }
-
-        val topLine = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, 0, 0, dp(6))
-        }
-        topLine.addView(TextView(this).apply {
-            text = badge
-            textSize = 11.5f
-            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            setTextColor(pal.onSecondaryContainer)
-            setPadding(dp(10), dp(4), dp(10), dp(4))
-            background = GradientDrawable().apply {
-                setColor(pal.secondaryContainer)
-                cornerRadius = dp(12).toFloat()
+        items.forEach { (badge, title, desc) ->
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(16), dp(14), dp(16), dp(14))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                )
             }
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { marginEnd = dp(10) }
-        })
-        topLine.addView(TextView(this).apply {
-            text = title
-            textSize = 15f
-            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            setTextColor(pal.onSurface)
-        })
-
-        card.addView(topLine)
-        card.addView(TextView(this).apply {
-            text = desc
-            textSize = 13.5f
-            setLineSpacing(dp(2).toFloat(), 1.08f)
-            setTextColor(pal.onSurfaceVariant)
-        })
-        parent.addView(card)
+            val topLine = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, 0, 0, dp(6))
+            }
+            topLine.addView(TextView(this).apply {
+                text = badge
+                textSize = 11.5f
+                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                setTextColor(pal.onSecondaryContainer)
+                setPadding(dp(10), dp(4), dp(10), dp(4))
+                background = GradientDrawable().apply {
+                    setColor(pal.secondaryContainer)
+                    cornerRadius = dp(12).toFloat()
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { marginEnd = dp(10) }
+            })
+            topLine.addView(TextView(this).apply {
+                text = title
+                textSize = 15f
+                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                setTextColor(pal.onSurface)
+            })
+            card.addView(topLine)
+            card.addView(TextView(this).apply {
+                text = desc
+                textSize = 13.5f
+                setLineSpacing(dp(2).toFloat(), 1.08f)
+                setTextColor(pal.onSurfaceVariant)
+            })
+            group.addView(card)
+        }
+        Md3eStyle.applySegmentedGroup(group, pal.surfaceContainer, resources.displayMetrics.density)
+        return group
     }
 
     private fun populateSlideWelcome(parent: LinearLayout) {
@@ -366,23 +481,26 @@ class OnboardingActivity : AppCompatActivity() {
             "Добро пожаловать в Niobi",
             "Автономный ИИ-агент и прямой чат с поддержкой нескольких провайдеров (Gemini, Groq, NVIDIA, OpenRouter, Свои API)."
         )
-        addFeatureCard(
-            parent,
-            "Агент",
-            "Управление смартфоном",
-            "Открывает приложения, ищет информацию, ставит будильники и общается в мессенджерах прямо за тебя."
-        )
-        addFeatureCard(
-            parent,
-            "Чат",
-            "Переключение в одно нажатие",
-            "Иконка слева от поля ввода меняет режим: галстук — Агент, диалог — прямой Чат с ИИ без кликов по экрану."
-        )
-        addFeatureCard(
-            parent,
-            "Жест",
-            "История и чаты под рукой",
-            "Свайп вправо из любой точки главного экрана открывает боковое меню со всеми сессиями, импортом и настройками."
+        parent.addView(
+            makeFeatureGroup(
+                listOf(
+                    Triple(
+                        "Агент",
+                        "Управление смартфоном",
+                        "Открывает приложения, ищет информацию, ставит будильники и общается в мессенджерах прямо за тебя."
+                    ),
+                    Triple(
+                        "Чат",
+                        "Переключение в одно нажатие",
+                        "Иконка слева от поля ввода меняет режим: галстук — Агент, диалог — прямой Чат с ИИ без кликов по экрану."
+                    ),
+                    Triple(
+                        "Жест",
+                        "История и чаты под рукой",
+                        "Свайп вправо из любой точки главного экрана открывает боковое меню со всеми сессиями, импортом и настройками."
+                    )
+                )
+            )
         )
     }
 
@@ -393,23 +511,26 @@ class OnboardingActivity : AppCompatActivity() {
             "Чат, медиа и импорт",
             "Прямой чат работает как полноценный ИИ-клиент с файлами, форматированием и переносом переписок."
         )
-        addFeatureCard(
-            parent,
-            "Медиа",
-            "Фото и файлы через «+»",
-            "Кнопка «+» возле поля ввода открывает встроенный медиа-пикер: прикрепляй фото, скриншоты и документы к запросам."
-        )
-        addFeatureCard(
-            parent,
-            "Markdown",
-            "Код, таблицы и ссылки",
-            "Ответы отображаются с блоками кода (кнопка «Копировать»), таблицами, цитатами и кликабельными ссылками."
-        )
-        addFeatureCard(
-            parent,
-            "Действия",
-            "Тап, удержание и импорт",
-            "Нажми на ответ для просмотра модели, логов и перегенерации; удерживай для мультивыбора. Чаты из Gemini можно импортировать по публичной ссылке."
+        parent.addView(
+            makeFeatureGroup(
+                listOf(
+                    Triple(
+                        "Медиа",
+                        "Фото и файлы через «+»",
+                        "Кнопка «+» возле поля ввода открывает встроенный медиа-пикер: прикрепляй фото, скриншоты и документы к запросам."
+                    ),
+                    Triple(
+                        "Markdown",
+                        "Код, таблицы и формулы",
+                        "Ответы отображаются с блоками кода (кнопка «Копировать»), таблицами, LaTeX-формулами, цитатами и ссылками."
+                    ),
+                    Triple(
+                        "Действия",
+                        "Тап, удержание и импорт",
+                        "Нажми на ответ для просмотра модели, логов и перегенерации; удерживай для мультивыбора. Чаты из Gemini можно импортировать по публичной ссылке."
+                    )
+                )
+            )
         )
     }
 
@@ -419,7 +540,7 @@ class OnboardingActivity : AppCompatActivity() {
             parent,
             R.drawable.ic_settings,
             "API-ключи и память",
-            "При чистой установке ключи и память не зашиты в приложение — настрой провайдеров один раз или восстанови JSON-бэкап."
+            "При чистой установке ключи и память не зашиты в приложение — настрой провайдеров один раз или восстанови ZIP-бэкап."
         )
 
         val statusCard = LinearLayout(this).apply {
@@ -429,7 +550,7 @@ class OnboardingActivity : AppCompatActivity() {
             background = GradientDrawable().apply {
                 setColor(pal.surfaceContainer)
                 cornerRadius = dp(20).toFloat()
-                setStroke(dp(1), if (keysCount > 0) Color.parseColor("#B5F1CC") else pal.outlineVariant)
+                if (keysCount > 0) setStroke(dp(1), Color.parseColor("#B5F1CC"))
             }
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -456,37 +577,59 @@ class OnboardingActivity : AppCompatActivity() {
         })
         parent.addView(statusCard)
 
-        addFeatureCard(
-            parent,
-            "Провайдеры",
-            "Ротация и автопереключение",
-            "Добавляй несколько ключей, сканируй модели и подключай «Свои API» — при 402/429 Niobi сам переключится на резерв. Внутри есть инструкции и автополучение."
-        )
-        addFeatureCard(
-            parent,
-            "Память",
-            "Контакты, привычки и бэкап",
-            "Укажи в памяти приоритетные приложения и контакты (@username) — агент найдёт нужный чат за шаг. Настройки и историю можно перенести через JSON-бэкап."
+        parent.addView(
+            makeFeatureGroup(
+                listOf(
+                    Triple(
+                        "Провайдеры",
+                        "Ротация и автопереключение",
+                        "Добавляй несколько ключей, сканируй модели и подключай «Свои API» — при 402/429 Niobi сам переключится на резерв. Внутри есть инструкции и автополучение."
+                    ),
+                    Triple(
+                        "Память",
+                        "Контакты, привычки и бэкап",
+                        "Укажи в памяти приоритетные приложения и контакты (@username) — агент найдёт нужный чат за шаг. Настройки и историю можно перенести через ZIP-бэкап."
+                    )
+                )
+            )
         )
 
-        parent.addView(makePill("API-ключи и провайдеры", pal.primary, pal.onPrimary).apply {
-            gravity = Gravity.CENTER
-            setPadding(dp(16), dp(12), dp(16), dp(12))
+        val btnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(4); bottomMargin = dp(8) }
+            ).apply { topMargin = dp(2) }
+        }
+        val density = resources.displayMetrics.density
+        btnRow.addView(TextView(this).apply {
+            text = "API-ключи"
+            textSize = 13.5f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setTextColor(pal.onPrimary)
+            gravity = Gravity.CENTER
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            background = Md3eStyle.connectedHorizontalDrawable(pal.primary, 0, 2, density)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(3)
+            }
+            Md3eStyle.applySpringPress(this, 0.96f)
             setOnClickListener { startActivity(Intent(this@OnboardingActivity, ApiKeysActivity::class.java)) }
         })
-        parent.addView(makePill("Открыть Настройки", pal.secondaryContainer, pal.onSecondaryContainer).apply {
+        btnRow.addView(TextView(this).apply {
+            text = "Настройки"
+            textSize = 13.5f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setTextColor(pal.onSecondaryContainer)
             gravity = Gravity.CENTER
-            setPadding(dp(16), dp(12), dp(16), dp(12))
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(4) }
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            background = Md3eStyle.connectedHorizontalDrawable(pal.secondaryContainer, 1, 2, density)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            Md3eStyle.applySpringPress(this, 0.96f)
             setOnClickListener { startActivity(Intent(this@OnboardingActivity, SettingsActivity::class.java)) }
         })
+        parent.addView(btnRow)
     }
 
     private fun populateSlidePermissions(parent: LinearLayout) {
@@ -497,22 +640,25 @@ class OnboardingActivity : AppCompatActivity() {
             "Для режима «Чат» права не нужны. Для режима «Агент» выдай разрешения ниже — статусы обновятся автоматически."
         )
 
+        val permGroup = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+        val density = resources.displayMetrics.density
+
         fun addPermItem(title: String, desc: String, granted: Boolean?, onClick: () -> Unit) {
-            val strokeColor = if (granted == true) Color.parseColor("#B5F1CC") else pal.outlineVariant
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
                 setPadding(dp(15), dp(13), dp(15), dp(13))
-                background = GradientDrawable().apply {
-                    setColor(pal.surfaceContainer)
-                    cornerRadius = dp(20).toFloat()
-                    setStroke(dp(1), strokeColor)
-                }
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { bottomMargin = dp(10) }
-                applySpringTouch(this)
+                )
+                Md3eStyle.applySpringPress(this, 0.98f)
                 setOnClickListener { onClick() }
             }
             val col = LinearLayout(this).apply {
@@ -550,7 +696,7 @@ class OnboardingActivity : AppCompatActivity() {
                     cornerRadius = dp(14).toFloat()
                 }
             })
-            parent.addView(row)
+            permGroup.addView(row)
         }
 
         addPermItem(
@@ -576,6 +722,9 @@ class OnboardingActivity : AppCompatActivity() {
             "Чтобы система не выгружала службу агента в фоне",
             null
         ) { RomAdapter.openBackgroundSettings(this) }
+
+        Md3eStyle.applySegmentedGroup(permGroup, pal.surfaceContainer, density)
+        parent.addView(permGroup)
     }
 
     private fun populateSlideOverlayAndTips(parent: LinearLayout) {
@@ -585,23 +734,26 @@ class OnboardingActivity : AppCompatActivity() {
             "Пульт, эффекты и голос",
             "Полный контроль над агентом в любой момент и полезные инструменты в Настройках."
         )
-        addFeatureCard(
-            parent,
-            "Пульт",
-            "Окна и управление на лету",
-            "Плавающий пульт тянется куда удобно: доступны «Пауза / Дальше», «Назад» (откат), «Стоп» и смена режима окна прямо посреди задачи."
-        )
-        addFeatureCard(
-            parent,
-            "Эффекты",
-            "Свечение краёв и курсор",
-            "Во время работы агента края экрана мягко пульсируют в цвете темы, а призрачный курсор показывает все тапы и свайпы (можно выключить в Настройках)."
-        )
-        addFeatureCard(
-            parent,
-            "Голос и FAQ",
-            "Диктовка, шторка и обновления",
-            "Используй микрофон или плитку «Niobi Голос» в шторке. В Настройках всегда доступны FAQ, проверка обновлений из GitHub и повторный запуск обучения."
+        parent.addView(
+            makeFeatureGroup(
+                listOf(
+                    Triple(
+                        "Пульт",
+                        "Окна и управление на лету",
+                        "Плавающий пульт тянется куда удобно: доступны «Пауза / Дальше», «Назад» (откат), «Стоп» и смена режима окна прямо посреди задачи."
+                    ),
+                    Triple(
+                        "Эффекты",
+                        "Свечение краёв и курсор",
+                        "Во время работы агента края экрана мягко пульсируют в цвете темы, а призрачный курсор показывает все тапы и свайпы (можно выключить в Настройках)."
+                    ),
+                    Triple(
+                        "Голос и FAQ",
+                        "Диктовка, шторка и обновления",
+                        "Используй микрофон или плитку «Niobi Голос» в шторке. В Настройках всегда доступны темы оформления, FAQ, проверка обновлений и повторный запуск обучения."
+                    )
+                )
+            )
         )
     }
 
@@ -620,19 +772,7 @@ class OnboardingActivity : AppCompatActivity() {
                 setColor(bgColor)
                 cornerRadius = dp(24).toFloat()
             }
-            applySpringTouch(this)
-        }
-    }
-
-    private fun applySpringTouch(view: View) {
-        view.setOnTouchListener { v, event ->
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> v.animate().scaleX(0.94f).scaleY(0.94f).setDuration(85).start()
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> v.animate().scaleX(1f).scaleY(1f)
-                    .setInterpolator(OvershootInterpolator(2.1f))
-                    .setDuration(210).start()
-            }
-            false
+            Md3eStyle.applySpringPress(this, 0.95f)
         }
     }
 

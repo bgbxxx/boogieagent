@@ -7,9 +7,7 @@ import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.text.TextUtils
 import android.view.Gravity
-import android.view.MotionEvent
 import android.view.View
-import android.view.animation.OvershootInterpolator
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -57,18 +55,15 @@ object ModelPickerDialog {
         var lastAbortNotice: String? = null
         val rowViewsMap = HashMap<String, RowViews>()
 
-        fun applySpring(view: View) {
-            view.setOnTouchListener { v, ev ->
-                when (ev.action) {
-                    MotionEvent.ACTION_DOWN -> v.animate().scaleX(0.96f).scaleY(0.96f).setDuration(80).start()
-                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> v.animate().scaleX(1f).scaleY(1f)
-                        .setInterpolator(OvershootInterpolator(2.0f)).setDuration(190).start()
-                }
-                false
-            }
-        }
-
-        fun pill(label: String, bg: Int, fg: Int, textSp: Float = 12.5f, padH: Int = 11, padV: Int = 8, onClick: () -> Unit): TextView {
+        fun pill(
+            label: String,
+            bg: Int,
+            fg: Int,
+            textSp: Float = 12.5f,
+            padH: Int = 12,
+            padV: Int = 8,
+            onClick: () -> Unit
+        ): TextView {
             return TextView(activity).apply {
                 text = label
                 textSize = textSp
@@ -86,7 +81,7 @@ object ModelPickerDialog {
                     LinearLayout.LayoutParams.WRAP_CONTENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
                 )
-                applySpring(this)
+                Md3eStyle.applySpringPress(this, 0.95f)
                 setOnClickListener { onClick() }
             }
         }
@@ -103,7 +98,7 @@ object ModelPickerDialog {
 
         card.addView(TextView(activity).apply {
             text = "Провайдер и модель"
-            textSize = 18f
+            textSize = 18.5f
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             setTextColor(pal.onSurface)
         })
@@ -111,29 +106,40 @@ object ModelPickerDialog {
         val subTv = TextView(activity).apply {
             textSize = 12f
             setTextColor(pal.onSurfaceVariant)
-            setPadding(0, dp(3), 0, dp(10))
+            setPadding(0, dp(3), 0, dp(8))
         }
         card.addView(subTv)
 
+        val probeWaveBar = Md3eWavyProgressView(activity, pal).apply {
+            max = 100
+            isIndeterminate = true
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(16)
+            ).apply { bottomMargin = dp(8) }
+        }
+        card.addView(probeWaveBar)
+
+        // Вкладки провайдеров — MD3E Connected Button Group
         val provScroll = HorizontalScrollView(activity).apply {
             isHorizontalScrollBarEnabled = false
+            isFillViewport = true
             setPadding(0, 0, 0, dp(8))
         }
-        val provRow = LinearLayout(activity).apply {
-            orientation = LinearLayout.HORIZONTAL
-        }
-        provScroll.addView(provRow)
+        val provGroup = Md3eConnectedGroup(activity, pal, fillWidth = false, buttonHeightDp = 38, textSizeSp = 12f)
+        provScroll.addView(provGroup)
         card.addView(provScroll)
 
+        // Второй ряд: сохранённые слоты «Свой API» — MD3E Connected Button Group
         val customSlotScroll = HorizontalScrollView(activity).apply {
             isHorizontalScrollBarEnabled = false
+            isFillViewport = true
             setPadding(0, 0, 0, dp(8))
             visibility = View.GONE
         }
-        val customSlotRow = LinearLayout(activity).apply {
-            orientation = LinearLayout.HORIZONTAL
-        }
-        customSlotScroll.addView(customSlotRow)
+        val customSlotGroup = Md3eConnectedGroup(activity, pal, fillWidth = false, buttonHeightDp = 34, textSizeSp = 11.5f)
+        customSlotScroll.addView(customSlotGroup)
         card.addView(customSlotScroll)
 
         val listScroll = ScrollView(activity).apply {
@@ -159,6 +165,7 @@ object ModelPickerDialog {
             activeProbe = null
             activeProbeSingleModel = null
             isBulkProbing = false
+            probeWaveBar.visibility = View.GONE
         }
 
         fun currentViewingCustomEndpoint(): CustomEndpoint? {
@@ -219,8 +226,8 @@ object ModelPickerDialog {
                 text = label
                 textSize = 11.5f
                 typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-                setTextColor(pal.onSurfaceVariant)
-                setPadding(dp(6), dp(8), dp(6), dp(5))
+                setTextColor(pal.primary)
+                setPadding(dp(6), dp(9), dp(6), dp(5))
             }
         }
 
@@ -235,45 +242,35 @@ object ModelPickerDialog {
                 return
             }
             customSlotScroll.visibility = View.VISIBLE
-            customSlotRow.removeAllViews()
             val curActiveId = prefs.getActiveCustomEndpoint()?.id
             val selectedEp = currentViewingCustomEndpoint()
-            endpoints.forEach { ep ->
-                val isSel = ep.id == selectedEp?.id
+            val segItems = endpoints.map { ep ->
                 val isAct = prefs.activeProvider == AiProvider.CUSTOM && ep.id == curActiveId
-                val chip = TextView(activity).apply {
-                    text = if (isAct) "● ${ep.name}" else ep.name
-                    textSize = 12f
-                    typeface = Typeface.create("sans-serif-medium", if (isSel) Typeface.BOLD else Typeface.NORMAL)
-                    setTextColor(if (isSel) pal.onPrimary else pal.onSecondaryContainer)
-                    setPadding(dp(11), dp(6), dp(11), dp(6))
-                    background = GradientDrawable().apply {
-                        setColor(if (isSel) pal.primary else pal.surfaceContainerHigh)
-                        cornerRadius = dp(14).toFloat()
-                        if (!isSel) setStroke(dp(1), pal.outlineVariant)
-                    }
-                    layoutParams = LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.WRAP_CONTENT,
-                        LinearLayout.LayoutParams.WRAP_CONTENT
-                    ).apply { marginEnd = dp(6) }
-                    applySpring(this)
-                    setOnClickListener {
-                        if (viewingCustomId == ep.id) return@setOnClickListener
+                Md3eConnectedGroup.SegmentItem(
+                    id = ep.id,
+                    label = if (isAct) "● ${ep.name}" else ep.name,
+                    mutedText = !ep.isReady()
+                )
+            }
+            val selId = selectedEp?.id.orEmpty()
+            if (customSlotGroup.currentIds() != segItems.map { it.id }) {
+                customSlotGroup.setItems(segItems, initialSelectedId = selId)
+                customSlotGroup.onItemSelected = { epId, _ ->
+                    if (viewingCustomId != epId) {
                         cancelAnyProbe()
                         lastAbortNotice = null
-                        viewingCustomId = ep.id
-                        renderCustomSlotTabs()
+                        viewingCustomId = epId
                         populateList()
                     }
                 }
-                customSlotRow.addView(chip)
+            } else {
+                segItems.forEach { customSlotGroup.updateItemLabel(it.id, it.label, it.mutedText) }
+                customSlotGroup.selectById(selId, animate = true, notify = false)
             }
         }
 
         fun renderProviderTabs() {
-            provRow.removeAllViews()
-            AiProvider.values().forEach { prov ->
-                val isViewing = prov == viewingProvider
+            val segItems = AiProvider.values().map { prov ->
                 val keysCnt = if (prov == AiProvider.CUSTOM) {
                     prefs.getCustomEndpoints().count { it.isReady() }
                 } else {
@@ -285,45 +282,23 @@ object ModelPickerDialog {
                     append(prov.shortName)
                     if (keysCnt > 0) append(" ($keysCnt)")
                 }
-                val chip = TextView(activity).apply {
-                    text = label
-                    textSize = 12.5f
-                    typeface = Typeface.create("sans-serif-medium", if (isViewing) Typeface.BOLD else Typeface.NORMAL)
-                    setTextColor(
-                        when {
-                            isViewing -> pal.onPrimary
-                            keysCnt > 0 -> pal.onSecondaryContainer
-                            else -> pal.onSurfaceVariant
-                        }
-                    )
-                    setPadding(dp(12), dp(7), dp(12), dp(7))
-                    background = GradientDrawable().apply {
-                        setColor(
-                            when {
-                                isViewing -> pal.primary
-                                keysCnt > 0 -> pal.secondaryContainer
-                                else -> pal.surfaceContainer
-                            }
-                        )
-                        cornerRadius = dp(16).toFloat()
-                        if (!isViewing && keysCnt == 0) setStroke(dp(1), pal.outlineVariant)
-                    }
-                    layoutParams = LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.WRAP_CONTENT,
-                        LinearLayout.LayoutParams.WRAP_CONTENT
-                    ).apply { marginEnd = dp(6) }
-                    applySpring(this)
-                    setOnClickListener {
-                        if (viewingProvider == prov) return@setOnClickListener
+                Md3eConnectedGroup.SegmentItem(prov.id, label, mutedText = keysCnt == 0)
+            }
+            if (provGroup.currentIds() != segItems.map { it.id }) {
+                provGroup.setItems(segItems, initialSelectedId = viewingProvider.id)
+                provGroup.onItemSelected = { provId, _ ->
+                    val next = AiProvider.fromId(provId)
+                    if (viewingProvider != next) {
                         cancelAnyProbe()
                         lastAbortNotice = null
-                        viewingProvider = prov
-                        renderProviderTabs()
+                        viewingProvider = next
                         renderCustomSlotTabs()
                         populateList()
                     }
                 }
-                provRow.addView(chip)
+            } else {
+                segItems.forEach { provGroup.updateItemLabel(it.id, it.label, it.mutedText) }
+                provGroup.selectById(viewingProvider.id, animate = true, notify = false)
             }
         }
 
@@ -383,6 +358,47 @@ object ModelPickerDialog {
             )
         }
 
+        fun showGeminiProbeConfirmDialog(onConfirm: () -> Unit) {
+            val cCard = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(20), dp(18), dp(20), dp(16))
+                background = GradientDrawable().apply {
+                    setColor(pal.bgSurface)
+                    cornerRadius = dp(28).toFloat()
+                    setStroke(dp(1), pal.outlineVariant)
+                }
+            }
+            cCard.addView(TextView(activity).apply {
+                text = "Проверить модели Gemini?"
+                textSize = 18f
+                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                setTextColor(pal.onSurface)
+            })
+            cCard.addView(TextView(activity).apply {
+                text = "Проверка отправит до ${ModelAvailabilityTester.MAX_BULK_PROBE_GEMINI} коротких запросов (по ~16 токенов) и потратит немного дневной квоты.\n\nЛюбую одну модель можно проверить без диалога кнопкой ↻ справа от неё."
+                textSize = 13.5f
+                setTextColor(pal.onSurfaceVariant)
+                setLineSpacing(dp(2).toFloat(), 1.1f)
+                setPadding(0, dp(10), 0, dp(16))
+            })
+            var cDlg: AlertDialog? = null
+            val row = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.END
+            }
+            row.addView(pill("Отмена", pal.surfaceContainerHigh, pal.onSurface, 12.5f, 12, 8) {
+                cDlg?.dismiss()
+            }.apply { (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(8) })
+            row.addView(pill("Проверить топ-${ModelAvailabilityTester.MAX_BULK_PROBE_GEMINI}", pal.primary, pal.onPrimary, 12.5f, 13, 8) {
+                cDlg?.dismiss()
+                onConfirm()
+            })
+            cCard.addView(row)
+            cDlg = AlertDialog.Builder(activity).setView(cCard).create()
+            cDlg.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            cDlg.show()
+        }
+
         populateList = {
             listCol.removeAllViews()
             rowViewsMap.clear()
@@ -440,7 +456,7 @@ object ModelPickerDialog {
                     setPadding(dp(12), dp(8), dp(12), dp(8))
                     background = GradientDrawable().apply {
                         setColor(pal.errorContainer)
-                        cornerRadius = dp(14).toFloat()
+                        cornerRadius = dp(16).toFloat()
                     }
                     layoutParams = LinearLayout.LayoutParams(
                         LinearLayout.LayoutParams.MATCH_PARENT,
@@ -458,7 +474,6 @@ object ModelPickerDialog {
                     background = GradientDrawable().apply {
                         setColor(pal.surfaceContainerHigh)
                         cornerRadius = dp(18).toFloat()
-                        setStroke(dp(1), pal.outlineVariant)
                     }
                     layoutParams = LinearLayout.LayoutParams(
                         LinearLayout.LayoutParams.MATCH_PARENT,
@@ -491,17 +506,17 @@ object ModelPickerDialog {
             val autoRow = LinearLayout(activity).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(14), dp(11), dp(14), dp(11))
+                setPadding(dp(14), dp(12), dp(14), dp(12))
                 background = GradientDrawable().apply {
                     setColor(if (isAuto) pal.secondaryContainer else pal.surfaceContainer)
-                    cornerRadius = dp(18).toFloat()
+                    cornerRadius = dp(20).toFloat()
                     if (isAuto) setStroke(dp(1), pal.primary)
                 }
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
                 ).apply { bottomMargin = dp(8) }
-                applySpring(this)
+                Md3eStyle.applySpringPress(this, 0.975f)
                 setOnClickListener {
                     if (prov == AiProvider.CUSTOM && customEp == null) {
                         Toast.makeText(activity, "Сначала добавь эндпоинт в «Свой API»", Toast.LENGTH_SHORT).show()
@@ -542,18 +557,22 @@ object ModelPickerDialog {
             }
             listCol.addView(autoRow)
 
+            // Группируем модели по секциям, чтобы применить сегментированные скругления MD3E внутри каждой группы
             val showGroupHeaders = hasAnyStatus || ranked.any { it.isPinned }
-            var lastSectionKey = ""
-
+            val grouped = LinkedHashMap<String, MutableList<RankedModel>>()
             ranked.forEach { item ->
-                val mName = item.name
-                val sectionKey = if (item.isPinned) {
+                val sKey = if (!showGroupHeaders) {
+                    "ALL"
+                } else if (item.isPinned) {
                     "PIN"
                 } else {
                     item.health.state.name
                 }
-                if (showGroupHeaders && sectionKey != lastSectionKey) {
-                    lastSectionKey = sectionKey
+                grouped.getOrPut(sKey) { mutableListOf() }.add(item)
+            }
+
+            grouped.forEach { (sectionKey, sectionItems) ->
+                if (showGroupHeaders) {
                     val sLabel = when (sectionKey) {
                         "PIN" -> "Закреплённые"
                         ModelHealthState.OK.name -> "Доступные сейчас"
@@ -564,157 +583,161 @@ object ModelPickerDialog {
                     listCol.addView(sectionHeader(sLabel))
                 }
 
-                val isSelected = isActiveTarget && !isAuto && mName.equals(currentModel, ignoreCase = true)
-                val low = mName.lowercase()
-                val badge = when {
-                    low == "openrouter/free" || low.endsWith(":free") -> "Free"
-                    low.contains("reasoner") || low.contains("reasoning") || low.startsWith("o3") || low.startsWith("o4") || low.startsWith("o1") -> "Think"
-                    low.contains("ultra") || low.contains("opus") || low.contains("astra") -> "Top"
-                    low.contains("pro") -> "Pro"
-                    low.contains("lite") || low.contains("mini") || low.contains("nano") || low.contains("haiku") || low.contains("instant") -> "Fast"
-                    low.contains("flash") || low.contains("sonnet") -> "Bal"
-                    else -> ""
-                }
-                val isUnavailable = item.health.state == ModelHealthState.UNAVAILABLE
+                val groupSize = sectionItems.size
+                sectionItems.forEachIndexed { idxInGroup, item ->
+                    val mName = item.name
+                    val isSelected = isActiveTarget && !isAuto && mName.equals(currentModel, ignoreCase = true)
+                    val low = mName.lowercase()
+                    val badge = when {
+                        low == "openrouter/free" || low.endsWith(":free") -> "Free"
+                        low.contains("reasoner") || low.contains("reasoning") || low.startsWith("o3") || low.startsWith("o4") || low.startsWith("o1") -> "Think"
+                        low.contains("ultra") || low.contains("opus") || low.contains("astra") -> "Top"
+                        low.contains("pro") -> "Pro"
+                        low.contains("lite") || low.contains("mini") || low.contains("nano") || low.contains("haiku") || low.contains("instant") -> "Fast"
+                        low.contains("flash") || low.contains("sonnet") -> "Bal"
+                        else -> ""
+                    }
+                    val isUnavailable = item.health.state == ModelHealthState.UNAVAILABLE
 
-                val row = LinearLayout(activity).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    setPadding(dp(12), dp(10), dp(8), dp(10))
-                    background = GradientDrawable().apply {
-                        setColor(if (isSelected) pal.secondaryContainer else pal.surfaceContainer)
-                        cornerRadius = dp(16).toFloat()
-                        if (isSelected) setStroke(dp(1), pal.primary)
-                    }
-                    alpha = if (isUnavailable && !isSelected) 0.68f else 1f
-                    layoutParams = LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.MATCH_PARENT,
-                        LinearLayout.LayoutParams.WRAP_CONTENT
-                    ).apply { bottomMargin = dp(6) }
-                    applySpring(this)
-                    setOnClickListener {
-                        if (prov == AiProvider.CUSTOM && customEp == null) {
-                            Toast.makeText(activity, "Сначала добавь эндпоинт в «Свой API»", Toast.LENGTH_SHORT).show()
-                            return@setOnClickListener
-                        }
-                        prefs.activeProvider = prov
-                        if (customEp != null) {
-                            prefs.setActiveCustomEndpoint(customEp.id)
-                            prefs.upsertCustomEndpoint(customEp.copy(defaultModel = mName))
-                        } else {
-                            prefs.setProviderModel(prov, mName)
-                        }
-                        prefs.modelSelectionMode = "manual"
-                        onChanged()
-                        dlg?.dismiss()
-                        Toast.makeText(activity, "$targetLabel: $mName", Toast.LENGTH_SHORT).show()
-                    }
-                }
-
-                // Индикатор доступности
-                val dot = View(activity).apply {
-                    background = GradientDrawable().apply {
-                        shape = GradientDrawable.OVAL
-                        setColor(dotColorFor(item.health.state))
-                    }
-                    layoutParams = LinearLayout.LayoutParams(dp(9), dp(9)).apply {
-                        marginEnd = dp(9)
-                    }
-                }
-                row.addView(dot)
-
-                // Название модели + строка статуса/задержки
-                val infoCol = LinearLayout(activity).apply {
-                    orientation = LinearLayout.VERTICAL
-                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                        marginEnd = dp(6)
-                    }
-                }
-                val nameTv = TextView(activity).apply {
-                    text = if (isSelected) "✓ $mName" else mName
-                    textSize = 13.5f
-                    maxLines = 2
-                    ellipsize = TextUtils.TruncateAt.MIDDLE
-                    typeface = Typeface.create("sans-serif-medium", if (isSelected) Typeface.BOLD else Typeface.NORMAL)
-                    setTextColor(if (isSelected) pal.onSecondaryContainer else pal.onSurface)
-                }
-                val metaText = buildMetaLine(item.health, nowMs)
-                val metaTv = TextView(activity).apply {
-                    text = metaText
-                    textSize = 11f
-                    maxLines = 1
-                    ellipsize = TextUtils.TruncateAt.END
-                    setTextColor(
-                        when {
-                            item.health.state == ModelHealthState.OK -> COLOR_OK
-                            item.health.state == ModelHealthState.BUSY -> COLOR_BUSY
-                            item.health.state == ModelHealthState.UNAVAILABLE -> COLOR_BAD
-                            else -> pal.onSurfaceVariant
-                        }
-                    )
-                    visibility = if (metaText.isNotEmpty()) View.VISIBLE else View.GONE
-                    setPadding(0, dp(1), 0, 0)
-                }
-                infoCol.addView(nameTv)
-                infoCol.addView(metaTv)
-                row.addView(infoCol)
-
-                if (badge.isNotEmpty()) {
-                    row.addView(TextView(activity).apply {
-                        text = badge
-                        textSize = 10.5f
-                        typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-                        setTextColor(if (isSelected) pal.onPrimary else pal.onSurfaceVariant)
-                        setPadding(dp(7), dp(3), dp(7), dp(3))
-                        background = GradientDrawable().apply {
-                            setColor(if (isSelected) pal.primary else pal.surfaceContainerHigh)
-                            cornerRadius = dp(9).toFloat()
-                        }
+                    val row = LinearLayout(activity).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        setPadding(dp(13), dp(11), dp(8), dp(11))
+                        background = Md3eStyle.segmentedDrawable(
+                            bgColor = if (isSelected) pal.secondaryContainer else pal.surfaceContainer,
+                            index = idxInGroup,
+                            count = groupSize,
+                            density = d,
+                            outerDp = 18f,
+                            innerDp = 5f,
+                            strokeColor = if (isSelected) pal.primary else null
+                        )
+                        alpha = if (isUnavailable && !isSelected) 0.66f else 1f
                         layoutParams = LinearLayout.LayoutParams(
-                            LinearLayout.LayoutParams.WRAP_CONTENT,
+                            LinearLayout.LayoutParams.MATCH_PARENT,
                             LinearLayout.LayoutParams.WRAP_CONTENT
-                        ).apply { marginEnd = dp(3) }
-                    })
-                }
-
-                // Кнопка точечной проверки ↻
-                val singleTestBtn = TextView(activity).apply {
-                    text = if (activeProbeSingleModel == mName) "…" else "↻"
-                    textSize = 15f
-                    gravity = Gravity.CENTER
-                    setTextColor(pal.onSurfaceVariant)
-                    isEnabled = isReady && !isBulkProbing && activeProbeSingleModel == null
-                    alpha = if (isEnabled) 0.9f else 0.35f
-                    layoutParams = LinearLayout.LayoutParams(dp(30), dp(30))
-                    setOnClickListener {
-                        if (!isReady) return@setOnClickListener
-                        runSingleModelProbe(prov, customEp, mName)
+                        ).apply { bottomMargin = if (idxInGroup < groupSize - 1) dp(3) else dp(4) }
+                        Md3eStyle.applySpringPress(this, 0.98f)
+                        setOnClickListener {
+                            if (prov == AiProvider.CUSTOM && customEp == null) {
+                                Toast.makeText(activity, "Сначала добавь эндпоинт в «Свой API»", Toast.LENGTH_SHORT).show()
+                                return@setOnClickListener
+                            }
+                            prefs.activeProvider = prov
+                            if (customEp != null) {
+                                prefs.setActiveCustomEndpoint(customEp.id)
+                                prefs.upsertCustomEndpoint(customEp.copy(defaultModel = mName))
+                            } else {
+                                prefs.setProviderModel(prov, mName)
+                            }
+                            prefs.modelSelectionMode = "manual"
+                            onChanged()
+                            dlg?.dismiss()
+                            Toast.makeText(activity, "$targetLabel: $mName", Toast.LENGTH_SHORT).show()
+                        }
                     }
-                }
-                row.addView(singleTestBtn)
 
-                // Кнопка закрепления ★
-                val pinBtn = TextView(activity).apply {
-                    text = if (item.isPinned) "★" else "☆"
-                    textSize = 15.5f
-                    gravity = Gravity.CENTER
-                    setTextColor(if (item.isPinned) pal.primary else pal.onSurfaceVariant)
-                    alpha = if (item.isPinned) 1f else 0.65f
-                    layoutParams = LinearLayout.LayoutParams(dp(30), dp(30))
-                    setOnClickListener {
-                        val nowPinned = prefs.togglePinnedModel(prov, mName, customEp?.id.orEmpty())
-                        populateList()
-                        Toast.makeText(
-                            activity,
-                            if (nowPinned) "Закреплено: $mName" else "Откреплено: $mName",
-                            Toast.LENGTH_SHORT
-                        ).show()
+                    val dot = View(activity).apply {
+                        background = GradientDrawable().apply {
+                            shape = GradientDrawable.OVAL
+                            setColor(dotColorFor(item.health.state))
+                        }
+                        layoutParams = LinearLayout.LayoutParams(dp(9), dp(9)).apply {
+                            marginEnd = dp(9)
+                        }
                     }
-                }
-                row.addView(pinBtn)
+                    row.addView(dot)
 
-                rowViewsMap[mName] = RowViews(dot, nameTv, metaTv, singleTestBtn)
-                listCol.addView(row)
+                    val infoCol = LinearLayout(activity).apply {
+                        orientation = LinearLayout.VERTICAL
+                        layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                            marginEnd = dp(6)
+                        }
+                    }
+                    val nameTv = TextView(activity).apply {
+                        text = if (isSelected) "✓ $mName" else mName
+                        textSize = 13.5f
+                        maxLines = 2
+                        ellipsize = TextUtils.TruncateAt.MIDDLE
+                        typeface = Typeface.create("sans-serif-medium", if (isSelected) Typeface.BOLD else Typeface.NORMAL)
+                        setTextColor(if (isSelected) pal.onSecondaryContainer else pal.onSurface)
+                    }
+                    val metaText = buildMetaLine(item.health, nowMs)
+                    val metaTv = TextView(activity).apply {
+                        text = metaText
+                        textSize = 11f
+                        maxLines = 1
+                        ellipsize = TextUtils.TruncateAt.END
+                        setTextColor(
+                            when (item.health.state) {
+                                ModelHealthState.OK -> COLOR_OK
+                                ModelHealthState.BUSY -> COLOR_BUSY
+                                ModelHealthState.UNAVAILABLE -> COLOR_BAD
+                                ModelHealthState.UNTESTED -> pal.onSurfaceVariant
+                            }
+                        )
+                        visibility = if (metaText.isNotEmpty()) View.VISIBLE else View.GONE
+                        setPadding(0, dp(1), 0, 0)
+                    }
+                    infoCol.addView(nameTv)
+                    infoCol.addView(metaTv)
+                    row.addView(infoCol)
+
+                    if (badge.isNotEmpty()) {
+                        row.addView(TextView(activity).apply {
+                            text = badge
+                            textSize = 10.5f
+                            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                            setTextColor(if (isSelected) pal.onPrimary else pal.onSurfaceVariant)
+                            setPadding(dp(7), dp(3), dp(7), dp(3))
+                            background = GradientDrawable().apply {
+                                setColor(if (isSelected) pal.primary else pal.surfaceContainerHigh)
+                                cornerRadius = dp(9).toFloat()
+                            }
+                            layoutParams = LinearLayout.LayoutParams(
+                                LinearLayout.LayoutParams.WRAP_CONTENT,
+                                LinearLayout.LayoutParams.WRAP_CONTENT
+                            ).apply { marginEnd = dp(3) }
+                        })
+                    }
+
+                    val singleTestBtn = TextView(activity).apply {
+                        text = if (activeProbeSingleModel == mName) "…" else "↻"
+                        textSize = 15f
+                        gravity = Gravity.CENTER
+                        setTextColor(pal.onSurfaceVariant)
+                        isEnabled = isReady && !isBulkProbing && activeProbeSingleModel == null
+                        alpha = if (isEnabled) 0.9f else 0.35f
+                        layoutParams = LinearLayout.LayoutParams(dp(30), dp(30))
+                        setOnClickListener {
+                            if (!isReady) return@setOnClickListener
+                            runSingleModelProbe(prov, customEp, mName)
+                        }
+                    }
+                    row.addView(singleTestBtn)
+
+                    val pinBtn = TextView(activity).apply {
+                        text = if (item.isPinned) "★" else "☆"
+                        textSize = 15.5f
+                        gravity = Gravity.CENTER
+                        setTextColor(if (item.isPinned) pal.primary else pal.onSurfaceVariant)
+                        alpha = if (item.isPinned) 1f else 0.65f
+                        layoutParams = LinearLayout.LayoutParams(dp(30), dp(30))
+                        setOnClickListener {
+                            val nowPinned = prefs.togglePinnedModel(prov, mName, customEp?.id.orEmpty())
+                            populateList()
+                            Toast.makeText(
+                                activity,
+                                if (nowPinned) "Закреплено: $mName" else "Откреплено: $mName",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    }
+                    row.addView(pinBtn)
+
+                    rowViewsMap[mName] = RowViews(dot, nameTv, metaTv, singleTestBtn)
+                    listCol.addView(row)
+                }
             }
         }
 
@@ -731,7 +754,6 @@ object ModelPickerDialog {
             } else {
                 prefs.getProviderModel(targetProv)
             }
-            // Приоритет: непроверенные/устаревшие из закреплённых + текущей + самых умных
             val candidatesOrdered = ranked.sortedWith(
                 compareByDescending<RankedModel> { it.isPinned || it.name.equals(currentModel, ignoreCase = true) }
                     .thenBy { if (it.health.state == ModelHealthState.UNTESTED) 0 else 1 }
@@ -745,6 +767,9 @@ object ModelPickerDialog {
             scanBtn.alpha = 0.45f
             updateTestButtonAppearance(true)
             subTv.text = "Проверяю 0/${batch.size}…"
+            probeWaveBar.max = batch.size.coerceAtLeast(1)
+            probeWaveBar.isIndeterminate = true
+            probeWaveBar.visibility = View.VISIBLE
             val targetName = targetEp?.name ?: targetProv.shortName
 
             activeProbe = ModelAvailabilityTester.probeBatchAsync(
@@ -756,6 +781,9 @@ object ModelPickerDialog {
                     if (activity.isFinishing || activity.isDestroyed || dlg?.isShowing != true) return@probeBatchAsync
                     if (viewingProvider != targetProv || (targetProv == AiProvider.CUSTOM && targetEp?.id != viewingCustomId)) return@probeBatchAsync
                     subTv.text = "Проверяю $done/$total…"
+                    probeWaveBar.isIndeterminate = false
+                    probeWaveBar.max = total.coerceAtLeast(1)
+                    probeWaveBar.progress = done
                     rowViewsMap[mName]?.let { rv ->
                         (rv.dot.background as? GradientDrawable)?.setColor(dotColorFor(info.state))
                         val meta = buildMetaLine(info, System.currentTimeMillis())
@@ -774,6 +802,7 @@ object ModelPickerDialog {
                 onComplete = { abortedReason ->
                     activeProbe = null
                     isBulkProbing = false
+                    probeWaveBar.visibility = View.GONE
                     if (activity.isFinishing || activity.isDestroyed || dlg?.isShowing != true) return@probeBatchAsync
                     if (viewingProvider != targetProv || (targetProv == AiProvider.CUSTOM && targetEp?.id != viewingCustomId)) return@probeBatchAsync
                     if (!abortedReason.isNullOrBlank()) {
@@ -793,7 +822,7 @@ object ModelPickerDialog {
             setPadding(0, dp(12), 0, 0)
         }
 
-        testBtn = pill("Проверить", pal.primary, pal.onPrimary, 12f, 11, 8) {
+        testBtn = pill("Проверить", pal.primary, pal.onPrimary, 12f, 12, 8) {
             if (isBulkProbing) {
                 cancelAnyProbe()
                 populateList()
@@ -803,14 +832,7 @@ object ModelPickerDialog {
             val targetProv = viewingProvider
             val targetEp = if (targetProv == AiProvider.CUSTOM) currentViewingCustomEndpoint() else null
             if (targetProv == AiProvider.GEMINI) {
-                AlertDialog.Builder(activity)
-                    .setTitle("Проверить модели Gemini?")
-                    .setMessage("Проверка отправит до ${ModelAvailabilityTester.MAX_BULK_PROBE_GEMINI} коротких запросов (по ~16 токенов) и потратит немного дневной квоты.\n\nЛюбую одну модель можно проверить без диалога кнопкой ↻ справа от неё.")
-                    .setPositiveButton("Проверить топ-${ModelAvailabilityTester.MAX_BULK_PROBE_GEMINI}") { _, _ ->
-                        startBulkProbe(targetProv, targetEp)
-                    }
-                    .setNegativeButton("Отмена", null)
-                    .show()
+                showGeminiProbeConfirmDialog { startBulkProbe(targetProv, targetEp) }
             } else {
                 startBulkProbe(targetProv, targetEp)
             }
@@ -818,7 +840,7 @@ object ModelPickerDialog {
             (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(6)
         }
 
-        scanBtn = pill("Сканировать", pal.secondaryContainer, pal.onSecondaryContainer, 12f, 11, 8) {
+        scanBtn = pill("Сканировать", pal.secondaryContainer, pal.onSecondaryContainer, 12f, 12, 8) {
             val targetProv = viewingProvider
             val targetEp = if (targetProv == AiProvider.CUSTOM) currentViewingCustomEndpoint() else null
             val targetName = targetEp?.name ?: targetProv.shortName
@@ -850,7 +872,7 @@ object ModelPickerDialog {
 
         footer.addView(testBtn)
         footer.addView(scanBtn)
-        footer.addView(pill("Закрыть", pal.surfaceContainerHigh, pal.onSurface, 12f, 11, 8) {
+        footer.addView(pill("Закрыть", pal.surfaceContainerHigh, pal.onSurface, 12f, 12, 8) {
             dlg?.dismiss()
         })
         card.addView(footer)

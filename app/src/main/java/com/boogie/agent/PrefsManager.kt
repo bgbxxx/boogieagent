@@ -434,6 +434,14 @@ class PrefsManager(context: Context) {
         get() = prefs.getBoolean("agent_visual_effects_enabled", true)
         set(value) = prefs.edit().putBoolean("agent_visual_effects_enabled", value).apply()
 
+    var themePresetId: String
+        get() = ThemePreset.fromId(prefs.getString("theme_preset_id", ThemePreset.SYSTEM.id)).id
+        set(value) = prefs.edit().putString("theme_preset_id", ThemePreset.fromId(value).id).apply()
+
+    var amoledBlackBg: Boolean
+        get() = prefs.getBoolean("amoled_black_bg", false)
+        set(value) = prefs.edit().putBoolean("amoled_black_bg", value).apply()
+
     var hasSeenOnboarding: Boolean
         get() = prefs.getBoolean("has_seen_onboarding", false)
         set(value) = prefs.edit().putBoolean("has_seen_onboarding", value).apply()

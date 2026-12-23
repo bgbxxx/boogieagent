@@ -32,6 +32,7 @@ class SettingsActivity : AppCompatActivity() {
 
     private var apiKeysSummaryTv: TextView? = null
     private var onResumeSyncProviders: (() -> Unit)? = null
+    private var saveDraftState: ((Bundle) -> Unit)? = null
 
     private lateinit var prefs: PrefsManager
     private lateinit var pal: ExpressivePalette
@@ -377,6 +378,60 @@ class SettingsActivity : AppCompatActivity() {
         Md3eStyle.applySegmentedGroup(behaviorGroup, surfaceContainer, density)
         content.addView(behaviorGroup)
 
+        // 1.5. Оформление (выбор цветовой схемы + чистый чёрный AMOLED)
+        content.addView(Md3eStyle.makeSectionHeader(this, "Оформление", pal))
+        var selectedThemePreset = ThemePreset.fromId(prefs.themePresetId)
+        val themeScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            isFillViewport = true
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+        val themeGroup = Md3eConnectedGroup(this, pal, fillWidth = false, buttonHeightDp = 42, textSizeSp = 13f)
+        val themeDescTv = makeCaption(selectedThemePreset.description, topDp = 6, bottomDp = 8)
+        themeGroup.setItems(
+            ThemePreset.values().map { Md3eConnectedGroup.SegmentItem(it.id, it.label) },
+            initialSelectedId = selectedThemePreset.id
+        )
+        themeGroup.onItemSelected = { id, _ ->
+            val next = ThemePreset.fromId(id)
+            if (next != selectedThemePreset) {
+                selectedThemePreset = next
+                prefs.themePresetId = next.id
+                themeDescTv.text = next.description
+                scroll.postDelayed({
+                    if (!isFinishing && !isDestroyed) {
+                        recreate()
+                    }
+                }, 170L)
+            }
+        }
+        themeScroll.addView(themeGroup)
+        content.addView(themeScroll)
+        content.addView(themeDescTv)
+
+        val themeOptionsGroup = makeSegmentGroup()
+        val amoledSwitch = Md3eSwitchRow(
+            this, pal,
+            "Чистый чёрный фон (AMOLED)",
+            prefs.amoledBlackBg,
+            subtitle = "Глубокий #000000 фон для экономии OLED-экрана"
+        ).apply {
+            setOnCheckedChangeListener { _, checked ->
+                prefs.amoledBlackBg = checked
+                scroll.postDelayed({
+                    if (!isFinishing && !isDestroyed) {
+                        recreate()
+                    }
+                }, 190L)
+            }
+        }
+        themeOptionsGroup.addView(amoledSwitch)
+        Md3eStyle.applySegmentedGroup(themeOptionsGroup, surfaceContainer, density)
+        content.addView(themeOptionsGroup)
+
         // 2. Режим открытия приложений (горизонтальная Connected Button Group)
         content.addView(Md3eStyle.makeSectionHeader(this, "Режим открытия приложений", pal))
         var selectedWinMode = WindowMode.fromId(prefs.windowModeId)
@@ -688,16 +743,16 @@ class SettingsActivity : AppCompatActivity() {
                     textSize = 12.5f
                     typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
                     setTextColor(if (excluded) onSurfaceVariant else onPrimaryColor)
-                    setPadding(dp(12), dp(7), dp(12), dp(7))
+                    setPadding(dp(13), dp(8), dp(13), dp(8))
                     background = GradientDrawable().apply {
                         setColor(if (excluded) surfaceContainerHigh else primaryColor)
-                        cornerRadius = dp(if (excluded) 12 else 18).toFloat()
+                        cornerRadius = dp(if (excluded) 10 else 20).toFloat()
                     }
                     layoutParams = LinearLayout.LayoutParams(
                         LinearLayout.LayoutParams.WRAP_CONTENT,
                         LinearLayout.LayoutParams.WRAP_CONTENT
-                    ).apply { marginEnd = dp(6) }
-                    applySpringTouch(this)
+                    ).apply { marginEnd = dp(4) }
+                    Md3eStyle.applySpringPress(this, 0.94f)
                     setOnClickListener {
                         prefs.setProviderExcludedFromAuto(prov, !excluded)
                         refreshAutoProviderChips()
@@ -1078,8 +1133,39 @@ class SettingsActivity : AppCompatActivity() {
             topBlurView.invalidateThrottled()
             bottomBlurView.invalidateThrottled()
         }
+        if (savedInstanceState != null) {
+            savedInstanceState.getString("draft_model")?.let { modelInput.setText(it) }
+            savedInstanceState.getString("draft_memory")?.let { memInput.setText(it) }
+            savedInstanceState.getString("draft_win_mode")?.let {
+                selectedWinMode = WindowMode.fromId(it)
+                winGroup.selectById(selectedWinMode.id, animate = false, notify = false)
+                refreshWinDesc()
+            }
+            savedInstanceState.getString("draft_think_mode")?.let {
+                selectedThinkingMode = it
+                thinkGroup.selectById(selectedThinkingMode, animate = false, notify = false)
+                refreshThinkingDesc()
+            }
+            if (savedInstanceState.containsKey("draft_auto_send")) {
+                autoSendSwitch.isChecked = savedInstanceState.getBoolean("draft_auto_send")
+            }
+            if (savedInstanceState.containsKey("draft_hide_waits")) {
+                hideWaitsSwitch.isChecked = savedInstanceState.getBoolean("draft_hide_waits")
+            }
+        }
+        saveDraftState = { out ->
+            out.putInt("draft_scroll_y", scroll.scrollY)
+            out.putString("draft_model", modelInput.text?.toString().orEmpty())
+            out.putString("draft_memory", memInput.text?.toString().orEmpty())
+            out.putString("draft_win_mode", selectedWinMode.id)
+            out.putString("draft_think_mode", selectedThinkingMode)
+            out.putBoolean("draft_auto_send", autoSendSwitch.isChecked)
+            out.putBoolean("draft_hide_waits", hideWaitsSwitch.isChecked)
+        }
+        val restoreScrollY = savedInstanceState?.getInt("draft_scroll_y", 0) ?: 0
         scroll.post {
             syncSettingsPadding()
+            if (restoreScrollY > 0) scroll.scrollTo(0, restoreScrollY)
             updateTopSaveVisibility(false)
         }
     }
@@ -1196,6 +1282,11 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        saveDraftState?.invoke(outState)
+    }
 
     override fun onResume() {
         super.onResume()

@@ -161,6 +161,7 @@ class MainActivity : AppCompatActivity() {
     private var lastAutoScrollY: Int = 0
     private var attachedHubCollector: kotlinx.coroutines.Job? = null
     private var attachedHubSessionId: String? = null
+    private var appliedThemeSignature: String = ""
     private var runBtnIcon: ImageView? = null
 
     private var swipeStartX = 0f
@@ -282,6 +283,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        appliedThemeSignature = DynamicTheme.getThemeSignature(this)
         pal = DynamicTheme.getPalette(this)
         window.statusBarColor = pal.bgSurface
         window.navigationBarColor = pal.bgSurface
@@ -1654,6 +1656,12 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        val curThemeSig = DynamicTheme.getThemeSignature(this)
+        if (appliedThemeSignature.isNotEmpty() && curThemeSig != appliedThemeSignature && !isChatStreaming && activeLiveBodyTv == null) {
+            appliedThemeSignature = curThemeSig
+            recreate()
+            return
+        }
         refreshModelSubtitle()
         val latestSid = prefs.lastSessionId
         if (latestSid.isNotBlank() && latestSid != activeSessionId && !isChatStreaming && activeLiveBodyTv == null) {

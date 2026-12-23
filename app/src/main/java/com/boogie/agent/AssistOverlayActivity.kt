@@ -54,7 +54,7 @@ class AssistOverlayActivity : AppCompatActivity() {
     private lateinit var feedList: LinearLayout
     private lateinit var attachScroll: HorizontalScrollView
     private lateinit var attachRow: LinearLayout
-    private lateinit var modeChipTv: TextView
+    private lateinit var modeSwitchGroup: Md3eConnectedGroup
     private lateinit var openInChatChipTv: TextView
     private lateinit var topChipRow: LinearLayout
     private lateinit var dockView: LinearLayout
@@ -404,16 +404,19 @@ class AssistOverlayActivity : AppCompatActivity() {
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = dp(6) }
         }
-        modeChipTv = TextView(this).apply {
-            textSize = 11.5f
-            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            setPadding(dp(11), dp(5), dp(11), dp(5))
+        modeSwitchGroup = Md3eConnectedGroup(this, pal, fillWidth = false, buttonHeightDp = 32, textSizeSp = 11.5f).apply {
             elevation = dp(4).toFloat()
-            background = GradientDrawable().apply {
-                cornerRadius = dp(14).toFloat()
-                setStroke(dp(1), pal.outlineVariant)
+            setItems(
+                listOf(
+                    Md3eConnectedGroup.SegmentItem("chat", "Чат"),
+                    Md3eConnectedGroup.SegmentItem("agent", "Агент")
+                ),
+                initialSelectedId = if (isAgentMode) "agent" else "chat"
+            )
+            onItemSelected = { id, _ ->
+                isAgentMode = (id == "agent")
+                updateModeChip()
             }
-            setOnClickListener { isAgentMode = !isAgentMode; updateModeChip() }
         }
         val chipSpacer = View(this).apply { layoutParams = LinearLayout.LayoutParams(0, 1, 1f) }
         openInChatChipTv = TextView(this).apply {
@@ -424,14 +427,14 @@ class AssistOverlayActivity : AppCompatActivity() {
             setPadding(dp(11), dp(5), dp(11), dp(5))
             elevation = dp(4).toFloat()
             background = GradientDrawable().apply {
-                setColor(Color.argb(240, Color.red(pal.secondaryContainer), Color.green(pal.secondaryContainer), Color.blue(pal.secondaryContainer)))
-                cornerRadius = dp(14).toFloat()
-                setStroke(dp(1), pal.outlineVariant)
+                setColor(Color.argb(244, Color.red(pal.secondaryContainer), Color.green(pal.secondaryContainer), Color.blue(pal.secondaryContainer)))
+                cornerRadius = dp(16).toFloat()
             }
             visibility = View.GONE
+            Md3eStyle.applySpringPress(this, 0.95f)
             setOnClickListener { openCurrentSessionInMain() }
         }
-        topChipRow.addView(modeChipTv)
+        topChipRow.addView(modeSwitchGroup)
         topChipRow.addView(chipSpacer)
         topChipRow.addView(openInChatChipTv)
         bottomColumn.addView(topChipRow)
@@ -777,19 +780,8 @@ class AssistOverlayActivity : AppCompatActivity() {
     }
 
     private fun updateModeChip() {
-        if (isAgentMode) {
-            modeChipTv.text = "Агент • на экране"
-            inputEt.hint = "Задача для агента..."
-            (modeChipTv.background as? GradientDrawable)?.setColor(pal.primary)
-            modeChipTv.setTextColor(pal.onPrimary)
-        } else {
-            modeChipTv.text = "Чат • поверх экрана"
-            inputEt.hint = "Спроси Niobi..."
-            (modeChipTv.background as? GradientDrawable)?.setColor(
-                Color.argb(236, Color.red(pal.secondaryContainer), Color.green(pal.secondaryContainer), Color.blue(pal.secondaryContainer))
-            )
-            modeChipTv.setTextColor(pal.onSecondaryContainer)
-        }
+        modeSwitchGroup.selectById(if (isAgentMode) "agent" else "chat", animate = true, notify = false)
+        inputEt.hint = if (isAgentMode) "Задача для агента..." else "Спроси Niobi..."
     }
 
     private fun updateSendState() {
