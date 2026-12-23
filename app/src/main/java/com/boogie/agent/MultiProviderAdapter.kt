@@ -105,11 +105,27 @@ object MultiProviderAdapter {
             base
         }
         val now = System.currentTimeMillis()
+        val manualMode = prefs.modelSelectionMode == "manual"
         val unblocked = prioritized.filter {
-            (GeminiApiClient.modelBlockedUntilMs[modelCacheKey(provScope, it)] ?: 0L) <= now
+            val isManualPrimary = manualMode && it.equals(primary, ignoreCase = true)
+            (GeminiApiClient.modelBlockedUntilMs[modelCacheKey(provScope, it)] ?: 0L) <= now &&
+                (isManualPrimary || !ModelAvailabilityTester.isFreshlyUnavailable(provScope, it, now))
         }
-        val healthy = unblocked.filter {
+        val rawHealthy = unblocked.filter {
             (GeminiApiClient.overloadedUntilMs[modelCacheKey(provScope, it)] ?: 0L) <= now
+        }
+        val healthy = if (preferVision) {
+            val vis = ModelAvailabilityTester.prioritizeHealthyForRouting(
+                provScope, rawHealthy.filter { provider.supportsVisionModel(it) }, keepFirst = manualMode, nowMs = now
+            )
+            val nonVis = ModelAvailabilityTester.prioritizeHealthyForRouting(
+                provScope, rawHealthy.filter { !provider.supportsVisionModel(it) }, keepFirst = false, nowMs = now
+            )
+            vis + nonVis
+        } else {
+            ModelAvailabilityTester.prioritizeHealthyForRouting(
+                provScope, rawHealthy, keepFirst = manualMode, nowMs = now
+            )
         }
         val cooling = unblocked
             .filter { (GeminiApiClient.overloadedUntilMs[modelCacheKey(provScope, it)] ?: 0L) > now }
@@ -431,6 +447,7 @@ object MultiProviderAdapter {
                             val sseCutShort = streamReadInterrupted || (gotSse && !sawDone && lastFinishReason.isEmpty() && finalRaw.length >= 600)
                             val usedFallback = modelIdx > 0 ||
                                 (prefs.modelSelectionMode == "manual" && !model.equals(primaryExpected, ignoreCase = true))
+                            ProviderStatsStore.recordSuccess(provLabel, model, ttfbMs, usedFallback)
                             return@withContext ProviderStreamResult(
                                 rawText = finalRaw,
                                 usedModel = "$provLabel/$model",
@@ -467,18 +484,23 @@ object MultiProviderAdapter {
                 } while (true)
 
                 if (geoBlocked) {
-                    return@withContext ProviderStreamResult(error = "Доступ к ${provider.displayName} ограничен по региону (HTTP 403)")
+                    val geoMsg = "Доступ к ${provider.displayName} ограничен по региону (HTTP 403)"
+                    ProviderStatsStore.recordError(provLabel, geoMsg)
+                    return@withContext ProviderStreamResult(error = geoMsg)
                 }
                 if (noVisionKeyErrors > 0 && (deadKeyErrors + noVisionKeyErrors) >= activeKeys.size) {
                     log("[CHAT-PROVIDER] $provLabel: ключ не поддерживает изображения (403) — пропускаю шлюз на 30 мин для фото")
+                    ProviderStatsStore.recordError(provLabel, lastErr)
                     return@withContext ProviderStreamResult(error = lastErr)
                 }
                 if (deadKeyErrors >= activeKeys.size) {
                     log("[CHAT-PROVIDER] $provLabel: нет доступа по ключу/подписке (401/402/403) — прекращаю перебор моделей")
+                    ProviderStatsStore.recordError(provLabel, lastErr)
                     return@withContext ProviderStreamResult(error = lastErr)
                 }
                 if (consecutiveGatewayErrors >= 3) {
                     log("[CHAT-PROVIDER] $provLabel: $consecutiveGatewayErrors× HTTP $lastGatewayCode подряд (шлюз недоступен) — пропускаю провайдер")
+                    ProviderStatsStore.recordError(provLabel, lastErr)
                     return@withContext ProviderStreamResult(error = lastErr)
                 }
                 if (modelBlocked) {
@@ -502,6 +524,7 @@ object MultiProviderAdapter {
             }
         }
 
+        ProviderStatsStore.recordError(provLabel, lastErr)
         ProviderStreamResult(error = lastErr)
     }
 
@@ -763,6 +786,8 @@ object MultiProviderAdapter {
                             }
                             if (rawAnswer.isNotEmpty()) {
                                 ModelAvailabilityTester.recordPassiveOk(provScope, model, durMs)
+                                val usedFb = models.firstOrNull()?.let { !model.equals(it, ignoreCase = true) } == true
+                                ProviderStatsStore.recordSuccess(provLabel, model, durMs, usedFb)
                                 AgentState.lastUsedModel = "$provLabel/$model"
                                 return@withContext Result.success(rawAnswer)
                             }
@@ -791,13 +816,18 @@ object MultiProviderAdapter {
                     if (!shouldRetryJson) break
                 } while (true)
 
-                if (geoBlocked) return@withContext Result.failure(lastError)
+                if (geoBlocked) {
+                    ProviderStatsStore.recordError(provLabel, lastError.message ?: "HTTP 403 геоблок")
+                    return@withContext Result.failure(lastError)
+                }
                 if (deadKeyErrors >= activeKeys.size) {
                     AgentState.addDetailedOnly("[API-PROVIDER] $provLabel: нет доступа по ключу/подписке (401/402) — пропускаю провайдер")
+                    ProviderStatsStore.recordError(provLabel, lastError.message ?: "HTTP 401/402")
                     return@withContext Result.failure(lastError)
                 }
                 if (consecutiveGatewayErrors >= 3) {
                     AgentState.addDetailedOnly("[API-PROVIDER] $provLabel: $consecutiveGatewayErrors× HTTP $lastGatewayCode подряд (шлюз недоступен) — пропускаю провайдер")
+                    ProviderStatsStore.recordError(provLabel, lastError.message ?: "HTTP $lastGatewayCode")
                     return@withContext Result.failure(lastError)
                 }
                 if (modelBlocked) {

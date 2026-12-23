@@ -319,8 +319,17 @@ $chatStyleRule
                         (hasOnlyVertexKeys || !it.equals("gemini-2.5-flash-lite", ignoreCase = true))
                 }
                 .distinct()
-            val unblockedModels = rawModels.filter { (modelBlockedUntilMs["gemini|$it"] ?: 0L) <= nowMs }
-            val healthyModels = unblockedModels.filter { (overloadedUntilMs[it] ?: 0L) <= nowMs }
+            val manualPrimary = prefs.modelSelectionMode == "manual"
+            val unblockedModels = rawModels.filter {
+                (modelBlockedUntilMs["gemini|$it"] ?: 0L) <= nowMs &&
+                    ((manualPrimary && it.equals(primaryGeminiModel, ignoreCase = true)) || !ModelAvailabilityTester.isFreshlyUnavailable("gemini", it, nowMs))
+            }
+            val healthyModels = ModelAvailabilityTester.prioritizeHealthyForRouting(
+                "gemini",
+                unblockedModels.filter { (overloadedUntilMs[it] ?: 0L) <= nowMs },
+                keepFirst = manualPrimary,
+                nowMs = nowMs
+            )
             val coolingModels = unblockedModels
                 .filter { (overloadedUntilMs[it] ?: 0L) > nowMs }
                 .sortedBy { overloadedUntilMs[it] ?: 0L }
@@ -562,6 +571,7 @@ $chatStyleRule
 
                         modelBlockedUntilMs.remove("gemini|$model")
                         ModelAvailabilityTester.recordPassiveOk("gemini", model, durMs)
+                        ProviderStatsStore.recordSuccess("Gemini", effectiveModel, durMs, isFallback = !model.equals(primaryGeminiModel, ignoreCase = true))
                         AgentState.lastUsedModel = "Gemini/$effectiveModel"
                         return@withContext Result.success(parseAndApplyAgentResponse(textResponse))
                     }
@@ -655,6 +665,9 @@ $chatStyleRule
         }
         if (triedProviders > 0 && dnsErrors >= triedProviders) {
             return@withContext Result.failure(Exception("Нет связи с API (проверь интернет или VPN)"))
+        }
+        if (providers.lastOrNull() == AiProvider.GEMINI) {
+            ProviderStatsStore.recordError("Gemini", lastError.message ?: "Ошибка Gemini")
         }
         Result.failure(lastError)
     }

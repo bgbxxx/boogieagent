@@ -483,6 +483,7 @@ object GeminiChatClient {
         onDelta: (String) -> Unit,
         allowClientWebSearch: Boolean = true
     ): DirectChatResult = withContext(Dispatchers.IO) {
+        ProviderStatsStore.attachContext(context)
         val logBuf = StringBuilder()
         liveLogSnapshot = "[${ts()}] [CHAT] старт запроса"
         fun log(msg: String) {
@@ -674,6 +675,9 @@ object GeminiChatClient {
             }
             if (suggestAgent) {
                 log("[CHAT-MODE] предложено переключение на Агента: $agentGoal")
+            }
+            if (providerLabel.equals("Gemini", ignoreCase = true)) {
+                ProviderStatsStore.recordSuccess("Gemini", modelLabel, elapsedMs, isFallback)
             }
             log("[CHAT-API] <- HTTP 200 (${elapsedMs}ms) ; $modelLabel ; chars=${cleanReply.length} ; genAtts=${genAtts.size}")
             log("[CHAT-RESP] $providerLabel: $cleanReply")
@@ -868,8 +872,17 @@ object GeminiChatClient {
             val rawModels = baseModels
                 .filter { it.isNotEmpty() && (allVertexKeys || !it.equals("gemini-2.5-flash-lite", ignoreCase = true)) }
                 .distinct()
-            val unblockedModels = rawModels.filter { (GeminiApiClient.modelBlockedUntilMs["gemini|$it"] ?: 0L) <= nowMs }
-            val healthyModels = unblockedModels.filter { (modelOverloadedUntilMs[it] ?: 0L) <= nowMs }
+            val manualPrimary = prefs.modelSelectionMode == "manual"
+            val unblockedModels = rawModels.filter {
+                (GeminiApiClient.modelBlockedUntilMs["gemini|$it"] ?: 0L) <= nowMs &&
+                    ((manualPrimary && it.equals(primaryModel, ignoreCase = true)) || !ModelAvailabilityTester.isFreshlyUnavailable("gemini", it, nowMs))
+            }
+            val healthyModels = ModelAvailabilityTester.prioritizeHealthyForRouting(
+                "gemini",
+                unblockedModels.filter { (modelOverloadedUntilMs[it] ?: 0L) <= nowMs },
+                keepFirst = manualPrimary,
+                nowMs = nowMs
+            )
             val coolingModels = unblockedModels
                 .filter { (modelOverloadedUntilMs[it] ?: 0L) > nowMs }
                 .sortedBy { modelOverloadedUntilMs[it] ?: 0L }
@@ -904,6 +917,7 @@ object GeminiChatClient {
                             if (cand in this || cand.contains("lite", ignoreCase = true)) continue
                             if ((modelOverloadedUntilMs[cand] ?: 0L) > nowM) continue
                             if ((GeminiApiClient.modelBlockedUntilMs["gemini|$cand"] ?: 0L) > nowM) continue
+                            if (ModelAvailabilityTester.isFreshlyUnavailable("gemini", cand, nowM)) continue
                             add(cand)
                             if (size >= 3) break
                         }
@@ -1301,6 +1315,9 @@ object GeminiChatClient {
             "Нет связи с API (проверь интернет или VPN/прокси)."
         } else {
             "Не удалось получить ответ ($lastError)"
+        }
+        if (lastProviderName.equals("Gemini", ignoreCase = true)) {
+            ProviderStatsStore.recordError("Gemini", failMsg)
         }
         log("[CHAT-ERR] $failMsg")
         return@withContext DirectChatResult(failMsg, logBuf.toString(), isError = true, providerName = lastProviderName)

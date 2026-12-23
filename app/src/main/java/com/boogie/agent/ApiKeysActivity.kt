@@ -72,6 +72,10 @@ class ApiKeysActivity : AppCompatActivity() {
     private var customEndpointsCard: LinearLayout? = null
     private var customEndpointsList: LinearLayout? = null
     private var customEndpointsSubtitleTv: TextView? = null
+    private var statsCardRef: LinearLayout? = null
+    private var statsSummaryTv: TextView? = null
+    private var statsResetBtn: TextView? = null
+    private var statsListContainer: LinearLayout? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -80,6 +84,7 @@ class ApiKeysActivity : AppCompatActivity() {
         window.statusBarColor = pal.bgSurface
         window.navigationBarColor = pal.bgSurface
         prefs = PrefsManager(this)
+        ProviderStatsStore.attachContext(this)
         selectedProvider = AiProvider.fromId(intent?.getStringExtra(EXTRA_PROVIDER_ID) ?: prefs.activeProviderId)
         selectedSearchProvider = SearchProvider.fromId(
             intent?.getStringExtra(EXTRA_SEARCH_PROVIDER_ID) ?: prefs.activeSearchProviderId
@@ -441,6 +446,52 @@ class ApiKeysActivity : AppCompatActivity() {
         }
         listCard.addView(keysListContainer)
         content.addView(listCard)
+
+        // Компактная карточка статистики провайдеров (MD3E)
+        val statsCard = makeCard()
+        val statsHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, dp(4))
+        }
+        val statsTitleCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(8)
+            }
+        }
+        statsTitleCol.addView(TextView(this).apply {
+            text = "Статистика провайдеров"
+            textSize = 14.5f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setTextColor(pal.onSurface)
+        })
+        statsSummaryTv = TextView(this).apply {
+            text = "Пока нет данных"
+            textSize = 12f
+            setTextColor(pal.onSurfaceVariant)
+        }
+        statsTitleCol.addView(statsSummaryTv)
+        statsHeader.addView(statsTitleCol)
+        statsResetBtn = makePill("Сбросить", pal.surfaceContainerHigh, pal.onSurfaceVariant).apply {
+            textSize = 11.5f
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+            visibility = View.GONE
+            setOnClickListener {
+                ProviderStatsStore.clear()
+                refreshStatsCardUi()
+                Toast.makeText(this@ApiKeysActivity, "Статистика очищена", Toast.LENGTH_SHORT).show()
+            }
+        }
+        statsHeader.addView(statsResetBtn)
+        statsCard.addView(statsHeader)
+        statsListContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(8), 0, 0)
+        }
+        statsCard.addView(statsListContainer)
+        statsCardRef = statsCard
+        content.addView(statsCard)
 
         scroll.addView(content)
         root.addView(scroll)
@@ -1173,9 +1224,112 @@ class ApiKeysActivity : AppCompatActivity() {
         modeSwitchGroup?.selectById(if (isSearchTab) "search" else "ai", animate = false, notify = false)
     }
 
+    private fun refreshStatsCardUi() {
+        val card = statsCardRef ?: return
+        val listBox = statsListContainer ?: return
+        if (isSearchTab) {
+            card.visibility = View.GONE
+            return
+        }
+        card.visibility = View.VISIBLE
+        val entries = ProviderStatsStore.getSnapshot()
+        listBox.removeAllViews()
+        if (entries.isEmpty()) {
+            statsSummaryTv?.text = "Пока нет данных — статистика копится во время чата и работы агента"
+            statsResetBtn?.visibility = View.GONE
+            listBox.visibility = View.GONE
+            return
+        }
+        val totalOk = entries.sumOf { it.successCount }
+        val totalErr = entries.sumOf { it.errorCount }
+        val totalFb = entries.sumOf { it.fallbackCount }
+        statsSummaryTv?.text = buildString {
+            append("Ответов: $totalOk")
+            if (totalErr > 0) append(" • ошибок: $totalErr")
+            if (totalFb > 0) append(" • фолбэков: $totalFb")
+        }
+        statsResetBtn?.visibility = View.VISIBLE
+        listBox.visibility = View.VISIBLE
+
+        val density = resources.displayMetrics.density
+        val shown = entries.take(6)
+        shown.forEachIndexed { idx, st ->
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+                background = Md3eStyle.segmentedDrawable(
+                    bgColor = pal.surfaceContainerHigh,
+                    index = idx,
+                    count = shown.size,
+                    density = density,
+                    outerDp = 16f,
+                    innerDp = 5f
+                )
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = if (idx < shown.lastIndex) dp(3) else 0 }
+            }
+            val leftCol = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginEnd = dp(8)
+                }
+            }
+            val titleTxt = if (st.lastModel.isNotBlank()) "${st.providerName} • ${st.lastModel}" else st.providerName
+            leftCol.addView(TextView(this).apply {
+                text = titleTxt
+                textSize = 13f
+                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                setTextColor(pal.onSurface)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            })
+            val metaTxt = buildString {
+                append("✓ ${st.successCount}")
+                if (st.errorCount > 0) append("  •  ✕ ${st.errorCount}")
+                if (st.fallbackCount > 0) append("  •  ↻ ${st.fallbackCount}")
+                if (st.errorCount > 0 && st.lastError.isNotBlank()) {
+                    append("  •  ${st.lastError.take(36)}")
+                }
+            }
+            leftCol.addView(TextView(this).apply {
+                text = metaTxt
+                textSize = 11.5f
+                setTextColor(pal.onSurfaceVariant)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                setPadding(0, dp(2), 0, 0)
+            })
+            row.addView(leftCol)
+
+            val avgMs = st.avgLatencyMs
+            val (latBg, latFg) = when {
+                avgMs in 1L..2200L -> Color.parseColor("#B5F1CC") to Color.parseColor("#0F3822")
+                avgMs in 2201L..5500L -> Color.parseColor("#FFE4A3") to Color.parseColor("#4D3400")
+                avgMs > 5500L -> pal.secondaryContainer to pal.onSecondaryContainer
+                else -> pal.surfaceContainer to pal.onSurfaceVariant
+            }
+            row.addView(TextView(this).apply {
+                text = ProviderStatsStore.formatLatency(avgMs)
+                textSize = 11.5f
+                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                setTextColor(latFg)
+                setPadding(dp(9), dp(4), dp(9), dp(4))
+                background = GradientDrawable().apply {
+                    setColor(latBg)
+                    cornerRadius = dp(12).toFloat()
+                }
+            })
+            listBox.addView(row)
+        }
+    }
+
     private fun refreshUi() {
         refreshModeSwitchUi()
         refreshProviderTabsUi()
+        refreshStatsCardUi()
 
         if (isSearchTab) {
             val sp = selectedSearchProvider

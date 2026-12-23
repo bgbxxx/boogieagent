@@ -159,7 +159,6 @@ class MainActivity : AppCompatActivity() {
     private var autoScrollPausedByUser: Boolean = false
     private var scrollListenerAttached: Boolean = false
     private var lastAutoScrollY: Int = 0
-    private var activeChatJob: kotlinx.coroutines.Job? = null
     private var attachedHubCollector: kotlinx.coroutines.Job? = null
     private var attachedHubSessionId: String? = null
     private var runBtnIcon: ImageView? = null
@@ -1305,7 +1304,7 @@ class MainActivity : AppCompatActivity() {
         attachedHubCollector?.cancel()
         attachedHubCollector = null
         attachedHubSessionId = null
-        if (resetStreamingUi && activeChatJob == null && isChatStreaming) {
+        if (resetStreamingUi && isChatStreaming) {
             activeTypewriter?.cancel()
             activeTypewriter = null
             isChatStreaming = false
@@ -1315,11 +1314,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun cancelLocalChatJobOnly() {
-        val job = activeChatJob
-        activeChatJob = null
-        job?.cancel()
         detachHubStream(resetStreamingUi = false)
-        if (job != null || isChatStreaming) {
+        if (isChatStreaming) {
             activeTypewriter?.cancel()
             activeTypewriter = null
             isChatStreaming = false
@@ -1346,7 +1342,6 @@ class MainActivity : AppCompatActivity() {
             }
             return
         }
-        if (activeChatJob?.isActive == true) return
 
         detachHubStream(resetStreamingUi = false)
         if (hasPlaceholderCard) {
@@ -1497,10 +1492,7 @@ class MainActivity : AppCompatActivity() {
             updateModeUi()
             return
         }
-        val job = activeChatJob
-        activeChatJob = null
-        if (job != null || isChatStreaming) {
-            job?.cancel()
+        if (isChatStreaming) {
             GeminiChatClient.cancelActiveChatRequests()
             activeTypewriter?.cancel()
             activeTypewriter = null

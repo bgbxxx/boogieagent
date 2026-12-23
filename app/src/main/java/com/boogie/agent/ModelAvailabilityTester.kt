@@ -211,6 +211,49 @@ object ModelAvailabilityTester {
         )
     }
 
+    fun isFreshlyUnavailable(
+        provScope: String,
+        model: String,
+        nowMs: Long = System.currentTimeMillis()
+    ): Boolean {
+        val cached = probeCache[cacheKey(provScope, model)] ?: return false
+        if (nowMs - cached.checkedAtMs > PROBE_CACHE_TTL_MS) return false
+        return cached.state == ModelHealthState.UNAVAILABLE
+    }
+
+    fun isFreshlyOk(
+        provScope: String,
+        model: String,
+        nowMs: Long = System.currentTimeMillis()
+    ): Boolean {
+        val cKey = cacheKey(provScope, model)
+        if ((GeminiApiClient.modelBlockedUntilMs[cKey] ?: 0L) > nowMs) return false
+        val ovKey = if (provScope == "gemini") model else cKey
+        if ((GeminiApiClient.overloadedUntilMs[ovKey] ?: 0L) > nowMs) return false
+        val p = probeCache[cKey]
+        if (p != null && nowMs - p.checkedAtMs <= PROBE_CACHE_TTL_MS) {
+            return p.state == ModelHealthState.OK
+        }
+        val ok = passiveOkCache[cKey]
+        return ok != null && nowMs - ok.checkedAtMs <= PROBE_CACHE_TTL_MS && ok.state == ModelHealthState.OK
+    }
+
+    fun prioritizeHealthyForRouting(
+        provScope: String,
+        models: List<String>,
+        keepFirst: Boolean,
+        nowMs: Long = System.currentTimeMillis()
+    ): List<String> {
+        if (models.size <= 1) return models
+        if (keepFirst) {
+            val head = models.first()
+            val (ok, rest) = models.drop(1).partition { isFreshlyOk(provScope, it, nowMs) }
+            return listOf(head) + ok + rest
+        }
+        val (ok, rest) = models.partition { isFreshlyOk(provScope, it, nowMs) }
+        return ok + rest
+    }
+
     fun getLastCheckedAgeLabel(info: ModelHealthInfo, nowMs: Long = System.currentTimeMillis()): String {
         if (info.checkedAtMs <= 0L || info.state == ModelHealthState.UNTESTED) return ""
         val sec = ((nowMs - info.checkedAtMs) / 1000L).coerceAtLeast(0L)

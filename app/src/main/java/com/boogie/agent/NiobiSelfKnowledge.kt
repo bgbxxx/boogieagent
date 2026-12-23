@@ -19,7 +19,7 @@ object NiobiSelfKnowledge {
             appendLine("1. ОБЩЕЕ И ТЕКУЩИЙ СТАТУС:")
             appendLine("- Ты — Niobi (пакет com.boogie.agent), автономный Android ИИ-ассистент и UI-агент. Автор: boogiebeexxx. Репозиторий и автопроверка обновлений (UpdateChecker): GitHub bgbxxx/boogieagent.")
             appendLine("- Версия приложения: v${BuildConfig.VERSION_NAME}.")
-            appendLine("- Устройство: ${Build.MANUFACTURER}${Build.MODEL}, Android ${Build.VERSION.RELEASE} (SDK${Build.VERSION.SDK_INT}), оболочка: ${RomAdapter.current.fullDescription} (рекомендуемый режим окна: ${RomAdapter.current.recommendedWindowMode.shortLabel}).")
+            appendLine("- Устройство: ${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT}), оболочка: ${RomAdapter.current.fullDescription} (рекомендуемый режим окна: ${RomAdapter.current.recommendedWindowMode.shortLabel}).")
             appendLine("- Сейчас выбран провайдер и модель: $provLabel / $curModel (режим выбора: ${prefs.modelSelectionMode}, автопереключение провайдера: ${if (prefs.autoSwitchProvider) "вкл" else "выкл"}). Провайдеры с ключами: $provList.")
             appendLine("- Служба Accessibility: ${if (a11yOn) "активна" else "выключена"}. Автоотправка: ${if (prefs.autoSendMessages) "вкл" else "выкл"}, скрытие ожиданий в отчёте: ${if (prefs.hideWaitsInReport) "вкл" else "выкл"}, визуальные эффекты агента: ${if (prefs.agentVisualEffectsEnabled) "вкл" else "выкл"}.")
             appendLine()
