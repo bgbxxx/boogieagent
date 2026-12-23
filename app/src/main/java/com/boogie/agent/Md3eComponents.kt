@@ -924,3 +924,326 @@ class Md3eConnectedGroup(
         }
     }
 }
+
+/**
+ * Material 3 Expressive LinearWavyProgressIndicator — чистый Canvas + VSync (60–120 Гц, 0 аллокаций в onDraw):
+ * — Волнистая активная полоса (4dp толщина, 3dp амплитуда, 38dp длина волны, плавное течение)
+ * — Ровный неактивный трек с зазором 4dp от активного сегмента и точкой-стоппером на правом краю
+ * — Поддерживает determinate (сглаженный пружиной прогресс, затухание волны у 0% и 100%)
+ *   и indeterminate (двухсегментная бегущая M3-волна при подключении)
+ */
+class Md3eWavyProgressView(
+    ctx: Context,
+    private val pal: ExpressivePalette
+) : View(ctx) {
+
+    private val d = resources.displayMetrics.density
+    private fun dpF(v: Float): Float = v * d
+    private fun dp(v: Int): Int = (v * d).roundToInt()
+
+    private val strokeW = dpF(4f)
+    private val halfStroke = strokeW * 0.5f
+    private val maxAmplitude = dpF(3f)
+    private val wavelength = dpF(38f)
+    private val visualGap = dpF(4f)
+    private val centerGap = strokeW + visualGap // расстояние между центрами скруглённых концов
+    private val sampleStep = dpF(1.5f).coerceAtLeast(2f)
+    private val twoPi = (Math.PI * 2.0).toFloat()
+
+    private val activePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = strokeW
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+        color = pal.primary
+    }
+    private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = strokeW
+        strokeCap = Paint.Cap.ROUND
+        color = pal.surfaceContainerHigh
+    }
+    private val stopDotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = pal.primary
+    }
+    private val wavePath = Path()
+
+    private var _isIndeterminate: Boolean = true
+    var isIndeterminate: Boolean
+        get() = _isIndeterminate
+        set(value) {
+            if (_isIndeterminate == value) return
+            _isIndeterminate = value
+            if (value) {
+                indetCycleSec = 0f
+                ensureAnimating()
+            } else {
+                ensureAnimating()
+            }
+            invalidate()
+        }
+
+    var max: Int = 100
+        set(value) {
+            field = value.coerceAtLeast(1)
+        }
+
+    private var _progressInt: Int = 0
+    var progress: Int
+        get() = _progressInt
+        set(value) {
+            val clamped = value.coerceIn(0, max)
+            _progressInt = clamped
+            setProgressFraction(clamped.toFloat() / max.toFloat(), animate = true)
+        }
+
+    private var targetFrac: Float = 0f
+    private var displayFrac: Float = 0f
+    private var displayVel: Float = 0f
+    private var ampFrac: Float = 1f
+    private var phaseRad: Float = 0f
+    private var indetCycleSec: Float = 0f
+
+    private var animRunning: Boolean = false
+    private var lastFrameNs: Long = 0L
+    private val frameRunnable = Runnable { stepAnimation() }
+
+    fun setProgressFraction(fraction: Float, animate: Boolean = true) {
+        val f = fraction.coerceIn(0f, 1f)
+        targetFrac = f
+        if (!animate) {
+            displayFrac = f
+            displayVel = 0f
+            ampFrac = targetAmplitudeFor(f)
+            invalidate()
+        } else {
+            ensureAnimating()
+        }
+    }
+
+    private fun targetAmplitudeFor(frac: Float): Float {
+        if (_isIndeterminate) return 1f
+        if (frac <= 0.015f || frac >= 0.995f) return 0f
+        val rampIn = ((frac - 0.015f) / 0.085f).coerceIn(0f, 1f)
+        val rampOut = ((0.995f - frac) / 0.065f).coerceIn(0f, 1f)
+        return minOf(rampIn, rampOut)
+    }
+
+    private fun ensureAnimating() {
+        if (animRunning || !isAttachedToWindow || visibility != VISIBLE) return
+        animRunning = true
+        lastFrameNs = SystemClock.elapsedRealtimeNanos()
+        postOnAnimation(frameRunnable)
+    }
+
+    private fun stopAnimating() {
+        if (!animRunning) return
+        animRunning = false
+        removeCallbacks(frameRunnable)
+    }
+
+    private fun stepAnimation() {
+        if (!animRunning) return
+        if (!isAttachedToWindow || visibility != VISIBLE) {
+            animRunning = false
+            return
+        }
+        val nowNs = SystemClock.elapsedRealtimeNanos()
+        val rawDt = (nowNs - lastFrameNs) * 1e-9f
+        lastFrameNs = nowNs
+        val dt = rawDt.coerceIn(0.001f, 0.032f)
+
+        // Течение волны: ~1.15 длины волны в секунду
+        phaseRad = (phaseRad + dt * twoPi * 1.15f) % twoPi
+
+        if (_isIndeterminate) {
+            indetCycleSec = (indetCycleSec + dt) % 1.8f
+            ampFrac += (1f - ampFrac) * (dt * 12f).coerceAtMost(1f)
+            invalidate()
+            postOnAnimation(frameRunnable)
+            return
+        }
+
+        // Критически демпфированная пружина для плавного скольжения прогресса между чанками сети
+        val k = 190f
+        val c = 2f * sqrt(k) * 1.0f
+        var rem = dt
+        while (rem > 0f) {
+            val step = if (rem > 0.004f) 0.004f else rem
+            val acc = k * (targetFrac - displayFrac) - c * displayVel
+            displayVel += acc * step
+            displayFrac += displayVel * step
+            rem -= step
+        }
+        displayFrac = displayFrac.coerceIn(0f, 1f)
+
+        val targetAmp = targetAmplitudeFor(displayFrac)
+        ampFrac += (targetAmp - ampFrac) * (dt * 10f).coerceAtMost(1f)
+
+        val progressSettled = abs(displayFrac - targetFrac) < 0.0006f && abs(displayVel) < 0.003f
+        val shouldKeepRunning = !progressSettled || ampFrac > 0.008f || targetAmp > 0.008f
+
+        if (!shouldKeepRunning) {
+            displayFrac = targetFrac
+            displayVel = 0f
+            ampFrac = 0f
+            animRunning = false
+            invalidate()
+        } else {
+            invalidate()
+            postOnAnimation(frameRunnable)
+        }
+    }
+
+    private fun smoothStep(t: Float): Float {
+        val x = t.coerceIn(0f, 1f)
+        return x * x * (3f - 2f * x)
+    }
+
+    private fun easeOutCubic(t: Float): Float {
+        val x = 1f - t.coerceIn(0f, 1f)
+        return 1f - x * x * x
+    }
+
+    private fun easeInOutCubic(t: Float): Float {
+        val x = t.coerceIn(0f, 1f)
+        return if (x < 0.5f) 4f * x * x * x else 1f - ((-2f * x + 2f) * (-2f * x + 2f) * (-2f * x + 2f)) * 0.5f
+    }
+
+    private fun drawWaveSegment(canvas: Canvas, startX: Float, endX: Float, cy: Float, ampPx: Float) {
+        val len = endX - startX
+        if (len <= 0.5f) return
+        if (ampPx <= 0.15f || len < strokeW * 1.4f) {
+            canvas.drawLine(startX, cy, endX, cy, activePaint)
+            return
+        }
+        // Мягкое сглаживание амплитуды на совсем коротком отрезке
+        val lenScale = (len / (wavelength * 0.45f)).coerceIn(0f, 1f)
+        val effAmp = ampPx * lenScale
+        wavePath.rewind()
+        var x = startX
+        val y0 = cy + effAmp * kotlin.math.sin((x / wavelength) * twoPi - phaseRad)
+        wavePath.moveTo(x, y0)
+        x += sampleStep
+        while (x < endX) {
+            val y = cy + effAmp * kotlin.math.sin((x / wavelength) * twoPi - phaseRad)
+            wavePath.lineTo(x, y)
+            x += sampleStep
+        }
+        val yEnd = cy + effAmp * kotlin.math.sin((endX / wavelength) * twoPi - phaseRad)
+        wavePath.lineTo(endX, yEnd)
+        canvas.drawPath(wavePath, activePaint)
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        if (visibility == VISIBLE && (_isIndeterminate || abs(displayFrac - targetFrac) > 0.001f || targetAmplitudeFor(displayFrac) > 0.01f)) {
+            ensureAnimating()
+        }
+    }
+
+    override fun onDetachedFromWindow() {
+        stopAnimating()
+        super.onDetachedFromWindow()
+    }
+
+    override fun onVisibilityChanged(changedView: View, visibility: Int) {
+        super.onVisibilityChanged(changedView, visibility)
+        if (visibility == VISIBLE) {
+            if (_isIndeterminate || abs(displayFrac - targetFrac) > 0.001f || targetAmplitudeFor(displayFrac) > 0.01f) {
+                ensureAnimating()
+            }
+        } else {
+            stopAnimating()
+        }
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val desiredH = dp(16) + paddingTop + paddingBottom
+        val w = MeasureSpec.getSize(widthMeasureSpec)
+        setMeasuredDimension(w, resolveSize(desiredH, heightMeasureSpec))
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val leftX = paddingLeft + halfStroke
+        val rightX = width - paddingRight - halfStroke
+        val span = rightX - leftX
+        if (span <= 2f) return
+        val cy = paddingTop + (height - paddingTop - paddingBottom) * 0.5f
+
+        if (_isIndeterminate) {
+            val u = indetCycleSec / 1.8f // 0..1
+
+            // Два классических M3-сегмента, бегущих слева направо с волной
+            val head1 = easeOutCubic((u / 0.42f).coerceIn(0f, 1f))
+            val tail1 = easeInOutCubic(((u - 0.18f) / 0.44f).coerceIn(0f, 1f))
+            val head2 = easeOutCubic(((u - 0.50f) / 0.34f).coerceIn(0f, 1f))
+            val tail2 = smoothStep(((u - 0.68f) / 0.32f).coerceIn(0f, 1f))
+
+            val seg1Visible = head1 > tail1 + 0.01f
+            val seg2Visible = head2 > tail2 + 0.01f
+            val s1L = leftX + span * tail1
+            val s1R = leftX + span * head1
+            val s2L = leftX + span * tail2
+            val s2R = leftX + span * head2
+
+            // Сначала рисуем прямые участки трека с зазором 4dp до активных волн
+            var trackCursor = leftX
+            if (seg2Visible && s2L < s1L) {
+                if (s2L - centerGap > trackCursor) {
+                    canvas.drawLine(trackCursor, cy, s2L - centerGap, cy, trackPaint)
+                }
+                trackCursor = (s2R + centerGap).coerceAtLeast(trackCursor)
+                if (seg1Visible) {
+                    if (s1L - centerGap > trackCursor) {
+                        canvas.drawLine(trackCursor, cy, s1L - centerGap, cy, trackPaint)
+                    }
+                    trackCursor = (s1R + centerGap).coerceAtLeast(trackCursor)
+                }
+            } else {
+                if (seg1Visible) {
+                    if (s1L - centerGap > trackCursor) {
+                        canvas.drawLine(trackCursor, cy, s1L - centerGap, cy, trackPaint)
+                    }
+                    trackCursor = (s1R + centerGap).coerceAtLeast(trackCursor)
+                }
+                if (seg2Visible) {
+                    if (s2L - centerGap > trackCursor) {
+                        canvas.drawLine(trackCursor, cy, s2L - centerGap, cy, trackPaint)
+                    }
+                    trackCursor = (s2R + centerGap).coerceAtLeast(trackCursor)
+                }
+            }
+            if (rightX > trackCursor) {
+                canvas.drawLine(trackCursor, cy, rightX, cy, trackPaint)
+            }
+
+            // Теперь рисуем активные волнистые сегменты
+            val amp = maxAmplitude * ampFrac.coerceIn(0f, 1f)
+            if (seg1Visible) drawWaveSegment(canvas, s1L, s1R, cy, amp)
+            if (seg2Visible) drawWaveSegment(canvas, s2L, s2R, cy, amp)
+            return
+        }
+
+        // Determinate-режим: активная волна слева + зазор 4dp + прямой трек + точка-стоппер справа
+        val frac = displayFrac.coerceIn(0f, 1f)
+        val activeEnd = leftX + span * frac
+
+        val trackStart = if (frac <= 0.002f) leftX else activeEnd + centerGap
+        if (rightX > trackStart) {
+            canvas.drawLine(trackStart, cy, rightX, cy, trackPaint)
+        }
+
+        if (frac > 0.002f) {
+            drawWaveSegment(canvas, leftX, activeEnd, cy, maxAmplitude * ampFrac.coerceIn(0f, 1f))
+        }
+
+        // Фирменная MD3E точка-стоппер на правом конце трека (плавно исчезает у 100%)
+        val dotAlpha = ((1f - ((frac - 0.94f) / 0.06f).coerceIn(0f, 1f)) * 255f).roundToInt().coerceIn(0, 255)
+        if (dotAlpha > 4 && rightX >= trackStart - halfStroke) {
+            stopDotPaint.alpha = dotAlpha
+            canvas.drawCircle(rightX, cy, halfStroke, stopDotPaint)
+        }
+    }
+}

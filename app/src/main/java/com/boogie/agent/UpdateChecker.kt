@@ -2,7 +2,6 @@ package com.boogie.agent
 
 import android.content.Context
 import android.content.Intent
-import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
@@ -14,7 +13,6 @@ import android.provider.Settings
 import android.view.Gravity
 import android.view.View
 import android.widget.LinearLayout
-import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
@@ -278,15 +276,12 @@ object UpdateChecker {
             setTextColor(pal.onSurfaceVariant)
             setPadding(0, 0, 0, dp(6))
         }
-        val progressBar = ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal).apply {
+        val progressBar = Md3eWavyProgressView(activity, pal).apply {
             max = 100
-            progress = 0
             isIndeterminate = true
-            progressTintList = ColorStateList.valueOf(pal.primary)
-            progressBackgroundTintList = ColorStateList.valueOf(pal.surfaceContainerHigh)
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(8)
+                dp(16)
             )
         }
         progressBox.addView(progressTv)
@@ -318,6 +313,7 @@ object UpdateChecker {
                     LinearLayout.LayoutParams.WRAP_CONTENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
                 )
+                Md3eStyle.applySpringPress(this, 0.95f)
             }
         }
 

@@ -1,6 +1,5 @@
 # Changelog
 
 ## Последнее обновление
-- Устранены рывки в MD3E-анимациях (Md3eComponents.kt): Md3eConnectedGroup переписан на прямой Canvas-рендер с субпиксельной геометрией и 0 вызовами requestLayout() во время анимации
-- Md3eConnectedGroup и Md3eToggleView переведены на настоящую VSync-физику пружин (4 мс substepping — идентичная плавность на 60/90/120 Гц и непрерывность скорости при быстрых нажатиях)
-- В SettingsActivity убран двойной пересчёт ProgressiveBlurView на каждом кадре анимации тумблеров/кнопок (переведено на invalidateThrottled) и отключён конфликтный LayoutTransition.CHANGING
+- Добавлен нативный MD3 Expressive волнистый индикатор загрузки Md3eWavyProgressView (VSync 60–120 Гц, 0 аллокаций в onDraw, зазор 4dp до ровного трека, точка-стоппер справа, плавная пружина прогресса и двухсегментная волна при подключении)
+- В диалоге обновления (UpdateChecker) стандартный ProgressBar заменён на Md3eWavyProgressView, а кнопкам добавлено пружинистое нажатие
