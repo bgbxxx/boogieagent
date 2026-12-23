@@ -1,26 +1,31 @@
 package com.boogie.agent
 
-import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.os.SystemClock
+import android.text.TextPaint
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
+import android.view.SoundEffectConstants
 import android.view.View
-import android.view.ViewGroup
+import android.view.ViewConfiguration
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.OvershootInterpolator
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
 import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 object Md3eStyle {
 
@@ -152,10 +157,10 @@ object Md3eStyle {
 }
 
 /**
- * Плоский Material 3 Expressive тумблер:
- * — OFF: приглушённый трек с контуром и меньшим кружком (16dp)
- * — ON: пастельно-акцентный трек (primary) и крупный контрастный кружок (24dp, onPrimary)
- * — Пружинистая анимация позиции, размера и цвета
+ * Плоский Material 3 Expressive тумблер на VSync-физике (60–120 FPS, 0 аллокаций в onDraw):
+ * — OFF: приглушённый трек с контуром и малым кружком (16dp)
+ * — ON: акцентный трек (primary) и крупный контрастный кружок (24dp, onPrimary)
+ * — Раздельные пружины: упругая пространственная для бегунка и плавная без перелёта для цвета
  */
 class Md3eToggleView(
     ctx: Context,
@@ -164,10 +169,16 @@ class Md3eToggleView(
 ) : View(ctx) {
 
     private var checkedState: Boolean = initialChecked
-    private var progress: Float = if (initialChecked) 1f else 0f
-    private var pressFactor: Float = 0f
-    private var toggleAnimator: ValueAnimator? = null
-    private var pressAnimator: ValueAnimator? = null
+    private var spatialPos: Float = if (initialChecked) 1f else 0f
+    private var spatialVel: Float = 0f
+    private var colorPos: Float = if (initialChecked) 1f else 0f
+    private var colorVel: Float = 0f
+    private var pressPos: Float = 0f
+    private var pressVel: Float = 0f
+    private var pressTarget: Float = 0f
+
+    private var animRunning: Boolean = false
+    private var lastFrameNs: Long = 0L
     private val d = resources.displayMetrics.density
 
     private val trackFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
@@ -180,41 +191,97 @@ class Md3eToggleView(
     private val strokeRect = RectF()
     private val thumbRect = RectF()
 
+    private val frameRunnable = Runnable { stepPhysics() }
+
     fun isCheckedNow(): Boolean = checkedState
 
     fun setPressedVisual(pressed: Boolean) {
-        val target = if (pressed) 1f else 0f
-        if (abs(pressFactor - target) < 0.01f && pressAnimator == null) return
-        pressAnimator?.cancel()
-        pressAnimator = ValueAnimator.ofFloat(pressFactor, target).apply {
-            duration = if (pressed) 100L else 220L
-            interpolator = if (pressed) DecelerateInterpolator(1.5f) else OvershootInterpolator(1.2f)
-            addUpdateListener {
-                pressFactor = it.animatedValue as Float
-                invalidate()
-            }
-            start()
-        }
+        val next = if (pressed) 1f else 0f
+        if (pressTarget == next) return
+        pressTarget = next
+        ensureAnimating()
     }
 
     fun setCheckedState(checked: Boolean, animate: Boolean) {
-        if (checkedState == checked && toggleAnimator == null) return
         checkedState = checked
         val target = if (checked) 1f else 0f
-        toggleAnimator?.cancel()
         if (!animate) {
-            progress = target
+            stopAnimating()
+            spatialPos = target
+            spatialVel = 0f
+            colorPos = target
+            colorVel = 0f
+            pressPos = 0f
+            pressVel = 0f
+            pressTarget = 0f
             invalidate()
             return
         }
-        toggleAnimator = ValueAnimator.ofFloat(progress, target).apply {
-            duration = 280L
-            interpolator = OvershootInterpolator(1.05f)
-            addUpdateListener {
-                progress = it.animatedValue as Float
-                invalidate()
-            }
-            start()
+        ensureAnimating()
+    }
+
+    private fun ensureAnimating() {
+        if (animRunning) return
+        animRunning = true
+        lastFrameNs = SystemClock.elapsedRealtimeNanos()
+        postOnAnimation(frameRunnable)
+    }
+
+    private fun stopAnimating() {
+        if (!animRunning) return
+        animRunning = false
+        removeCallbacks(frameRunnable)
+    }
+
+    private fun stepPhysics() {
+        if (!animRunning) return
+        val nowNs = SystemClock.elapsedRealtimeNanos()
+        val rawDt = (nowNs - lastFrameNs) * 1e-9f
+        lastFrameNs = nowNs
+        val dt = rawDt.coerceIn(0.001f, 0.032f)
+
+        val target = if (checkedState) 1f else 0f
+        val kSpatial = 500f
+        val cSpatial = 2f * sqrt(kSpatial) * 0.64f
+        val kColor = 620f
+        val cColor = 2f * sqrt(kColor) * 1.0f
+        val kPress = 720f
+        val cPress = 2f * sqrt(kPress) * 0.72f
+
+        var rem = dt
+        while (rem > 0f) {
+            val step = if (rem > 0.004f) 0.004f else rem
+            val aS = kSpatial * (target - spatialPos) - cSpatial * spatialVel
+            spatialVel += aS * step
+            spatialPos += spatialVel * step
+
+            val aC = kColor * (target - colorPos) - cColor * colorVel
+            colorVel += aC * step
+            colorPos += colorVel * step
+
+            val aP = kPress * (pressTarget - pressPos) - cPress * pressVel
+            pressVel += aP * step
+            pressPos += pressVel * step
+
+            rem -= step
+        }
+
+        val settled = abs(spatialPos - target) < 0.001f && abs(spatialVel) < 0.004f &&
+            abs(colorPos - target) < 0.001f && abs(colorVel) < 0.004f &&
+            abs(pressPos - pressTarget) < 0.001f && abs(pressVel) < 0.004f
+
+        if (settled) {
+            spatialPos = target
+            spatialVel = 0f
+            colorPos = target
+            colorVel = 0f
+            pressPos = pressTarget
+            pressVel = 0f
+            animRunning = false
+            invalidate()
+        } else {
+            invalidate()
+            postOnAnimation(frameRunnable)
         }
     }
 
@@ -223,10 +290,7 @@ class Md3eToggleView(
     }
 
     override fun onDetachedFromWindow() {
-        toggleAnimator?.cancel()
-        toggleAnimator = null
-        pressAnimator?.cancel()
-        pressAnimator = null
+        stopAnimating()
         super.onDetachedFromWindow()
     }
 
@@ -235,17 +299,15 @@ class Md3eToggleView(
         val h = height.toFloat()
         if (w <= 0f || h <= 0f) return
 
-        val cp = progress.coerceIn(0f, 1f)
-        val offTrack = pal.surfaceContainerHigh
-        val onTrack = pal.primary
-        val trackColor = Md3eStyle.blendColors(offTrack, onTrack, cp)
+        val cp = colorPos.coerceIn(0f, 1f)
+        val sp = spatialPos
+        val trackColor = Md3eStyle.blendColors(pal.surfaceContainerHigh, pal.primary, cp)
 
         trackRect.set(0f, 0f, w, h)
         val trackR = h / 2f
         trackFillPaint.color = trackColor
         canvas.drawRoundRect(trackRect, trackR, trackR, trackFillPaint)
 
-        // Контур трека виден в OFF и мягко исчезает в ON
         val strokeAlpha = ((1f - cp) * 215f).roundToInt().coerceIn(0, 255)
         if (strokeAlpha > 2) {
             val inset = trackStrokePaint.strokeWidth / 2f
@@ -259,21 +321,19 @@ class Md3eToggleView(
             canvas.drawRoundRect(strokeRect, strokeRect.height() / 2f, strokeRect.height() / 2f, trackStrokePaint)
         }
 
-        // Бегунок: 16dp в OFF -> 24dp в ON (+ лёгкое вытягивание при нажатии)
-        val baseR = (8.0f + 4.0f * cp) * d
-        val pressStretchX = (pressFactor.coerceIn(0f, 1.2f) * 2.2f) * d
-        val pressGrowY = (pressFactor.coerceIn(0f, 1.2f) * 0.9f) * d
-        val rx = (baseR + pressStretchX).coerceAtMost(h * 0.44f)
-        val ry = (baseR + pressGrowY).coerceAtMost(h * 0.42f)
+        val spClamped = sp.coerceIn(-0.08f, 1.08f)
+        val baseR = (8.0f + 4.0f * spClamped.coerceIn(0f, 1f)) * d
+        val pStretch = pressPos.coerceIn(0f, 1.25f)
+        val rx = (baseR + pStretch * 2.2f * d).coerceAtMost(h * 0.44f)
+        val ry = (baseR + pStretch * 0.8f * d).coerceAtMost(h * 0.42f)
 
         val minCx = h / 2f
         val maxCx = w - h / 2f
-        val cx = (minCx + (maxCx - minCx) * progress).coerceIn(rx + 2f * d, w - rx - 2f * d)
+        val cx = (minCx + (maxCx - minCx) * sp).coerceIn(rx + 2f * d, w - rx - 2f * d)
         val cy = h / 2f
 
         val thumbOffColor = Md3eStyle.blendColors(pal.onSurfaceVariant, pal.outlineVariant, 0.25f)
-        val thumbOnColor = pal.onPrimary
-        thumbPaint.color = Md3eStyle.blendColors(thumbOffColor, thumbOnColor, cp)
+        thumbPaint.color = Md3eStyle.blendColors(thumbOffColor, pal.onPrimary, cp)
 
         thumbRect.set(cx - rx, cy - ry, cx + rx, cy + ry)
         canvas.drawRoundRect(thumbRect, ry, ry, thumbPaint)
@@ -357,19 +417,19 @@ class Md3eSwitchRow(
 }
 
 /**
- * Material 3 Expressive Connected Button Group:
- * — Элементы стоят плотно с зазором 3dp
- * — У неактивных внешние углы группы скруглены полностью (22dp), внутренние — 6dp
- * — У выбранного все 4 угла пружинисто превращаются в полную пилюлю (22dp)
- * — При нажатии и выборе активный сегмент пружинисто расширяется, сжимая соседние
+ * Material 3 Expressive Connected Button Group — чистый Canvas-рендер (0 requestLayout во время анимации!):
+ * — Субпиксельная геометрия без дрожания на 1px и без пересчёта всего дерева View
+ * — Настоящая 2nd-order VSync-пружина (одинаково плавная на 60/90/120 Гц с сохранением импульса)
+ * — Активный и нажатый сегмент упруго расширяется, сжимая соседей, при этом общая ширина постоянна
+ * — Внешние углы группы 22dp, внутренние стыки 6dp, у выбранного все 4 угла плавно превращаются в пилюлю
  */
 class Md3eConnectedGroup(
     ctx: Context,
     private val pal: ExpressivePalette,
     private val fillWidth: Boolean = true,
     buttonHeightDp: Int = 44,
-    private val textSizeSp: Float = 13.5f
-) : ViewGroup(ctx) {
+    textSizeSp: Float = 13.5f
+) : View(ctx) {
 
     data class SegmentItem(
         val id: String,
@@ -378,32 +438,59 @@ class Md3eConnectedGroup(
     )
 
     private val d = resources.displayMetrics.density
+    private val sd = resources.displayMetrics.scaledDensity
     private fun dpF(v: Float): Float = v * d
     private fun dp(v: Int): Int = (v * d).roundToInt()
 
-    private val gapPx = dp(3)
+    private val gapPx = dpF(3f)
     private val btnHeightPx = dp(buttonHeightDp)
     private val innerCornerPx = dpF(6f)
     private val pillCornerPx = btnHeightPx / 2f
-    private val basePadHPx = dp(14)
+    private val basePadHPx = dpF(15f)
+    private val textClipPadPx = dpF(8f)
+    private val touchSlop = ViewConfiguration.get(ctx).scaledTouchSlop.toFloat()
+
+    private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        textSize = textSizeSp * sd
+        typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+        textAlign = Paint.Align.CENTER
+    }
+    private val segPath = Path()
+    private val segRect = RectF()
+    private val cornerRadii = FloatArray(8)
 
     private val items = mutableListOf<SegmentItem>()
-    private val buttons = mutableListOf<TextView>()
-    private val drawables = mutableListOf<GradientDrawable>()
-    private val selFracs = mutableListOf<Float>()
-    private val pressFracs = mutableListOf<Float>()
-    private val baseWidths = mutableListOf<Int>()
+    private var naturalWidths = FloatArray(0)
+    private var textWidths = FloatArray(0)
+    private var segLefts = FloatArray(0)
+    private var segRights = FloatArray(0)
+
+    // Физика пружин для каждого сегмента
+    private var selPos = FloatArray(0)
+    private var selVel = FloatArray(0)
+    private var colPos = FloatArray(0)
+    private var colVel = FloatArray(0)
+    private var pressPos = FloatArray(0)
+    private var pressVel = FloatArray(0)
 
     private var selectedIdx: Int = -1
     private var pressedIdx: Int = -1
-    private var selAnimator: ValueAnimator? = null
-    private var pressAnimator: ValueAnimator? = null
+    private var downIdx: Int = -1
+    private var downX: Float = 0f
+    private var downY: Float = 0f
+    private var dragCanceled: Boolean = false
+    private var usingFillMode: Boolean = fillWidth
+
+    private var animRunning: Boolean = false
+    private var lastFrameNs: Long = 0L
+    private val frameRunnable = Runnable { stepSprings() }
 
     var onItemSelected: ((id: String, index: Int) -> Unit)? = null
 
     init {
-        clipToPadding = false
-        clipChildren = false
+        isClickable = true
+        isFocusable = true
     }
 
     fun currentIds(): List<String> = items.map { it.id }
@@ -411,62 +498,32 @@ class Md3eConnectedGroup(
     fun getSelectedId(): String? = items.getOrNull(selectedIdx)?.id
 
     fun setItems(newItems: List<SegmentItem>, initialSelectedId: String? = null) {
-        selAnimator?.cancel()
-        pressAnimator?.cancel()
-        selAnimator = null
-        pressAnimator = null
-        removeAllViews()
+        stopAnimating()
         items.clear()
-        buttons.clear()
-        drawables.clear()
-        selFracs.clear()
-        pressFracs.clear()
-        baseWidths.clear()
-        pressedIdx = -1
-
         items.addAll(newItems)
+        val n = items.size
         selectedIdx = if (initialSelectedId != null) {
             items.indexOfFirst { it.id.equals(initialSelectedId, ignoreCase = true) }
         } else {
-            if (items.isNotEmpty()) 0 else -1
+            if (n > 0) 0 else -1
         }
+        pressedIdx = -1
+        downIdx = -1
 
-        items.forEachIndexed { idx, item ->
-            val isSel = idx == selectedIdx
-            val bg = GradientDrawable()
-            val tv = TextView(context).apply {
-                text = item.label
-                textSize = textSizeSp
-                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-                gravity = Gravity.CENTER
-                isSingleLine = true
-                maxLines = 1
-                ellipsize = TextUtils.TruncateAt.END
-                setPadding(dp(8), 0, dp(8), 0)
-                background = bg
-                isClickable = true
-                isFocusable = true
-            }
-            tv.setOnTouchListener { _, ev ->
-                when (ev.actionMasked) {
-                    MotionEvent.ACTION_DOWN -> animatePress(idx)
-                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> animatePress(-1)
-                }
-                false
-            }
-            tv.setOnClickListener {
-                performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                selectByIndex(idx, animate = true, notify = true)
-            }
-            buttons.add(tv)
-            drawables.add(bg)
-            selFracs.add(if (isSel) 1f else 0f)
-            pressFracs.add(0f)
-            baseWidths.add(0)
-            addView(tv)
-        }
-        applyVisuals()
+        naturalWidths = FloatArray(n)
+        textWidths = FloatArray(n)
+        segLefts = FloatArray(n)
+        segRights = FloatArray(n)
+        selPos = FloatArray(n) { if (it == selectedIdx) 1f else 0f }
+        selVel = FloatArray(n)
+        colPos = FloatArray(n) { if (it == selectedIdx) 1f else 0f }
+        colVel = FloatArray(n)
+        pressPos = FloatArray(n)
+        pressVel = FloatArray(n)
+
+        measureTextCaches()
         requestLayout()
+        invalidate()
     }
 
     fun updateItemLabel(id: String, newLabel: String, mutedText: Boolean? = null) {
@@ -475,10 +532,17 @@ class Md3eConnectedGroup(
         val cur = items[idx]
         val nextMuted = mutedText ?: cur.mutedText
         if (cur.label == newLabel && cur.mutedText == nextMuted) return
+        val labelChanged = cur.label != newLabel
         items[idx] = cur.copy(label = newLabel, mutedText = nextMuted)
-        buttons[idx].text = newLabel
-        applyVisuals()
-        requestLayout()
+        if (labelChanged) {
+            val tw = textPaint.measureText(newLabel)
+            textWidths[idx] = tw
+            naturalWidths[idx] = (tw + basePadHPx * 2f).coerceAtLeast(dpF(56f))
+            if (!usingFillMode) {
+                requestLayout()
+            }
+        }
+        invalidate()
     }
 
     fun selectById(id: String, animate: Boolean = true, notify: Boolean = false) {
@@ -494,188 +558,369 @@ class Md3eConnectedGroup(
             if (notify) onItemSelected?.invoke(items[newIndex].id, newIndex)
             return
         }
-        selAnimator?.cancel()
         if (!animate) {
-            for (i in selFracs.indices) selFracs[i] = if (i == newIndex) 1f else 0f
-            applyVisuals()
-            requestLayout()
-        } else {
-            val starts = selFracs.toFloatArray()
-            val targets = FloatArray(selFracs.size) { if (it == newIndex) 1f else 0f }
-            selAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-                duration = 380L
-                interpolator = OvershootInterpolator(1.35f)
-                addUpdateListener { anim ->
-                    val f = anim.animatedValue as Float
-                    for (i in selFracs.indices) {
-                        selFracs[i] = starts[i] + (targets[i] - starts[i]) * f
-                    }
-                    applyVisuals()
-                    requestLayout()
-                }
-                start()
+            stopAnimating()
+            for (i in items.indices) {
+                val t = if (i == newIndex) 1f else 0f
+                selPos[i] = t
+                selVel[i] = 0f
+                colPos[i] = t
+                colVel[i] = 0f
             }
+            invalidate()
+        } else {
+            ensureAnimating()
         }
         scrollSelectedIntoView(newIndex)
         if (notify) onItemSelected?.invoke(items[newIndex].id, newIndex)
     }
 
-    private fun animatePress(targetIdx: Int) {
-        if (pressedIdx == targetIdx) return
-        pressedIdx = targetIdx
-        pressAnimator?.cancel()
-        val starts = pressFracs.toFloatArray()
-        val targets = FloatArray(pressFracs.size) { if (it == targetIdx) 1f else 0f }
-        pressAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = if (targetIdx >= 0) 130L else 260L
-            interpolator = if (targetIdx >= 0) DecelerateInterpolator(1.6f) else OvershootInterpolator(1.3f)
-            addUpdateListener { anim ->
-                val f = anim.animatedValue as Float
-                for (i in pressFracs.indices) {
-                    pressFracs[i] = starts[i] + (targets[i] - starts[i]) * f
-                }
-                requestLayout()
-            }
-            start()
+    private fun measureTextCaches() {
+        for (i in items.indices) {
+            val tw = textPaint.measureText(items[i].label)
+            textWidths[i] = tw
+            naturalWidths[i] = (tw + basePadHPx * 2f).coerceAtLeast(dpF(56f))
         }
+    }
+
+    private fun ensureAnimating() {
+        if (animRunning) return
+        animRunning = true
+        lastFrameNs = SystemClock.elapsedRealtimeNanos()
+        postOnAnimation(frameRunnable)
+    }
+
+    private fun stopAnimating() {
+        if (!animRunning) return
+        animRunning = false
+        removeCallbacks(frameRunnable)
+    }
+
+    private fun stepSprings() {
+        if (!animRunning) return
+        val nowNs = SystemClock.elapsedRealtimeNanos()
+        val rawDt = (nowNs - lastFrameNs) * 1e-9f
+        lastFrameNs = nowNs
+        val dt = rawDt.coerceIn(0.001f, 0.032f)
+
+        val n = items.size
+        // Выразительная пространственная пружина (~7.5% упругий отскок)
+        val kSel = 440f
+        val cSel = 2f * sqrt(kSel) * 0.62f
+        // Критически демпфированная цветовая пружина (без перелёта цвета)
+        val kCol = 580f
+        val cCol = 2f * sqrt(kCol) * 1.0f
+        // Тактильная пружина нажатия
+        val kPress = 680f
+        val cPress = 2f * sqrt(kPress) * 0.72f
+
+        var rem = dt
+        while (rem > 0f) {
+            val step = if (rem > 0.004f) 0.004f else rem
+            for (i in 0 until n) {
+                val selT = if (i == selectedIdx) 1f else 0f
+                val aS = kSel * (selT - selPos[i]) - cSel * selVel[i]
+                selVel[i] += aS * step
+                selPos[i] += selVel[i] * step
+
+                val aC = kCol * (selT - colPos[i]) - cCol * colVel[i]
+                colVel[i] += aC * step
+                colPos[i] += colVel[i] * step
+
+                val pT = if (i == pressedIdx) 1f else 0f
+                val aP = kPress * (pT - pressPos[i]) - cPress * pressVel[i]
+                pressVel[i] += aP * step
+                pressPos[i] += pressVel[i] * step
+            }
+            rem -= step
+        }
+
+        var allSettled = true
+        for (i in 0 until n) {
+            val selT = if (i == selectedIdx) 1f else 0f
+            val pT = if (i == pressedIdx) 1f else 0f
+            if (abs(selPos[i] - selT) > 0.0008f || abs(selVel[i]) > 0.003f ||
+                abs(colPos[i] - selT) > 0.0008f || abs(colVel[i]) > 0.003f ||
+                abs(pressPos[i] - pT) > 0.0008f || abs(pressVel[i]) > 0.003f
+            ) {
+                allSettled = false
+                break
+            }
+        }
+
+        if (allSettled) {
+            for (i in 0 until n) {
+                val selT = if (i == selectedIdx) 1f else 0f
+                val pT = if (i == pressedIdx) 1f else 0f
+                selPos[i] = selT
+                selVel[i] = 0f
+                colPos[i] = selT
+                colVel[i] = 0f
+                pressPos[i] = pT
+                pressVel[i] = 0f
+            }
+            animRunning = false
+            invalidate()
+        } else {
+            invalidate()
+            postOnAnimation(frameRunnable)
+        }
+    }
+
+    private fun computeSegmentBounds(availW: Float) {
+        val n = items.size
+        if (n == 0) return
+        val totalGaps = gapPx * (n - 1)
+        val contentW = (availW - totalGaps).coerceAtLeast(1f)
+
+        if (usingFillMode) {
+            var maxNat = 1f
+            var minNat = Float.MAX_VALUE
+            for (i in 0 until n) {
+                val nw = naturalWidths[i]
+                if (nw > maxNat) maxNat = nw
+                if (nw < minNat) minNat = nw
+            }
+            val uneven = maxNat / minNat.coerceAtLeast(1f) > 1.45f
+            val selBoost = if (n == 2) 0.22f else 0.28f
+            val pressBoost = 0.14f
+
+            var weightSum = 0f
+            for (i in 0 until n) {
+                val baseW = if (uneven) (0.55f + 0.45f * (naturalWidths[i] / maxNat)) else 1f
+                val boost = (selPos[i] * selBoost + pressPos[i] * pressBoost).coerceAtLeast(-0.15f)
+                val w = (baseW * (1f + boost)).coerceAtLeast(0.42f)
+                segRights[i] = w // временное хранилище веса без аллокаций
+                weightSum += w
+            }
+            var x = paddingLeft.toFloat()
+            val invSum = contentW / weightSum.coerceAtLeast(0.001f)
+            for (i in 0 until n) {
+                val w = segRights[i] * invSum
+                segLefts[i] = x
+                segRights[i] = x + w
+                x += w + gapPx
+            }
+        } else {
+            // Прокручиваемый режим с сохранением суммы ширин (0 requestLayout, 0 рывков HorizontalScrollView):
+            // активный/нажатый сегмент забирает ширину у ближайших соседей
+            var natSum = 0f
+            for (i in 0 until n) natSum += naturalWidths[i]
+            val scale = if (natSum > 0f) contentW / natSum else 1f
+
+            // Базовые ширины
+            for (i in 0 until n) {
+                segRights[i] = naturalWidths[i] * scale
+            }
+            val expandPx = dpF(14f)
+            val pressPx = dpF(8f)
+            val minSegW = dpF(44f)
+
+            for (i in 0 until n) {
+                val delta = selPos[i] * expandPx + pressPos[i] * pressPx
+                if (abs(delta) < 0.05f) continue
+                val hasLeft = i > 0
+                val hasRight = i + 1 < n
+                if (hasLeft && hasRight) {
+                    val half = delta * 0.5f
+                    val takeL = half.coerceAtMost((segRights[i - 1] - minSegW).coerceAtLeast(0f))
+                    val takeR = half.coerceAtMost((segRights[i + 1] - minSegW).coerceAtLeast(0f))
+                    segRights[i - 1] -= takeL
+                    segRights[i + 1] -= takeR
+                    segRights[i] += (takeL + takeR)
+                } else if (hasLeft) {
+                    val takeL = (delta * 0.85f).coerceAtMost((segRights[i - 1] - minSegW).coerceAtLeast(0f))
+                    segRights[i - 1] -= takeL
+                    segRights[i] += takeL
+                } else if (hasRight) {
+                    val takeR = (delta * 0.85f).coerceAtMost((segRights[i + 1] - minSegW).coerceAtLeast(0f))
+                    segRights[i + 1] -= takeR
+                    segRights[i] += takeR
+                }
+            }
+
+            var x = paddingLeft.toFloat()
+            for (i in 0 until n) {
+                val w = segRights[i].coerceAtLeast(minSegW)
+                segLefts[i] = x
+                segRights[i] = x + w
+                x += w + gapPx
+            }
+        }
+    }
+
+    private fun hitIndex(x: Float): Int {
+        for (i in items.indices) {
+            if (x >= segLefts[i] - gapPx && x <= segRights[i] + gapPx) {
+                return i
+            }
+        }
+        return -1
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (items.isEmpty()) return false
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                val idx = hitIndex(event.x)
+                if (idx < 0) return false
+                downIdx = idx
+                downX = event.x
+                downY = event.y
+                dragCanceled = false
+                if (pressedIdx != idx) {
+                    pressedIdx = idx
+                    ensureAnimating()
+                }
+                return true
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (downIdx < 0) return false
+                val dist = hypot((event.x - downX).toDouble(), (event.y - downY).toDouble()).toFloat()
+                if (dist > touchSlop || event.y < -dpF(18f) || event.y > height + dpF(18f)) {
+                    dragCanceled = true
+                    if (pressedIdx != -1) {
+                        pressedIdx = -1
+                        ensureAnimating()
+                    }
+                }
+                return true
+            }
+            MotionEvent.ACTION_UP -> {
+                val wasIdx = downIdx
+                val wasCanceled = dragCanceled
+                downIdx = -1
+                dragCanceled = false
+                if (pressedIdx != -1) {
+                    pressedIdx = -1
+                    ensureAnimating()
+                }
+                if (!wasCanceled && wasIdx in items.indices && hitIndex(event.x) == wasIdx) {
+                    performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                    playSoundEffect(SoundEffectConstants.CLICK)
+                    selectByIndex(wasIdx, animate = true, notify = true)
+                }
+                return true
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                downIdx = -1
+                dragCanceled = false
+                if (pressedIdx != -1) {
+                    pressedIdx = -1
+                    ensureAnimating()
+                }
+                return true
+            }
+        }
+        return super.onTouchEvent(event)
     }
 
     private fun scrollSelectedIntoView(idx: Int) {
         val hScroll = parent as? HorizontalScrollView ?: return
-        val btn = buttons.getOrNull(idx) ?: return
+        if (idx !in items.indices) return
         post {
-            val targetX = (btn.left + btn.width / 2) - (hScroll.width / 2)
-            hScroll.smoothScrollTo(targetX.coerceAtLeast(0), 0)
-        }
-    }
-
-    private fun applyVisuals() {
-        val n = buttons.size
-        val inactiveBg = pal.surfaceContainerHigh
-        val activeBg = pal.primary
-        val activeFg = pal.onPrimary
-
-        for (i in 0 until n) {
-            val c = selFracs[i].coerceIn(0f, 1f)
-            val inactiveFg = if (items[i].mutedText) pal.onSurfaceVariant else pal.onSurface
-            val bgCol = Md3eStyle.blendColors(inactiveBg, activeBg, c)
-            val fgCol = Md3eStyle.blendColors(inactiveFg, activeFg, c)
-
-            val leftBase = if (i == 0) pillCornerPx else innerCornerPx
-            val rightBase = if (i == n - 1) pillCornerPx else innerCornerPx
-            val rL = leftBase + (pillCornerPx - leftBase) * c
-            val rR = rightBase + (pillCornerPx - rightBase) * c
-
-            drawables[i].apply {
-                setColor(bgCol)
-                cornerRadii = floatArrayOf(rL, rL, rR, rR, rR, rR, rL, rL)
-            }
-            buttons[i].setTextColor(fgCol)
+            if (idx !in segLefts.indices || hScroll.width <= 0) return@post
+            val center = (segLefts[idx] + segRights[idx]) * 0.5f
+            val targetX = (center - hScroll.width * 0.5f).roundToInt().coerceAtLeast(0)
+            hScroll.smoothScrollTo(targetX, 0)
         }
     }
 
     override fun onDetachedFromWindow() {
-        selAnimator?.cancel()
-        selAnimator = null
-        pressAnimator?.cancel()
-        pressAnimator = null
+        stopAnimating()
         super.onDetachedFromWindow()
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        val n = buttons.size
+        val n = items.size
         val h = btnHeightPx + paddingTop + paddingBottom
         if (n == 0) {
             setMeasuredDimension(resolveSize(paddingLeft + paddingRight, widthMeasureSpec), h)
             return
         }
-
         val availW = MeasureSpec.getSize(widthMeasureSpec) - paddingLeft - paddingRight
         val widthMode = MeasureSpec.getMode(widthMeasureSpec)
         val totalGaps = gapPx * (n - 1)
+        var naturalSum = 0f
+        for (i in 0 until n) naturalSum += naturalWidths[i]
 
-        var naturalSum = 0
-        for (i in 0 until n) {
-            val tv = buttons[i]
-            val textW = tv.paint.measureText(tv.text?.toString().orEmpty()).roundToInt()
-            val nat = (textW + basePadHPx * 2).coerceAtLeast(dp(56))
-            baseWidths[i] = nat
-            naturalSum += nat
-        }
+        usingFillMode = (fillWidth && availW > 0) ||
+            (widthMode == MeasureSpec.EXACTLY && availW >= (naturalSum + totalGaps).roundToInt())
 
-        val useFill = (fillWidth && availW > 0) || (widthMode == MeasureSpec.EXACTLY && availW >= naturalSum + totalGaps)
-        val childWidths = IntArray(n)
-
-        if (useFill && availW > totalGaps) {
-            val contentW = availW - totalGaps
-            // При равных коротких метках даём одинаковый базовый вес, при сильно разных — чуть учитываем длину текста
-            val maxNat = baseWidths.maxOrNull()?.coerceAtLeast(1) ?: 1
-            val minNat = baseWidths.minOrNull()?.coerceAtLeast(1) ?: 1
-            val uneven = maxNat.toFloat() / minNat.toFloat() > 1.45f
-            val selBoost = if (n == 2) 0.24f else 0.30f
-            val pressBoost = 0.16f
-
-            val weights = FloatArray(n)
-            var weightSum = 0f
-            for (i in 0 until n) {
-                val baseW = if (uneven) (0.55f + 0.45f * (baseWidths[i].toFloat() / maxNat)) else 1f
-                val boost = (selFracs[i] * selBoost + pressFracs[i] * pressBoost).coerceAtLeast(-0.12f)
-                val w = (baseW * (1f + boost)).coerceAtLeast(0.45f)
-                weights[i] = w
-                weightSum += w
-            }
-            var used = 0
-            for (i in 0 until n) {
-                val cw = if (i == n - 1) {
-                    (contentW - used).coerceAtLeast(dp(36))
-                } else {
-                    ((contentW * (weights[i] / weightSum)).roundToInt()).coerceAtLeast(dp(36))
-                }
-                childWidths[i] = cw
-                used += cw
-            }
-            val measuredW = availW + paddingLeft + paddingRight
-            for (i in 0 until n) {
-                buttons[i].measure(
-                    MeasureSpec.makeMeasureSpec(childWidths[i], MeasureSpec.EXACTLY),
-                    MeasureSpec.makeMeasureSpec(btnHeightPx, MeasureSpec.EXACTLY)
-                )
-            }
-            setMeasuredDimension(measuredW, h)
+        val measuredW = if (usingFillMode && availW > 0) {
+            availW + paddingLeft + paddingRight
         } else {
-            // Прокручиваемый режим: активный пружинисто расширяется, ближайшие соседи слегка сжимаются
-            val expandPx = dpF(14f)
-            val pressPx = dpF(8f)
-            val neighborSqueezePx = dpF(5f)
-            var totalW = totalGaps
-            for (i in 0 until n) {
-                val ownExpand = selFracs[i] * expandPx + pressFracs[i] * pressPx
-                var squeeze = 0f
-                if (i > 0) squeeze += (selFracs[i - 1].coerceAtLeast(0f) + pressFracs[i - 1].coerceAtLeast(0f)) * neighborSqueezePx
-                if (i + 1 < n) squeeze += (selFracs[i + 1].coerceAtLeast(0f) + pressFracs[i + 1].coerceAtLeast(0f)) * neighborSqueezePx
-                val cw = (baseWidths[i] + ownExpand - squeeze).roundToInt().coerceAtLeast(dp(48))
-                childWidths[i] = cw
-                totalW += cw
-            }
-            for (i in 0 until n) {
-                buttons[i].measure(
-                    MeasureSpec.makeMeasureSpec(childWidths[i], MeasureSpec.EXACTLY),
-                    MeasureSpec.makeMeasureSpec(btnHeightPx, MeasureSpec.EXACTLY)
-                )
-            }
-            setMeasuredDimension(totalW + paddingLeft + paddingRight, h)
+            (naturalSum + totalGaps).roundToInt() + paddingLeft + paddingRight
+        }
+        setMeasuredDimension(measuredW, h)
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        val avail = (w - paddingLeft - paddingRight).toFloat()
+        if (avail > 0f && items.isNotEmpty()) {
+            computeSegmentBounds(avail)
         }
     }
 
-    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
-        var x = paddingLeft
-        val top = paddingTop
-        for (i in buttons.indices) {
-            val child = buttons[i]
-            val cw = child.measuredWidth
-            val ch = child.measuredHeight
-            child.layout(x, top, x + cw, top + ch)
-            x += cw + gapPx
+    override fun onDraw(canvas: Canvas) {
+        val n = items.size
+        if (n == 0) return
+        val availW = (width - paddingLeft - paddingRight).toFloat()
+        if (availW <= 0f) return
+
+        computeSegmentBounds(availW)
+
+        val top = paddingTop.toFloat()
+        val bottom = top + btnHeightPx.toFloat()
+        val inactiveBg = pal.surfaceContainerHigh
+        val activeBg = pal.primary
+        val activeFg = pal.onPrimary
+        val fm = textPaint.fontMetrics
+        val textBaselineY = top + btnHeightPx * 0.5f - (fm.ascent + fm.descent) * 0.5f
+
+        for (i in 0 until n) {
+            val l = segLefts[i]
+            val r = segRights[i]
+            val w = r - l
+            if (w <= 1f) continue
+
+            val cCol = colPos[i].coerceIn(0f, 1f)
+            val cShape = selPos[i].coerceIn(0f, 1.06f)
+
+            val leftBase = if (i == 0) pillCornerPx else innerCornerPx
+            val rightBase = if (i == n - 1) pillCornerPx else innerCornerPx
+            val maxCorner = minOf(pillCornerPx, w * 0.5f)
+            val rL = (leftBase + (pillCornerPx - leftBase) * cShape).coerceIn(0f, maxCorner)
+            val rR = (rightBase + (pillCornerPx - rightBase) * cShape).coerceIn(0f, maxCorner)
+
+            cornerRadii[0] = rL
+            cornerRadii[1] = rL
+            cornerRadii[2] = rR
+            cornerRadii[3] = rR
+            cornerRadii[4] = rR
+            cornerRadii[5] = rR
+            cornerRadii[6] = rL
+            cornerRadii[7] = rL
+
+            segRect.set(l, top, r, bottom)
+            segPath.rewind()
+            segPath.addRoundRect(segRect, cornerRadii, Path.Direction.CW)
+
+            bgPaint.color = Md3eStyle.blendColors(inactiveBg, activeBg, cCol)
+            canvas.drawPath(segPath, bgPaint)
+
+            val inactiveFg = if (items[i].mutedText) pal.onSurfaceVariant else pal.onSurface
+            textPaint.color = Md3eStyle.blendColors(inactiveFg, activeFg, cCol)
+
+            val label = items[i].label
+            val maxTextW = (w - textClipPadPx * 2f).coerceAtLeast(4f)
+            val drawText = if (textWidths[i] > maxTextW) {
+                TextUtils.ellipsize(label, textPaint, maxTextW, TextUtils.TruncateAt.END)
+            } else {
+                label
+            }
+            canvas.drawText(drawText, 0, drawText.length, (l + r) * 0.5f, textBaselineY, textPaint)
         }
     }
 }

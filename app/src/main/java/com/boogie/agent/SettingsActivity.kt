@@ -233,8 +233,8 @@ class SettingsActivity : AppCompatActivity() {
             )
         }
         content.onFrameDrawn = {
-            topBlurView.invalidateNow()
-            bottomBlurView.invalidateNow()
+            topBlurView.invalidateThrottled()
+            bottomBlurView.invalidateThrottled()
         }
         scroll.onOverscrollChanged = {
             topBlurView.invalidateNow()
@@ -414,8 +414,8 @@ class SettingsActivity : AppCompatActivity() {
         val modelSecWrap = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutTransition = android.animation.LayoutTransition().apply {
-                enableTransitionType(android.animation.LayoutTransition.CHANGING)
-                setDuration(200L)
+                setAnimateParentHierarchy(false)
+                setDuration(180L)
             }
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
