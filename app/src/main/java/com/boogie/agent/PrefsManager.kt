@@ -2,8 +2,14 @@ package com.boogie.agent
 
 import android.content.Context
 import org.json.JSONArray
+import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
+
+data class AgentScenario(
+    val label: String,
+    val prompt: String
+)
 
 class PrefsManager(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences("boogie_agent_prefs", Context.MODE_PRIVATE)
@@ -12,6 +18,14 @@ class PrefsManager(context: Context) {
         private val providerKeyCursors = ConcurrentHashMap<String, AtomicInteger>()
         private const val KEY_CUSTOM_ENDPOINTS_JSON = "custom_endpoints_json"
         private const val KEY_ACTIVE_CUSTOM_ID = "active_custom_endpoint_id"
+        private const val KEY_AGENT_SCENARIOS_JSON = "agent_scenarios_json"
+        private const val KEY_SHOW_AGENT_SCENARIOS = "show_agent_scenarios"
+        val DEFAULT_AGENT_SCENARIOS = listOf(
+            AgentScenario("Погода в ExteraGram", "Зайди в Chrome, найди погоду на завтра, потом открой ExteraGram и напиши "),
+            AgentScenario("Написать в ВК", "Открой ВКонтакте, найди диалог с  и напиши "),
+            AgentScenario("Написать в Telegram", "Открой Telegram, найди чат  и отправь "),
+            AgentScenario("Поставить будильник", "Поставь будильник на 07:30")
+        )
         private val memoryLock = Any()
         private val customEpLock = Any()
         @Volatile private var cachedCustomRaw: String? = null
@@ -441,6 +455,49 @@ class PrefsManager(context: Context) {
     var amoledBlackBg: Boolean
         get() = prefs.getBoolean("amoled_black_bg", false)
         set(value) = prefs.edit().putBoolean("amoled_black_bg", value).apply()
+
+    var showAgentScenarios: Boolean
+        get() = prefs.getBoolean(KEY_SHOW_AGENT_SCENARIOS, true)
+        set(value) = prefs.edit().putBoolean(KEY_SHOW_AGENT_SCENARIOS, value).apply()
+
+    fun getAgentScenarios(): List<AgentScenario> {
+        if (!prefs.contains(KEY_AGENT_SCENARIOS_JSON)) return DEFAULT_AGENT_SCENARIOS
+        val raw = prefs.getString(KEY_AGENT_SCENARIOS_JSON, "[]") ?: "[]"
+        return try {
+            val arr = JSONArray(raw)
+            val out = mutableListOf<AgentScenario>()
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val lbl = o.optString("l", "").trim()
+                val pr = o.optString("p", "")
+                if (lbl.isNotEmpty() && pr.isNotBlank()) {
+                    out.add(AgentScenario(lbl, pr))
+                }
+            }
+            out
+        } catch (_: Exception) {
+            DEFAULT_AGENT_SCENARIOS
+        }
+    }
+
+    fun saveAgentScenarios(list: List<AgentScenario>) {
+        val arr = JSONArray()
+        list.forEach { item ->
+            val lbl = item.label.trim().take(40)
+            val pr = item.prompt.trimStart()
+            if (lbl.isNotEmpty() && pr.isNotBlank()) {
+                arr.put(JSONObject().apply {
+                    put("l", lbl)
+                    put("p", pr)
+                })
+            }
+        }
+        prefs.edit().putString(KEY_AGENT_SCENARIOS_JSON, arr.toString()).apply()
+    }
+
+    fun resetAgentScenariosToDefault() {
+        prefs.edit().remove(KEY_AGENT_SCENARIOS_JSON).apply()
+    }
 
     var hasSeenOnboarding: Boolean
         get() = prefs.getBoolean("has_seen_onboarding", false)

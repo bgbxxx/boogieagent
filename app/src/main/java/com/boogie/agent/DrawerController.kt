@@ -1,20 +1,26 @@
 package com.boogie.agent
 
+import android.content.Context
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
+import android.text.Editable
 import android.text.TextUtils
+import android.text.TextWatcher
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
-import android.view.MotionEvent
 import android.view.View
 import android.view.animation.DecelerateInterpolator
-import android.view.animation.OvershootInterpolator
+import android.view.inputmethod.InputMethodManager
+import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.GravityCompat
@@ -37,10 +43,37 @@ class DrawerController(
     private lateinit var sessionsContainer: LinearLayout
     private lateinit var countBadgeTv: TextView
     private lateinit var settingsSubtitleTv: TextView
+    private var searchInput: EditText? = null
+    private var searchClearBtn: TextView? = null
+    private var currentSearchQuery: String = ""
+    private var lastActiveSessionId: String = ""
     private val timeFmt = SimpleDateFormat("dd MMM, HH:mm", Locale("ru"))
+    private val wsRegex = Regex("\\s+")
+
+    private class SearchGlyphView(ctx: Context, color: Int) : View(ctx) {
+        private val d = ctx.resources.displayMetrics.density
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            this.color = color
+            style = Paint.Style.STROKE
+            strokeWidth = 1.7f * d
+            strokeCap = Paint.Cap.ROUND
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            val w = width.toFloat()
+            val h = height.toFloat()
+            val r = minOf(w, h) * 0.28f
+            val cx = w * 0.42f
+            val cy = h * 0.42f
+            canvas.drawCircle(cx, cy, r, paint)
+            val off = r * 0.72f
+            canvas.drawLine(cx + off, cy + off, w * 0.84f, h * 0.84f, paint)
+        }
+    }
 
     fun buildDrawerView(initialModelName: String): LinearLayout {
-        val drawerWidth = minOf(dp(304), (activity.resources.displayMetrics.widthPixels * 0.82f).toInt())
+        val density = activity.resources.displayMetrics.density
+        val drawerWidth = minOf(dp(308), (activity.resources.displayMetrics.widthPixels * 0.83f).toInt())
         val drawer = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             fitsSystemWindows = true
@@ -54,7 +87,6 @@ class DrawerController(
                     dp(28).toFloat(), dp(28).toFloat(),
                     0f, 0f
                 )
-                setStroke(dp(1), pal.outlineVariant)
             }
             layoutParams = DrawerLayout.LayoutParams(
                 drawerWidth,
@@ -67,7 +99,7 @@ class DrawerController(
         val brandRow = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(4), dp(2), dp(4), dp(14))
+            setPadding(dp(4), dp(2), dp(4), dp(12))
         }
         val logoWrap = LinearLayout(activity).apply {
             gravity = Gravity.CENTER
@@ -105,23 +137,27 @@ class DrawerController(
         brandRow.addView(brandTextCol)
         drawer.addView(brandRow)
 
-        // Кнопка "+ Новый чат"
-        val newChatBtn = LinearLayout(activity).apply {
+        // Связанная пара MD3E-кнопок: [ + Новый чат | Импорт ]
+        val actionsRow = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            setPadding(dp(16), dp(12), dp(16), dp(12))
-            background = GradientDrawable().apply {
-                setColor(pal.primary)
-                cornerRadius = dp(22).toFloat()
-            }
+            gravity = Gravity.CENTER_VERTICAL
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                bottomMargin = dp(8)
+            ).apply { bottomMargin = dp(10) }
+        }
+
+        val newChatBtn = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(dp(12), dp(11), dp(12), dp(11))
+            background = Md3eStyle.connectedHorizontalDrawable(pal.primary, 0, 2, density)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.15f).apply {
+                marginEnd = dp(3)
             }
-            applySpringTouch(this)
+            Md3eStyle.applySpringPress(this, 0.96f)
             setOnClickListener {
+                clearSearchAndHideKeyboard()
                 onNewChat()
                 drawerLayout.closeDrawer(GravityCompat.START)
             }
@@ -129,34 +165,25 @@ class DrawerController(
         newChatBtn.addView(ImageView(activity).apply {
             setImageResource(R.drawable.ic_add)
             setColorFilter(pal.onPrimary)
-            layoutParams = LinearLayout.LayoutParams(dp(18), dp(18)).apply {
-                marginEnd = dp(8)
-            }
+            layoutParams = LinearLayout.LayoutParams(dp(17), dp(17)).apply { marginEnd = dp(6) }
         })
         newChatBtn.addView(TextView(activity).apply {
             text = "Новый чат"
-            textSize = 14f
+            textSize = 13.5f
+            isSingleLine = true
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             setTextColor(pal.onPrimary)
         })
-        drawer.addView(newChatBtn)
 
         val importGeminiBtn = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
-            setPadding(dp(14), dp(10), dp(14), dp(10))
-            background = GradientDrawable().apply {
-                setColor(pal.secondaryContainer)
-                cornerRadius = dp(20).toFloat()
-            }
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                bottomMargin = dp(14)
-            }
-            applySpringTouch(this)
+            setPadding(dp(10), dp(11), dp(10), dp(11))
+            background = Md3eStyle.connectedHorizontalDrawable(pal.secondaryContainer, 1, 2, density)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.85f)
+            Md3eStyle.applySpringPress(this, 0.96f)
             setOnClickListener {
+                clearSearchAndHideKeyboard()
                 drawerLayout.closeDrawer(GravityCompat.START)
                 onImportGeminiLink()
             }
@@ -164,29 +191,85 @@ class DrawerController(
         importGeminiBtn.addView(ImageView(activity).apply {
             setImageResource(R.drawable.ic_chat)
             setColorFilter(pal.onSecondaryContainer)
-            layoutParams = LinearLayout.LayoutParams(dp(16), dp(16)).apply {
-                marginEnd = dp(8)
-            }
+            layoutParams = LinearLayout.LayoutParams(dp(15), dp(15)).apply { marginEnd = dp(6) }
         })
         importGeminiBtn.addView(TextView(activity).apply {
-            text = "Импорт из Gemini"
-            textSize = 13.5f
+            text = "Импорт"
+            textSize = 13f
+            isSingleLine = true
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             setTextColor(pal.onSecondaryContainer)
         })
-        drawer.addView(importGeminiBtn)
+        actionsRow.addView(newChatBtn)
+        actionsRow.addView(importGeminiBtn)
+        drawer.addView(actionsRow)
+
+        // Поле живого поиска по заголовкам и тексту сообщений
+        val searchBox = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), dp(2), dp(6), dp(2))
+            background = GradientDrawable().apply {
+                setColor(pal.surfaceContainerHigh)
+                cornerRadius = dp(20).toFloat()
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(40)
+            ).apply { bottomMargin = dp(10) }
+        }
+        searchBox.addView(SearchGlyphView(activity, pal.onSurfaceVariant).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(18), dp(18)).apply { marginEnd = dp(8) }
+        })
+        val searchEt = EditText(activity).apply {
+            hint = "Поиск по чатам..."
+            textSize = 13.5f
+            setTextColor(pal.onSurface)
+            setHintTextColor(pal.onSurfaceVariant)
+            background = null
+            isSingleLine = true
+            setPadding(0, dp(4), dp(4), dp(4))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val clearBtn = TextView(activity).apply {
+            text = "✕"
+            textSize = 13f
+            gravity = Gravity.CENTER
+            setTextColor(pal.onSurfaceVariant)
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(dp(30), dp(30))
+            setOnClickListener {
+                searchEt.setText("")
+                searchEt.clearFocus()
+            }
+        }
+        searchEt.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                val q = s?.toString().orEmpty()
+                currentSearchQuery = q
+                clearBtn.visibility = if (q.isNotEmpty()) View.VISIBLE else View.GONE
+                refreshSessions(lastActiveSessionId)
+            }
+        })
+        searchInput = searchEt
+        searchClearBtn = clearBtn
+        searchBox.addView(searchEt)
+        searchBox.addView(clearBtn)
+        drawer.addView(searchBox)
 
         // Заголовок списка чатов + счётчик
         val listHeaderRow = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(6), dp(2), dp(6), dp(8))
+            setPadding(dp(6), dp(2), dp(6), dp(6))
         }
         listHeaderRow.addView(TextView(activity).apply {
-            text = "Чаты"
+            text = "История"
             textSize = 12.5f
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            setTextColor(pal.onSurfaceVariant)
+            setTextColor(pal.primary)
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         })
         countBadgeTv = TextView(activity).apply {
@@ -219,30 +302,22 @@ class DrawerController(
         listScroll.addView(sessionsContainer)
         drawer.addView(listScroll)
 
-        // Разделитель и закреплённая кнопка "Настройки" внизу
-        drawer.addView(View(activity).apply {
-            setBackgroundColor(pal.outlineVariant)
-            alpha = 0.55f
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(1)
-            ).apply {
-                topMargin = dp(8)
-                bottomMargin = dp(10)
-            }
-        })
-
+        // Закреплённая кнопка "Настройки" внизу
         val settingsRow = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(14), dp(12), dp(14), dp(12))
             background = GradientDrawable().apply {
                 setColor(pal.surfaceContainer)
-                cornerRadius = dp(20).toFloat()
-                setStroke(dp(1), pal.outlineVariant)
+                cornerRadius = dp(22).toFloat()
             }
-            applySpringTouch(this)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+            Md3eStyle.applySpringPress(this, 0.97f)
             setOnClickListener {
+                hideSearchKeyboard()
                 drawerLayout.closeDrawer(GravityCompat.START)
                 onOpenSettings()
             }
@@ -278,116 +353,208 @@ class DrawerController(
         return drawer
     }
 
+    private fun hideSearchKeyboard() {
+        val et = searchInput ?: return
+        et.clearFocus()
+        val imm = activity.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        imm?.hideSoftInputFromWindow(et.windowToken, 0)
+    }
+
+    private fun clearSearchAndHideKeyboard() {
+        hideSearchKeyboard()
+        if (currentSearchQuery.isNotEmpty()) {
+            searchInput?.setText("")
+        }
+    }
+
     fun updateModelSubtitle(modelName: String) {
         if (::settingsSubtitleTv.isInitialized) {
             settingsSubtitleTv.text = modelName
         }
     }
 
+    private fun findMatchSnippet(session: ChatSession, queryLow: String): String? {
+        if (queryLow.isEmpty()) return null
+        if (session.title.lowercase().contains(queryLow)) return null
+        val matchedMsg = session.messages.lastOrNull { it.body.lowercase().contains(queryLow) } ?: return null
+        val flat = matchedMsg.body.replace("\n", " ").replace(wsRegex, " ").trim()
+        val idx = flat.lowercase().indexOf(queryLow)
+        if (idx < 0) return flat.take(56)
+        val start = (idx - 14).coerceAtLeast(0)
+        val end = (idx + queryLow.length + 34).coerceAtMost(flat.length)
+        val prefix = if (start > 0) "…" else ""
+        val suffix = if (end < flat.length) "…" else ""
+        return prefix + flat.substring(start, end) + suffix
+    }
+
     fun refreshSessions(activeSessionId: String) {
+        lastActiveSessionId = activeSessionId
         if (!::sessionsContainer.isInitialized) return
-        val sessions = ChatHistoryStore.getAllSessions(activity)
-        countBadgeTv.text = sessions.size.toString()
+        val allSessions = ChatHistoryStore.getAllSessions(activity)
+        val queryLow = currentSearchQuery.trim().lowercase()
+        val filtered = if (queryLow.isEmpty()) {
+            allSessions
+        } else {
+            allSessions.filter { s ->
+                s.title.lowercase().contains(queryLow) ||
+                    s.messages.any { it.body.lowercase().contains(queryLow) }
+            }
+        }
+
+        countBadgeTv.text = if (queryLow.isEmpty()) {
+            allSessions.size.toString()
+        } else {
+            "${filtered.size}/${allSessions.size}"
+        }
+
         for (i in 0 until sessionsContainer.childCount) {
             sessionsContainer.getChildAt(i)?.animate()?.cancel()
         }
         sessionsContainer.removeAllViews()
 
-        if (sessions.isEmpty()) {
+        if (filtered.isEmpty()) {
             sessionsContainer.addView(TextView(activity).apply {
-                text = "История пока пуста"
+                text = if (queryLow.isEmpty()) "История пока пуста" else "Ничего не найдено по «${currentSearchQuery.trim()}»"
                 textSize = 13f
                 setTextColor(pal.onSurfaceVariant)
-                setPadding(dp(8), dp(12), dp(8), dp(12))
+                setPadding(dp(8), dp(14), dp(8), dp(14))
             })
             return
         }
 
-        sessions.forEach { session ->
-            val isSelected = session.id == activeSessionId
-            val row = LinearLayout(activity).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(12), dp(10), dp(8), dp(10))
-                background = GradientDrawable().apply {
-                    setColor(if (isSelected) pal.secondaryContainer else pal.surfaceContainer)
-                    cornerRadius = dp(18).toFloat()
-                    if (isSelected) setStroke(dp(1), pal.primary)
-                }
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply {
-                    bottomMargin = dp(6)
-                }
-                applySpringTouch(this)
-                setOnClickListener {
-                    onSelectSession(session.id)
-                    drawerLayout.closeDrawer(GravityCompat.START)
-                }
-                setOnLongClickListener { v ->
-                    performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                    v.animate().scaleX(1f).scaleY(1f).setInterpolator(DecelerateInterpolator(2.0f)).setDuration(170L).start()
-                    showSessionActionsPopup(v, session)
-                    true
-                }
-            }
+        val density = activity.resources.displayMetrics.density
+        val pinned = filtered.filter { it.isPinned }
+        val regular = filtered.filter { !it.isPinned }
 
-            row.addView(ImageView(activity).apply {
-                setImageResource(R.drawable.ic_chat)
-                setColorFilter(if (isSelected) pal.primary else pal.onSurfaceVariant)
-                layoutParams = LinearLayout.LayoutParams(dp(18), dp(18)).apply {
-                    marginEnd = dp(10)
-                }
-            })
-
-            val textCol = LinearLayout(activity).apply {
-                orientation = LinearLayout.VERTICAL
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    marginEnd = dp(6)
-                }
-            }
-            textCol.addView(TextView(activity).apply {
-                text = session.title
-                textSize = 13.5f
-                typeface = Typeface.create("sans-serif-medium", if (isSelected) Typeface.BOLD else Typeface.NORMAL)
-                setTextColor(if (isSelected) pal.onSecondaryContainer else pal.onSurface)
-                maxLines = 1
-                ellipsize = TextUtils.TruncateAt.END
-            })
-            val tasksCnt = session.messages.count { it.role == "user" }
-            textCol.addView(TextView(activity).apply {
-                text = "${timeFmt.format(Date(session.updatedAt))} • $tasksCnt зад."
-                textSize = 11f
+        fun addSectionLabel(label: String, topDp: Int) {
+            sessionsContainer.addView(TextView(activity).apply {
+                text = label
+                textSize = 11.5f
+                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
                 setTextColor(pal.onSurfaceVariant)
-                maxLines = 1
+                setPadding(dp(6), dp(topDp), dp(6), dp(5))
             })
+        }
 
-            val delBtn = LinearLayout(activity).apply {
-                gravity = Gravity.CENTER
-                layoutParams = LinearLayout.LayoutParams(dp(32), dp(32))
-                applySpringTouch(this)
-                setOnClickListener { confirmDelete(session) }
+        fun renderGroup(group: List<ChatSession>, bottomSpaceDp: Int) {
+            val size = group.size
+            group.forEachIndexed { idx, session ->
+                val isSelected = session.id == activeSessionId
+                val snippet = findMatchSnippet(session, queryLow)
+                val row = LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dp(12), dp(10), dp(8), dp(10))
+                    background = Md3eStyle.segmentedDrawable(
+                        bgColor = if (isSelected) pal.secondaryContainer else pal.surfaceContainer,
+                        index = idx,
+                        count = size,
+                        density = density,
+                        outerDp = 18f,
+                        innerDp = 5f,
+                        strokeColor = if (isSelected) pal.primary else null
+                    )
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply {
+                        bottomMargin = if (idx < size - 1) dp(3) else dp(bottomSpaceDp)
+                    }
+                    Md3eStyle.applySpringPress(this, 0.975f)
+                    setOnClickListener {
+                        hideSearchKeyboard()
+                        onSelectSession(session.id)
+                        drawerLayout.closeDrawer(GravityCompat.START)
+                    }
+                    setOnLongClickListener { v ->
+                        performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                        v.animate().scaleX(1f).scaleY(1f).setInterpolator(DecelerateInterpolator(2.0f)).setDuration(170L).start()
+                        showSessionActionsPopup(v, session)
+                        true
+                    }
+                }
+
+                if (session.isPinned) {
+                    row.addView(TextView(activity).apply {
+                        text = "★"
+                        textSize = 14.5f
+                        gravity = Gravity.CENTER
+                        setTextColor(pal.primary)
+                        layoutParams = LinearLayout.LayoutParams(dp(18), dp(18)).apply {
+                            marginEnd = dp(10)
+                        }
+                    })
+                } else {
+                    row.addView(ImageView(activity).apply {
+                        setImageResource(R.drawable.ic_chat)
+                        setColorFilter(if (isSelected) pal.primary else pal.onSurfaceVariant)
+                        layoutParams = LinearLayout.LayoutParams(dp(18), dp(18)).apply {
+                            marginEnd = dp(10)
+                        }
+                    })
+                }
+
+                val textCol = LinearLayout(activity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        marginEnd = dp(6)
+                    }
+                }
+                textCol.addView(TextView(activity).apply {
+                    text = session.title
+                    textSize = 13.5f
+                    typeface = Typeface.create("sans-serif-medium", if (isSelected) Typeface.BOLD else Typeface.NORMAL)
+                    setTextColor(if (isSelected) pal.onSecondaryContainer else pal.onSurface)
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                })
+                val tasksCnt = session.messages.count { it.role == "user" }
+                textCol.addView(TextView(activity).apply {
+                    text = snippet ?: "${timeFmt.format(Date(session.updatedAt))} • $tasksCnt зад."
+                    textSize = 11f
+                    setTextColor(if (snippet != null) pal.primary else pal.onSurfaceVariant)
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                })
+
+                val delBtn = LinearLayout(activity).apply {
+                    gravity = Gravity.CENTER
+                    layoutParams = LinearLayout.LayoutParams(dp(32), dp(32))
+                    Md3eStyle.applySpringPress(this, 0.92f)
+                    setOnClickListener { confirmDelete(session) }
+                }
+                delBtn.addView(ImageView(activity).apply {
+                    setImageResource(R.drawable.ic_delete)
+                    setColorFilter(pal.onSurfaceVariant)
+                    layoutParams = LinearLayout.LayoutParams(dp(16), dp(16))
+                })
+
+                row.addView(textCol)
+                row.addView(delBtn)
+                sessionsContainer.addView(row)
             }
-            delBtn.addView(ImageView(activity).apply {
-                setImageResource(R.drawable.ic_delete)
-                setColorFilter(pal.onSurfaceVariant)
-                layoutParams = LinearLayout.LayoutParams(dp(16), dp(16))
-            })
+        }
 
-            row.addView(textCol)
-            row.addView(delBtn)
-            sessionsContainer.addView(row)
+        if (pinned.isNotEmpty()) {
+            addSectionLabel("Закреплённые", topDp = 2)
+            renderGroup(pinned, bottomSpaceDp = if (regular.isNotEmpty()) 8 else 2)
+            if (regular.isNotEmpty()) {
+                addSectionLabel("Остальные", topDp = 2)
+                renderGroup(regular, bottomSpaceDp = 2)
+            }
+        } else {
+            renderGroup(regular, bottomSpaceDp = 2)
         }
     }
 
     private fun showSessionActionsPopup(anchor: View, session: ChatSession) {
+        val density = activity.resources.displayMetrics.density
         val card = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(6), dp(6), dp(6), dp(6))
             background = GradientDrawable().apply {
                 setColor(pal.surfaceContainerHigh)
-                cornerRadius = dp(18).toFloat()
+                cornerRadius = dp(20).toFloat()
                 setStroke(dp(1), pal.outlineVariant)
             }
             elevation = dp(10).toFloat()
@@ -395,34 +562,93 @@ class DrawerController(
 
         var popup: android.widget.PopupWindow? = null
 
-        val logsRow = LinearLayout(activity).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(14), dp(11), dp(18), dp(11))
-            background = GradientDrawable().apply {
-                setColor(pal.surfaceContainer)
-                cornerRadius = dp(13).toFloat()
-            }
-            applySpringTouch(this)
-            setOnClickListener {
-                popup?.dismiss()
-                onExportSessionLogs(session.id)
-            }
+        val itemsBox = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
         }
-        logsRow.addView(ImageView(activity).apply {
-            setImageResource(R.drawable.ic_logs)
-            setColorFilter(pal.primary)
-            layoutParams = LinearLayout.LayoutParams(dp(18), dp(18)).apply {
-                marginEnd = dp(10)
+
+        fun addPopupItem(iconRes: Int?, glyph: String?, label: String, tint: Int, onClick: () -> Unit) {
+            val row = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(14), dp(10), dp(18), dp(10))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                )
+                Md3eStyle.applySpringPress(this, 0.96f)
+                setOnClickListener {
+                    popup?.dismiss()
+                    onClick()
+                }
             }
-        })
-        logsRow.addView(TextView(activity).apply {
-            text = "Логи"
-            textSize = 14f
-            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            setTextColor(pal.onSurface)
-        })
-        card.addView(logsRow)
+            if (iconRes != null) {
+                row.addView(ImageView(activity).apply {
+                    setImageResource(iconRes)
+                    setColorFilter(tint)
+                    layoutParams = LinearLayout.LayoutParams(dp(18), dp(18)).apply { marginEnd = dp(10) }
+                })
+            } else if (!glyph.isNullOrEmpty()) {
+                row.addView(TextView(activity).apply {
+                    text = glyph
+                    textSize = 15.5f
+                    gravity = Gravity.CENTER
+                    setTextColor(tint)
+                    layoutParams = LinearLayout.LayoutParams(dp(18), dp(18)).apply { marginEnd = dp(10) }
+                })
+            }
+            row.addView(TextView(activity).apply {
+                text = label
+                textSize = 13.5f
+                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                setTextColor(if (tint == pal.onErrorContainer) pal.onErrorContainer else pal.onSurface)
+            })
+            itemsBox.addView(row)
+        }
+
+        addPopupItem(
+            iconRes = null,
+            glyph = if (session.isPinned) "☆" else "★",
+            label = if (session.isPinned) "Открепить" else "Закрепить",
+            tint = pal.primary
+        ) {
+            val nowPinned = ChatHistoryStore.togglePinSession(activity, session.id)
+            refreshSessions(lastActiveSessionId)
+            Toast.makeText(
+                activity,
+                if (nowPinned) "Чат закреплён" else "Чат откреплён",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+
+        addPopupItem(
+            iconRes = R.drawable.ic_edit,
+            glyph = null,
+            label = "Переименовать",
+            tint = pal.onSurface
+        ) {
+            showRenameSessionDialog(session)
+        }
+
+        addPopupItem(
+            iconRes = R.drawable.ic_logs,
+            glyph = null,
+            label = "Экспорт логов",
+            tint = pal.primary
+        ) {
+            onExportSessionLogs(session.id)
+        }
+
+        addPopupItem(
+            iconRes = R.drawable.ic_delete,
+            glyph = null,
+            label = "Удалить",
+            tint = pal.onErrorContainer
+        ) {
+            confirmDelete(session)
+        }
+
+        Md3eStyle.applySegmentedGroup(itemsBox, pal.surfaceContainer, density, gapDp = 2, outerDp = 14f, innerDp = 4f)
+        card.addView(itemsBox)
 
         popup = android.widget.PopupWindow(
             card,
@@ -435,6 +661,69 @@ class DrawerController(
             setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
         }
         popup.showAsDropDown(anchor, dp(14), -dp(4))
+    }
+
+    private fun showRenameSessionDialog(session: ChatSession) {
+        val card = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(18), dp(20), dp(16))
+            background = GradientDrawable().apply {
+                setColor(pal.bgSurface)
+                cornerRadius = dp(26).toFloat()
+                setStroke(dp(1), pal.outlineVariant)
+            }
+        }
+        card.addView(TextView(activity).apply {
+            text = "Переименовать чат"
+            textSize = 18f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setTextColor(pal.onSurface)
+            setPadding(0, 0, 0, dp(10))
+        })
+        val input = EditText(activity).apply {
+            setText(session.title)
+            setSelection(session.title.length)
+            setTextColor(pal.onSurface)
+            setHintTextColor(pal.onSurfaceVariant)
+            hint = "Название чата"
+            textSize = 14.5f
+            isSingleLine = true
+            setPadding(dp(14), dp(11), dp(14), dp(11))
+            background = GradientDrawable().apply {
+                setColor(pal.surfaceContainerHigh)
+                cornerRadius = dp(16).toFloat()
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(14) }
+        }
+        card.addView(input)
+        var dialog: AlertDialog? = null
+        val row = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+        }
+        row.addView(makePill("Отмена", pal.surfaceContainerHigh, pal.onSurface).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = dp(8) }
+            setOnClickListener { dialog?.dismiss() }
+        })
+        row.addView(makePill("Сохранить", pal.primary, pal.onPrimary).apply {
+            setOnClickListener {
+                val next = input.text?.toString()?.trim().orEmpty()
+                if (next.isNotEmpty() && ChatHistoryStore.renameSession(activity, session.id, next)) {
+                    refreshSessions(lastActiveSessionId)
+                }
+                dialog?.dismiss()
+            }
+        })
+        card.addView(row)
+        dialog = AlertDialog.Builder(activity).setView(card).create()
+        dialog.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+        dialog.show()
     }
 
     private fun confirmDelete(session: ChatSession) {
@@ -498,20 +787,7 @@ class DrawerController(
                 setColor(bg)
                 cornerRadius = dp(24).toFloat()
             }
-            applySpringTouch(this)
-        }
-    }
-
-    private fun applySpringTouch(view: View) {
-        view.setOnTouchListener { v, event ->
-            when (event.action) {
-                MotionEvent.ACTION_DOWN -> v.animate().scaleX(0.96f).scaleY(0.96f)
-                    .setInterpolator(DecelerateInterpolator(1.8f)).setDuration(105).start()
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> v.animate().scaleX(1f).scaleY(1f)
-                    .setInterpolator(OvershootInterpolator(1.35f))
-                    .setDuration(210).start()
-            }
-            false
+            Md3eStyle.applySpringPress(this, 0.95f)
         }
     }
 

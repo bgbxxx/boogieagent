@@ -128,6 +128,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var modeToggleIcon: ImageView
     private lateinit var runBtn: LinearLayout
     private lateinit var chipsScrollRef: View
+    private lateinit var chipsRowRef: LinearLayout
     private lateinit var controlBarRef: View
     private lateinit var inputDockRef: View
     private lateinit var attachmentsPreviewScroll: HorizontalScrollView
@@ -569,12 +570,7 @@ class MainActivity : AppCompatActivity() {
             setPadding(0, 0, 0, dp(8))
         }
         val chipsRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val presets = listOf(
-            "Погода в ExteraGram" to "Зайди в Chrome, найди погоду на завтра, потом открой ExteraGram и напиши ",
-            "Написать в ВК" to "Открой ВКонтакте, найди диалог с  и напиши ",
-            "Написать в Telegram" to "Открой Telegram, найди чат  и отправь ",
-            "Поставить будильник" to "Поставь будильник на 07:30"
-        )
+        chipsRowRef = chipsRow
 
         goalInput = EditText(this).apply {
             hint = "Опиши задачу для смартфона..."
@@ -587,33 +583,9 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
 
-        presets.forEach { (label, template) ->
-            val chip = TextView(this).apply {
-                text = label
-                textSize = 12.5f
-                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                setTextColor(pal.onSecondaryContainer)
-                setPadding(dp(14), dp(8), dp(14), dp(8))
-                background = GradientDrawable().apply {
-                    setColor(Color.argb(215, Color.red(pal.surfaceContainerHigh), Color.green(pal.surfaceContainerHigh), Color.blue(pal.surfaceContainerHigh)))
-                    cornerRadius = dp(20).toFloat()
-                    setStroke(dp(1), pal.outlineVariant)
-                }
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { marginEnd = dp(8) }
-                setOnClickListener {
-                    goalInput.setText(template)
-                    goalInput.setSelection(template.length)
-                    goalInput.requestFocus()
-                }
-            }
-            applySpringTouch(chip)
-            chipsRow.addView(chip)
-        }
         chipsScroll.addView(chipsRow)
         chipsScrollRef = chipsScroll
+        rebuildQuickScenarioChips()
 
         // Безрамочная нижняя строка: [Иконка Агент/Чат] [Прозрачный EditText] [Микрофон] [Стрелка ↑]
         val inputDock = LinearLayout(this).apply {
@@ -1136,6 +1108,45 @@ class MainActivity : AppCompatActivity() {
         })
     }
 
+    private fun rebuildQuickScenarioChips() {
+        if (!::chipsRowRef.isInitialized || !::chipsScrollRef.isInitialized) return
+        chipsRowRef.removeAllViews()
+        if (!prefs.showAgentScenarios) {
+            chipsScrollRef.visibility = View.GONE
+            return
+        }
+        val scenarios = prefs.getAgentScenarios()
+        if (scenarios.isEmpty()) {
+            chipsScrollRef.visibility = View.GONE
+            return
+        }
+        scenarios.forEach { sc ->
+            val chip = TextView(this).apply {
+                text = sc.label
+                textSize = 12.5f
+                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                setTextColor(pal.onSecondaryContainer)
+                setPadding(dp(14), dp(8), dp(14), dp(8))
+                background = GradientDrawable().apply {
+                    setColor(Color.argb(232, Color.red(pal.surfaceContainerHigh), Color.green(pal.surfaceContainerHigh), Color.blue(pal.surfaceContainerHigh)))
+                    cornerRadius = dp(20).toFloat()
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { marginEnd = dp(6) }
+                Md3eStyle.applySpringPress(this, 0.95f)
+                setOnClickListener {
+                    goalInput.setText(sc.prompt)
+                    goalInput.setSelection(sc.prompt.length)
+                    goalInput.requestFocus()
+                }
+            }
+            chipsRowRef.addView(chip)
+        }
+        chipsScrollRef.visibility = if (!isChatMode) View.VISIBLE else View.GONE
+    }
+
     private fun updateModeUi() {
         if (isChatMode) {
             goalInput.hint = "Спроси Niobi о чём угодно..."
@@ -1143,7 +1154,8 @@ class MainActivity : AppCompatActivity() {
             controlBarRef.visibility = View.GONE
         } else {
             goalInput.hint = "Опиши задачу для смартфона..."
-            chipsScrollRef.visibility = View.VISIBLE
+            val hasVisibleScenarios = prefs.showAgentScenarios && ::chipsRowRef.isInitialized && chipsRowRef.childCount > 0
+            chipsScrollRef.visibility = if (hasVisibleScenarios) View.VISIBLE else View.GONE
             controlBarRef.visibility = if (isAgentActive) View.VISIBLE else View.GONE
         }
         val showPause = isChatStreaming || (!isChatMode && isAgentActive)
@@ -1663,6 +1675,7 @@ class MainActivity : AppCompatActivity() {
             return
         }
         refreshModelSubtitle()
+        rebuildQuickScenarioChips()
         val latestSid = prefs.lastSessionId
         if (latestSid.isNotBlank() && latestSid != activeSessionId && !isChatStreaming && activeLiveBodyTv == null) {
             ChatHistoryStore.getSession(this, latestSid)?.let { sess ->

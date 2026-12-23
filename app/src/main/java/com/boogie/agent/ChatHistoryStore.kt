@@ -26,7 +26,8 @@ data class ChatSession(
     var title: String,
     val createdAt: Long,
     var updatedAt: Long,
-    val messages: MutableList<ChatMessage>
+    val messages: MutableList<ChatMessage>,
+    var isPinned: Boolean = false
 )
 
 data class ParsedLogMeta(
@@ -51,6 +52,13 @@ object ChatHistoryStore {
     private val SEARCH_Q_REGEX = Regex("""\[CHAT-SEARCH\]\s*запросы:\s*(.+)""")
     private val DONE_STEPS_REGEX = Regex("""\[(?:DONE|STOP)\]\s*(?:reason=[^|]+\|\s*)?steps=(\d+)""")
     private val WHITESPACE_REGEX: Regex = Regex("\\s+")
+
+    private fun sortSessionsLocked(list: MutableList<ChatSession>) {
+        list.sortWith(
+            compareByDescending<ChatSession> { it.isPinned }
+                .thenByDescending { it.updatedAt }
+        )
+    }
 
     fun parseMetaFromLogs(logs: String): ParsedLogMeta {
         if (logs.isBlank()) return ParsedLogMeta()
@@ -95,7 +103,7 @@ object ChatHistoryStore {
                 }
             } catch (_: Exception) {}
         }
-        loaded.sortByDescending { it.updatedAt }
+        sortSessionsLocked(loaded)
         cache = loaded
         return loaded
     }
@@ -158,6 +166,7 @@ object ChatHistoryStore {
             put("title", s.title)
             put("createdAt", s.createdAt)
             put("updatedAt", s.updatedAt)
+            if (s.isPinned) put("isPinned", true)
             put("messages", msgs)
         }
     }
@@ -167,6 +176,7 @@ object ChatHistoryStore {
         val title = obj.optString("title", "Новый чат").ifBlank { "Новый чат" }
         val createdAt = obj.optLong("createdAt", System.currentTimeMillis())
         val updatedAt = obj.optLong("updatedAt", createdAt)
+        val isPinned = obj.optBoolean("isPinned", false)
         val msgs = mutableListOf<ChatMessage>()
         val arr = obj.optJSONArray("messages")
         if (arr != null) {
@@ -206,7 +216,7 @@ object ChatHistoryStore {
                 )
             }
         }
-        return ChatSession(id, title, createdAt, updatedAt, msgs)
+        return ChatSession(id, title, createdAt, updatedAt, msgs, isPinned)
     }
 
     fun getAllSessions(context: Context): List<ChatSession> = synchronized(lock) {
@@ -218,19 +228,39 @@ object ChatHistoryStore {
             ?.let { it.copy(messages = it.messages.toMutableList()) }
     }
 
+    fun togglePinSession(context: Context, sessionId: String): Boolean = synchronized(lock) {
+        val list = ensureLoaded(context)
+        val session = list.firstOrNull { it.id == sessionId } ?: return false
+        session.isPinned = !session.isPinned
+        sortSessionsLocked(list)
+        persistLocked(context, list)
+        session.isPinned
+    }
+
+    fun renameSession(context: Context, sessionId: String, newTitle: String): Boolean = synchronized(lock) {
+        val clean = newTitle.replace("\n", " ").replace(WHITESPACE_REGEX, " ").trim().take(52)
+        if (clean.isEmpty()) return false
+        val list = ensureLoaded(context)
+        val session = list.firstOrNull { it.id == sessionId } ?: return false
+        session.title = clean
+        persistLocked(context, list)
+        true
+    }
+
     fun createNewSession(context: Context): ChatSession {
         synchronized(lock) {
             val list = ensureLoaded(context)
             val existingEmpty = list.firstOrNull { it.messages.isEmpty() }
             if (existingEmpty != null) {
                 existingEmpty.updatedAt = System.currentTimeMillis()
-                list.sortByDescending { it.updatedAt }
+                sortSessionsLocked(list)
                 persistLocked(context, list)
                 return existingEmpty.copy(messages = mutableListOf())
             }
             val now = System.currentTimeMillis()
             val fresh = ChatSession(UUID.randomUUID().toString(), "Новый чат", now, now, mutableListOf())
             list.add(0, fresh)
+            sortSessionsLocked(list)
             val dropped = if (list.size > MAX_SESSIONS) {
                 list.subList(MAX_SESSIONS, list.size).toList().also { list.subList(MAX_SESSIONS, list.size).clear() }
             } else emptyList()
@@ -282,7 +312,7 @@ object ChatHistoryStore {
             )
             session.messages.add(msg)
             session.updatedAt = now
-            list.sortByDescending { it.updatedAt }
+            sortSessionsLocked(list)
             persistLocked(context, list)
             return msg
         }
@@ -322,7 +352,7 @@ object ChatHistoryStore {
             )
             session.messages.add(msg)
             session.updatedAt = now
-            list.sortByDescending { it.updatedAt }
+            sortSessionsLocked(list)
             persistLocked(context, list)
             return msg
         }
@@ -371,7 +401,7 @@ object ChatHistoryStore {
                 session.messages.add(updatedMsg)
             }
             session.updatedAt = now
-            list.sortByDescending { it.updatedAt }
+            sortSessionsLocked(list)
             persistLocked(context, list)
             return updatedMsg
         }
@@ -437,6 +467,7 @@ object ChatHistoryStore {
                 messages = messages.toMutableList()
             )
             list.add(0, session)
+            sortSessionsLocked(list)
             val dropped = if (list.size > MAX_SESSIONS) {
                 list.subList(MAX_SESSIONS, list.size).toList().also { list.subList(MAX_SESSIONS, list.size).clear() }
             } else emptyList()
@@ -512,13 +543,15 @@ object ChatHistoryStore {
             val incoming = sessionFromJson(obj)
             val idx = list.indexOfFirst { it.id == incoming.id }
             if (idx >= 0) {
-                if (incoming.updatedAt >= list[idx].updatedAt) list[idx] = incoming
+                if (incoming.updatedAt >= list[idx].updatedAt) {
+                    list[idx] = incoming.copy(isPinned = incoming.isPinned || list[idx].isPinned)
+                }
             } else {
                 list.add(incoming)
             }
             imported++
         }
-        list.sortByDescending { it.updatedAt }
+        sortSessionsLocked(list)
         val dropped = if (list.size > MAX_SESSIONS) {
             list.subList(MAX_SESSIONS, list.size).toList().also { list.subList(MAX_SESSIONS, list.size).clear() }
         } else emptyList()

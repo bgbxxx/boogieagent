@@ -373,8 +373,34 @@ class SettingsActivity : AppCompatActivity() {
             prefs.hideWaitsInReport,
             subtitle = "Не засоряет лог шагов паузами ожидания"
         )
+        val showScenariosSwitch = Md3eSwitchRow(
+            this, pal,
+            "Показывать быстрые сценарии",
+            prefs.showAgentScenarios,
+            subtitle = "Панель чипов-макросов в режиме Агента — можно скрыть полностью"
+        ).apply {
+            setOnCheckedChangeListener { _, checked -> prefs.showAgentScenarios = checked }
+        }
+        lateinit var scenariosSubTv: TextView
+        fun formatScenariosSubtitle(): String {
+            val cnt = prefs.getAgentScenarios().size
+            return if (cnt == 0) "Список пуст — панель скрыта • нажми, чтобы добавить"
+            else "Сохранено: $cnt • добавление, правка и удаление"
+        }
+        val (scenariosEditRow, _, sSub) = makeActionRow(
+            title = "Быстрые сценарии Агента",
+            subtitle = formatScenariosSubtitle(),
+            trailing = "›"
+        ) {
+            showAgentScenariosDialog {
+                scenariosSubTv.text = formatScenariosSubtitle()
+            }
+        }
+        scenariosSubTv = sSub!!
         behaviorGroup.addView(autoSendSwitch)
         behaviorGroup.addView(hideWaitsSwitch)
+        behaviorGroup.addView(showScenariosSwitch)
+        behaviorGroup.addView(scenariosEditRow)
         Md3eStyle.applySegmentedGroup(behaviorGroup, surfaceContainer, density)
         content.addView(behaviorGroup)
 
@@ -949,6 +975,8 @@ class SettingsActivity : AppCompatActivity() {
         onBackupImported = {
             autoSendSwitch.isChecked = prefs.autoSendMessages
             hideWaitsSwitch.isChecked = prefs.hideWaitsInReport
+            showScenariosSwitch.isChecked = prefs.showAgentScenarios
+            scenariosSubTv.text = formatScenariosSubtitle()
             selectedWinMode = WindowMode.fromId(prefs.windowModeId)
             winGroup.selectById(selectedWinMode.id, animate = false, notify = false)
             refreshWinDesc()
@@ -970,6 +998,7 @@ class SettingsActivity : AppCompatActivity() {
             prefs.userMemory = memInput.text.toString()
             prefs.autoSendMessages = autoSendSwitch.isChecked
             prefs.hideWaitsInReport = hideWaitsSwitch.isChecked
+            prefs.showAgentScenarios = showScenariosSwitch.isChecked
             prefs.backupIncludeApiKeys = includeKeysSwitch.isChecked
             prefs.agentVisualEffectsEnabled = visualEffectsSwitch.isChecked
             prefs.windowModeId = selectedWinMode.id
@@ -1307,6 +1336,304 @@ class SettingsActivity : AppCompatActivity() {
         } else {
             "Основной: $activeLabel • ключей/слотов: $total ($breakdown)"
         }
+    }
+
+    private fun showAgentScenariosDialog(onUpdated: () -> Unit) {
+        val density = resources.displayMetrics.density
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(18), dp(18), dp(16))
+            background = GradientDrawable().apply {
+                setColor(bgSurface)
+                cornerRadius = dp(28).toFloat()
+                setStroke(dp(1), outlineVariant)
+            }
+        }
+        card.addView(TextView(this).apply {
+            text = "Быстрые сценарии Агента"
+            textSize = 18.5f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setTextColor(onSurface)
+        })
+        card.addView(TextView(this).apply {
+            text = "Чипы над полем ввода в режиме Агента. Можно отредактировать, удалить все или полностью выключить панель тумблером."
+            textSize = 12.2f
+            setTextColor(onSurfaceVariant)
+            setPadding(0, dp(4), 0, dp(10))
+        })
+
+        val listScroll = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                (resources.displayMetrics.heightPixels * 0.38f).toInt()
+            )
+        }
+        val listCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        listScroll.addView(listCol)
+        card.addView(listScroll)
+
+        var dialog: AlertDialog? = null
+        lateinit var renderList: () -> Unit
+
+        fun openEditor(editIndex: Int?) {
+            val currentList = prefs.getAgentScenarios().toMutableList()
+            val existing = editIndex?.let { currentList.getOrNull(it) }
+            val eCard = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(18), dp(18), dp(18), dp(16))
+                background = GradientDrawable().apply {
+                    setColor(bgSurface)
+                    cornerRadius = dp(26).toFloat()
+                    setStroke(dp(1), outlineVariant)
+                }
+            }
+            eCard.addView(TextView(this).apply {
+                text = if (existing == null) "Новый сценарий" else "Редактировать сценарий"
+                textSize = 17.5f
+                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                setTextColor(onSurface)
+                setPadding(0, 0, 0, dp(10))
+            })
+            val labelEt = EditText(this).apply {
+                hint = "Короткое название на чипе (например, Будильник 7:30)"
+                setText(existing?.label.orEmpty())
+                setTextColor(onSurface)
+                setHintTextColor(onSurfaceVariant)
+                textSize = 14f
+                isSingleLine = true
+                setPadding(dp(13), dp(10), dp(13), dp(10))
+                background = GradientDrawable().apply {
+                    setColor(surfaceContainerHigh)
+                    cornerRadius = dp(16).toFloat()
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(8) }
+            }
+            val promptEt = EditText(this).apply {
+                hint = "Текст задачи, который подставится в поле ввода..."
+                setText(existing?.prompt.orEmpty())
+                setTextColor(onSurface)
+                setHintTextColor(onSurfaceVariant)
+                textSize = 14f
+                minLines = 3
+                maxLines = 5
+                gravity = Gravity.TOP or Gravity.START
+                setPadding(dp(13), dp(10), dp(13), dp(10))
+                background = GradientDrawable().apply {
+                    setColor(surfaceContainerHigh)
+                    cornerRadius = dp(16).toFloat()
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(14) }
+            }
+            eCard.addView(labelEt)
+            eCard.addView(promptEt)
+
+            var eDlg: AlertDialog? = null
+            val eBtns = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.END
+            }
+            eBtns.addView(createPillButton("Отмена", surfaceContainerHigh, onSurface).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { marginEnd = dp(8) }
+                setOnClickListener { eDlg?.dismiss() }
+            })
+            eBtns.addView(createPillButton("Сохранить", primaryColor, onPrimaryColor).apply {
+                setOnClickListener {
+                    val lbl = labelEt.text?.toString()?.trim().orEmpty()
+                    val pr = promptEt.text?.toString().orEmpty()
+                    if (lbl.isEmpty() || pr.isBlank()) {
+                        Toast.makeText(this@SettingsActivity, "Заполни название и текст задачи", Toast.LENGTH_SHORT).show()
+                        return@setOnClickListener
+                    }
+                    val item = AgentScenario(lbl, pr)
+                    if (editIndex != null && editIndex in currentList.indices) {
+                        currentList[editIndex] = item
+                    } else {
+                        currentList.add(item)
+                    }
+                    prefs.saveAgentScenarios(currentList)
+                    eDlg?.dismiss()
+                    renderList()
+                    onUpdated()
+                }
+            })
+            eCard.addView(eBtns)
+            eDlg = AlertDialog.Builder(this).setView(eCard).create()
+            eDlg.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            eDlg.show()
+        }
+
+        renderList = {
+            listCol.removeAllViews()
+            val items = prefs.getAgentScenarios()
+            if (items.isEmpty()) {
+                listCol.addView(TextView(this).apply {
+                    text = "Сценариев нет — панель чипов скрыта.\nНажми «+ Добавить» или «Сбросить»."
+                    textSize = 13f
+                    gravity = Gravity.CENTER
+                    setTextColor(onSurfaceVariant)
+                    setPadding(dp(12), dp(24), dp(12), dp(24))
+                })
+            } else {
+                items.forEachIndexed { idx, sc ->
+                    val row = LinearLayout(this).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        setPadding(dp(13), dp(10), dp(8), dp(10))
+                        background = Md3eStyle.segmentedDrawable(
+                            bgColor = surfaceContainer,
+                            index = idx,
+                            count = items.size,
+                            density = density,
+                            outerDp = 18f,
+                            innerDp = 5f
+                        )
+                        layoutParams = LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT
+                        ).apply { bottomMargin = if (idx < items.lastIndex) dp(3) else 0 }
+                    }
+                    val col = LinearLayout(this).apply {
+                        orientation = LinearLayout.VERTICAL
+                        layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                            marginEnd = dp(8)
+                        }
+                    }
+                    col.addView(TextView(this).apply {
+                        text = sc.label
+                        textSize = 13.5f
+                        typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                        setTextColor(onSurface)
+                        maxLines = 1
+                        ellipsize = android.text.TextUtils.TruncateAt.END
+                    })
+                    col.addView(TextView(this).apply {
+                        text = sc.prompt.trim()
+                        textSize = 11.5f
+                        setTextColor(onSurfaceVariant)
+                        maxLines = 2
+                        ellipsize = android.text.TextUtils.TruncateAt.END
+                        setPadding(0, dp(2), 0, 0)
+                    })
+                    row.addView(col)
+
+                    val editBtn = LinearLayout(this).apply {
+                        gravity = Gravity.CENTER
+                        background = GradientDrawable().apply {
+                            shape = GradientDrawable.OVAL
+                            setColor(surfaceContainerHigh)
+                        }
+                        layoutParams = LinearLayout.LayoutParams(dp(32), dp(32)).apply { marginEnd = dp(5) }
+                        Md3eStyle.applySpringPress(this, 0.92f)
+                        setOnClickListener { openEditor(idx) }
+                        addView(ImageView(this@SettingsActivity).apply {
+                            setImageResource(R.drawable.ic_edit)
+                            setColorFilter(onSurfaceVariant)
+                            layoutParams = LinearLayout.LayoutParams(dp(15), dp(15))
+                        })
+                    }
+                    val delBtn = LinearLayout(this).apply {
+                        gravity = Gravity.CENTER
+                        background = GradientDrawable().apply {
+                            shape = GradientDrawable.OVAL
+                            setColor(surfaceContainerHigh)
+                        }
+                        layoutParams = LinearLayout.LayoutParams(dp(32), dp(32))
+                        Md3eStyle.applySpringPress(this, 0.92f)
+                        setOnClickListener {
+                            val next = prefs.getAgentScenarios().toMutableList()
+                            if (idx in next.indices) {
+                                next.removeAt(idx)
+                                prefs.saveAgentScenarios(next)
+                                renderList()
+                                onUpdated()
+                            }
+                        }
+                        addView(ImageView(this@SettingsActivity).apply {
+                            setImageResource(R.drawable.ic_delete)
+                            setColorFilter(onSurfaceVariant)
+                            layoutParams = LinearLayout.LayoutParams(dp(15), dp(15))
+                        })
+                    }
+                    row.addView(editBtn)
+                    row.addView(delBtn)
+                    listCol.addView(row)
+                }
+            }
+        }
+        renderList()
+
+        val topBtns = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(12), 0, dp(6))
+        }
+        topBtns.addView(TextView(this).apply {
+            text = "+ Добавить"
+            textSize = 13f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setTextColor(onPrimaryColor)
+            gravity = Gravity.CENTER
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = Md3eStyle.connectedHorizontalDrawable(primaryColor, 0, 2, density)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(3) }
+            Md3eStyle.applySpringPress(this, 0.96f)
+            setOnClickListener { openEditor(null) }
+        })
+        topBtns.addView(TextView(this).apply {
+            text = "Очистить все"
+            textSize = 13f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setTextColor(onSecondaryContainer)
+            gravity = Gravity.CENTER
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = Md3eStyle.connectedHorizontalDrawable(secondaryContainer, 1, 2, density)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            Md3eStyle.applySpringPress(this, 0.96f)
+            setOnClickListener {
+                prefs.saveAgentScenarios(emptyList())
+                renderList()
+                onUpdated()
+            }
+        })
+        card.addView(topBtns)
+
+        val bottomBtns = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+        }
+        bottomBtns.addView(createPillButton("По умолчанию", surfaceContainerHigh, onSurfaceVariant).apply {
+            textSize = 12.5f
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = dp(8) }
+            setOnClickListener {
+                prefs.resetAgentScenariosToDefault()
+                renderList()
+                onUpdated()
+            }
+        })
+        bottomBtns.addView(createPillButton("Готово", surfaceContainerHigh, onSurface).apply {
+            textSize = 12.5f
+            setPadding(dp(14), dp(8), dp(14), dp(8))
+            setOnClickListener { dialog?.dismiss() }
+        })
+        card.addView(bottomBtns)
+
+        dialog = AlertDialog.Builder(this).setView(card).create()
+        dialog.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+        dialog.show()
     }
 
     private fun showFaqDialog() {
