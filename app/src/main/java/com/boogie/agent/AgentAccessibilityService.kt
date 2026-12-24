@@ -40,96 +40,140 @@ class AgentAccessibilityService : AccessibilityService() {
     private var loopJob: Job? = null
     private lateinit var prefs: PrefsManager
     private lateinit var gemini: GeminiApiClient
-    private var lastTypedText: String = ""
-    private var lastTypedTargetY: Int = 0
-    private var hasSentMessageInTask: Boolean = false
-    private var blockedPrematureDoneCount: Int = 0
-    private var lastActionSig: String = ""
-    private var repeatCount: Int = 0
-    @Volatile private var uiUpdateSignal: CompletableDeferred<Unit>? = null
-    private var hasBlindListRows: Boolean = false
-    private var informativeTextCount: Int = 0
-    private var currentIncomingReply: String = ""
-    private var hasCompletedWaitReply: Boolean = false
-    private var agentTargetPackage: String = ""
+    private val session = AgentSession()
+    private val uiDiffWatcher by lazy { UiDiffWatcher(packageName) { getActiveRootWindow() } }
+    private val nodeMap = java.util.concurrent.ConcurrentHashMap<String, AccessibilityNodeInfo>()
+
+    // Делегаты состояния текущей задачи в единую стейт-машину AgentSession
+    private var lastTypedText: String
+        get() = session.lastTypedText
+        set(v) { session.lastTypedText = v }
+    private var lastTypedTargetY: Int
+        get() = session.lastTypedTargetY
+        set(v) { session.lastTypedTargetY = v }
+    private var hasSentMessageInTask: Boolean
+        get() = session.hasSentMessageInTask
+        set(v) { session.hasSentMessageInTask = v }
+    private var blockedPrematureDoneCount: Int
+        get() = session.blockedPrematureDoneCount
+        set(v) { session.blockedPrematureDoneCount = v }
+    private var lastActionSig: String
+        get() = session.lastActionSig
+        set(v) { session.lastActionSig = v }
+    private var repeatCount: Int
+        get() = session.repeatCount
+        set(v) { session.repeatCount = v }
+    private var uiUpdateSignal: CompletableDeferred<Unit>?
+        get() = session.uiUpdateSignal
+        set(v) { session.uiUpdateSignal = v }
+    private var hasBlindListRows: Boolean
+        get() = session.hasBlindListRows
+        set(v) { session.hasBlindListRows = v }
+    private var informativeTextCount: Int
+        get() = session.informativeTextCount
+        set(v) { session.informativeTextCount = v }
+    private var currentIncomingReply: String
+        get() = session.currentIncomingReply
+        set(v) { session.currentIncomingReply = v }
+    private var hasCompletedWaitReply: Boolean
+        get() = session.hasCompletedWaitReply
+        set(v) { session.hasCompletedWaitReply = v }
+    private var agentTargetPackage: String
+        get() = session.agentTargetPackage
+        set(v) { session.agentTargetPackage = v }
+    private var goalEditedWhilePaused: Boolean
+        get() = session.goalEditedWhilePaused
+        set(v) { session.goalEditedWhilePaused = v }
+    private var apiCanceledByPause: Boolean
+        get() = session.apiCanceledByPause
+        set(v) { session.apiCanceledByPause = v }
+    private var activeApiJob: Job?
+        get() = session.activeApiJob
+        set(v) { session.activeApiJob = v }
+    private var activeApiPauseCancelFlag: java.util.concurrent.atomic.AtomicBoolean?
+        get() = session.activeApiPauseCancelFlag
+        set(v) { session.activeApiPauseCancelFlag = v }
+    private var forceNextVision: Boolean
+        get() = session.forceNextVision
+        set(v) { session.forceNextVision = v }
+    private var prevStepUiJson: String
+        get() = session.prevStepUiJson
+        set(v) { session.prevStepUiJson = v }
+    private var prevVisualSamples: VisualSampleGrid?
+        get() = session.prevVisualSamples
+        set(v) { session.prevVisualSamples = v }
+    private var lastCapturedVisualSamples: VisualSampleGrid?
+        get() = session.lastCapturedVisualSamples
+        set(v) { session.lastCapturedVisualSamples = v }
+    private var visualNoiseFloor: Float
+        get() = session.visualNoiseFloor
+        set(v) { session.visualNoiseFloor = v }
+    private var lastVisualDiffPkg: String
+        get() = session.lastVisualDiffPkg
+        set(v) { session.lastVisualDiffPkg = v }
+    private var lastActionTargetX: Int
+        get() = session.lastActionTargetX
+        set(v) { session.lastActionTargetX = v }
+    private var lastActionTargetY: Int
+        get() = session.lastActionTargetY
+        set(v) { session.lastActionTargetY = v }
+    private val recentFailedCoords get() = session.recentFailedCoords
+    private var consecutiveNoEffectSteps: Int
+        get() = session.consecutiveNoEffectSteps
+        set(v) { session.consecutiveNoEffectSteps = v }
+    private var consecutiveGameWaits: Int
+        get() = session.consecutiveGameWaits
+        set(v) { session.consecutiveGameWaits = v }
+    private var lastBatchSig: String
+        get() = session.lastBatchSig
+        set(v) { session.lastBatchSig = v }
+    private var batchRepeatCount: Int
+        get() = session.batchRepeatCount
+        set(v) { session.batchRepeatCount = v }
+    private var lastExecutedSummary: String
+        get() = session.lastExecutedSummary
+        set(v) { session.lastExecutedSummary = v }
+    private var lastStepFeedback: String
+        get() = session.lastStepFeedback
+        set(v) { session.lastStepFeedback = v }
+    private var lastStepWasPassiveWait: Boolean
+        get() = session.lastStepWasPassiveWait
+        set(v) { session.lastStepWasPassiveWait = v }
+    private var lastStepWasBlocked: Boolean
+        get() = session.lastStepWasBlocked
+        set(v) { session.lastStepWasBlocked = v }
+    private var sameUiStreak: Int
+        get() = session.sameUiStreak
+        set(v) { session.sameUiStreak = v }
+    private var openedNotificationsInGoal: Boolean
+        get() = session.openedNotificationsInGoal
+        set(v) { session.openedNotificationsInGoal = v }
+    private var totalApiRequestsInTask: Int
+        get() = session.totalApiRequestsInTask
+        set(v) { session.totalApiRequestsInTask = v }
+    private var lastScreenDumpMs: Long
+        get() = session.lastScreenDumpMs
+        set(v) { session.lastScreenDumpMs = v }
+    private var waitUserSkipRequested: Boolean
+        get() = session.waitUserSkipRequested
+        set(v) { session.waitUserSkipRequested = v }
+    private var actionAlreadyWaitedUi: Boolean
+        get() = session.actionAlreadyWaitedUi
+        set(v) { session.actionAlreadyWaitedUi = v }
+
+    private val isDiffWatchActive: Boolean get() = uiDiffWatcher.isActive
+    private val lastIncomingMessageMs: Long get() = uiDiffWatcher.lastIncomingMessageMs
+    private var incomingMessageSignal: CompletableDeferred<Unit>?
+        get() = uiDiffWatcher.incomingMessageSignal
+        set(v) { uiDiffWatcher.incomingMessageSignal = v }
+
     @Volatile private var lastMiniWindowBounds: Rect = Rect()
     @Volatile private var pendingMiniWindowApply: Boolean = false
-    private data class VisualSampleGrid(
-        val cols: Int,
-        val rows: Int,
-        val samples: IntArray,
-        val srcL: Int,
-        val srcT: Int,
-        val srcW: Int,
-        val srcH: Int,
-        val minYFrac: Float,
-        val maxYFrac: Float
-    )
-
-    private data class VisualDiffReport(
-        val globalChanged: Int,
-        val maxTileChanged: Int,
-        val roiChanged: Int,
-        val totalSamples: Int
-    )
-
-    @Volatile private var goalEditedWhilePaused: Boolean = false
-    @Volatile private var apiCanceledByPause: Boolean = false
-    @Volatile private var activeApiJob: Job? = null
-    @Volatile private var forceNextVision: Boolean = false
-    @Volatile private var prevStepUiJson: String = ""
-    private var prevVisualSamples: VisualSampleGrid? = null
-    private var lastCapturedVisualSamples: VisualSampleGrid? = null
-    private var visualNoiseFloor: Float = 0f
-    private var lastVisualDiffPkg: String = ""
-    private var lastActionTargetX: Int = -1
-    private var lastActionTargetY: Int = -1
-    private val recentFailedCoords = LinkedHashSet<String>()
-    private var consecutiveNoEffectSteps: Int = 0
-    private var consecutiveGameWaits: Int = 0
-    private var lastBatchSig: String = ""
-    private var batchRepeatCount: Int = 0
-    private var lastExecutedSummary: String = ""
-    private var lastStepFeedback: String = ""
-    private var lastStepWasPassiveWait: Boolean = false
-    private var lastStepWasBlocked: Boolean = false
-    private var sameUiStreak: Int = 0
-    private var openedNotificationsInGoal: Boolean = false
     @Volatile private var modeChangedAtMs: Long = 0L
     @Volatile private var userMiniWindowPauseUntilMs: Long = 0L
     @Volatile private var isAgentPerformingAction: Boolean = false
     @Volatile private var agentActionFinishedAtMs: Long = 0L
-    private val nodeMap = java.util.concurrent.ConcurrentHashMap<String, AccessibilityNodeInfo>()
-    private val diffLock = Any()
-    private var diffWatchJob: Job? = null
-    @Volatile private var isDiffWatchActive: Boolean = false
-    @Volatile private var diffSampleQueued: Boolean = false
-    private var diffWatchStartMs: Long = 0L
-    @Volatile private var lastDiffSampleMs: Long = 0L
-    private var lastObservedTexts: List<Pair<String, Int>> = emptyList()
-    private val uiDiffTimeline = mutableListOf<String>()
-    private var lastDiffPkg: String = ""
-    @Volatile private var incomingMessageSignal: CompletableDeferred<Unit>? = null
-    @Volatile private var waitUserSkipRequested: Boolean = false
-    @Volatile private var activeApiPauseCancelFlag: java.util.concurrent.atomic.AtomicBoolean? = null
-    private var totalApiRequestsInTask: Int = 0
-    @Volatile private var lastIncomingMessageMs: Long = 0L
-    @Volatile private var lastScreenDumpMs: Long = 0L
-    private val seenIncomingKeys = LinkedHashSet<String>()
-    @Volatile private var actionAlreadyWaitedUi: Boolean = false
-    private val diffWsRegex = Regex("\\s+")
-    private val noisyTimeRangeRegex = Regex("\\b\\d{1,2}:\\d{2}\\s*/\\s*\\d{1,2}:\\d{2}\\b")
-    private val msgTsRegex = Regex("(?:получено в|received at)[\\u200d\\s]*(\\d{1,2}):(\\d{2})(?::(\\d{2}))?(?:\\s*([ap]m))?", RegexOption.IGNORE_CASE)
     private val uiPreviewRegex = Regex("\"[td]\":\"([^\"]{1,36})\"")
-    private val ignoredDiffChrome = setOf(
-        "отправить", "прикрепить медиа", "прикрепить", "голосовое сообщение",
-        "видеосообщение", "записать видеосообщение", "записать голосовое сообщение", "команды бота", "эмодзи", "стикеры",
-        "эмодзи, стикеры и gif", "веб-вкладки", "ии-редактор", "расширенный редактор",
-        "ответ для", "отмена ответа", "нажмите для вызова меню", "фотография профиля",
-        "назад", "поиск", "ещё", "другие параметры", "дополнительные параметры",
-        "перейти вниз", "отложенная отправка", "send", "attach media", "attach", "voice message",
-        "video message", "emoji", "back", "search", "more options"
-    )
     private var lastPauseLogMs: Long = 0L
     private var effectsOverlay: AgentEffectsOverlay? = null
     private var effectsWatcherJob: Job? = null
@@ -270,18 +314,6 @@ class AgentAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun findNodeByKeywords(nodes: List<AccessibilityNodeInfo>, keywords: List<String>): AccessibilityNodeInfo? {
-        return nodes.firstOrNull { n ->
-            val combined = buildString {
-                append(n.text?.toString() ?: "")
-                append(" ")
-                append(n.contentDescription?.toString() ?: "")
-                append(" ")
-                append(n.viewIdResourceName ?: "")
-            }.lowercase()
-            keywords.any { combined.contains(it) }
-        }
-    }
 
     private fun clickNodeOrBounds(node: AccessibilityNodeInfo): Boolean {
         var cur: AccessibilityNodeInfo? = node
@@ -748,38 +780,8 @@ class AgentAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun extractScreenTextItems(root: AccessibilityNodeInfo?): List<Pair<String, Int>> {
-        if (root == null) return emptyList()
-        val items = mutableListOf<Pair<String, Int>>()
-        val seen = HashSet<String>()
-        val tempRect = Rect()
-        fun walk(n: AccessibilityNodeInfo?, depth: Int) {
-            if (n == null || depth > 26 || !n.isVisibleToUser) return
-            val cls = n.className?.toString() ?: ""
-            if (n.isEditable || cls.contains("EditText")) return
-            val rawText = n.text?.toString()?.trim() ?: ""
-            val rawDesc = n.contentDescription?.toString()?.trim() ?: ""
-            val candidate = when {
-                rawText.isNotEmpty() -> rawText
-                rawDesc.length >= 2 && rawDesc.lowercase() !in ignoredDiffChrome -> rawDesc
-                else -> ""
-            }
-            val lowCand = candidate.lowercase()
-            if (candidate.isNotEmpty() && lowCand !in ignoredDiffChrome && lowCand != "null" && !lowCand.startsWith("отправить от имени") && !lowCand.startsWith("send as")) {
-                val normFull = candidate.replace("\n", " ").replace(diffWsRegex, " ").trim()
-                val norm = if (normFull.length > 220) normFull.take(155) + " … " + normFull.takeLast(60) else normFull
-                if (norm.isNotEmpty()) {
-                    n.getBoundsInScreen(tempRect)
-                    if (tempRect.width() > 0 && tempRect.height() > 0 && seen.add(norm)) {
-                        items.add(Pair(norm, tempRect.bottom))
-                    }
-                }
-            }
-            for (i in 0 until n.childCount) walk(n.getChild(i), depth + 1)
-        }
-        walk(root, 0)
-        return items
-    }
+    private fun extractScreenTextItems(root: AccessibilityNodeInfo?): List<Pair<String, Int>> =
+        UiTreeDumper.extractScreenTextItems(root)
 
     private var keyProvisionJob: kotlinx.coroutines.Job? = null
     private val keyProvisionScope = kotlinx.coroutines.CoroutineScope(
@@ -917,334 +919,28 @@ class AgentAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun isBrowserPackage(pkg: String): Boolean {
-        val low = pkg.lowercase()
-        return low.contains("browser") || low.contains("chrome") || low.contains("firefox") ||
-            low.contains("opera") || low.contains("edge") || low.contains("yandex") ||
-            low.contains("duckduckgo") || low.contains("vivaldi") || low.contains("kiwibrowser") || low.contains("fenix") || low.contains("ucmobile") || low.contains("arc.android")
-    }
+    private fun isBrowserPackage(pkg: String): Boolean = UiTreeDumper.isBrowserPackage(pkg)
 
-    private fun isMessengerPackage(pkg: String): Boolean {
-        val p = pkg.lowercase()
-        return p.contains("telegram") || p.contains("exteragram") ||
-            p.contains("vkontakte") || p.contains("whatsapp") ||
-            p.contains("discord") || p.contains("viber") || p.contains("messenger")
-    }
+    private fun isMessengerPackage(pkg: String): Boolean = UiTreeDumper.isMessengerPackage(pkg)
 
     private fun isCurrentWindowMessenger(): Boolean =
-        isMessengerPackage(getActiveRootWindow()?.packageName?.toString() ?: "")
+        UiTreeDumper.isMessengerPackage(getActiveRootWindow()?.packageName?.toString() ?: "")
 
-    private val normDlRuRegex = Regex("загружено\\s+[\\d.,]+\\s*(?:kb|mb|gb|кб|мб|гб)?\\s*из\\s+[\\d.,]+\\s*(?:kb|mb|gb|кб|мб|гб)?,?", RegexOption.IGNORE_CASE)
-    private val normDlEnRegex = Regex("downloaded\\s+[\\d.,]+\\s*(?:kb|mb|gb)?\\s*of\\s+[\\d.,]+\\s*(?:kb|mb|gb)?,?", RegexOption.IGNORE_CASE)
-    private val normReceivedAtRegex = Regex("((?:получено в|received at)[\\u200d\\s]*\\d{1,2}:\\d{2}(?::\\d{2})?(?:\\s*[ap]m)?).*$", RegexOption.IGNORE_CASE)
-    private val normReactionsRegex = Regex("реакции:.*$", RegexOption.IGNORE_CASE)
-    private val normWsRegex = Regex("\\s+")
-    private val lastSeenTimeRegex = Regex("\\bв\\s+\\d{1,2}:\\d{2}\\b")
+    private fun isCurrentChatGroup(root: AccessibilityNodeInfo? = getActiveRootWindow()): Boolean =
+        UiTreeDumper.isCurrentChatGroup(root)
 
-    private fun isCurrentChatGroup(root: AccessibilityNodeInfo? = getActiveRootWindow()): Boolean {
-        val winRect = Rect().also { root?.getBoundsInScreen(it) }
-        val headerMaxY = if (!winRect.isEmpty) {
-            winRect.top + maxOf((winRect.height() * 0.22f).toInt(), 220)
-        } else Int.MAX_VALUE
-        val items = extractScreenTextItems(root)
-        return items.any { (txt, bottom) ->
-            if (bottom > headerMaxY || txt.length > 90) return@any false
-            val low = txt.lowercase()
-            low.contains("участник") || low.contains("подписчик") ||
-                low.contains("members") || low.contains("subscribers") ||
-                low.contains("печатают") || low.contains("записывают") || low.contains("отправляют") ||
-                (low.contains("и ещё ") && (low.contains("печата") || low.contains("записыва") || low.contains("отправля")))
-        }
-    }
+    private fun isPeerTypingOnScreen(): Boolean = uiDiffWatcher.isPeerTypingOnScreen()
 
-    private fun normalizeMessageCore(text: String): String {
-        return text.lowercase()
-            .replace(normDlRuRegex, "")
-            .replace(normDlEnRegex, "")
-            .replace(normReceivedAtRegex, "$1")
-            .replace(normReactionsRegex, "")
-            .replace(",", " ")
-            .replace(normWsRegex, " ")
-            .trim()
-    }
+    private fun refreshDiffBaselineNow() = uiDiffWatcher.refreshBaselineNow()
 
-    private fun isNoisyDiffText(text: String): Boolean {
-        val low = text.lowercase().trim()
-        if (low.isEmpty()) return true
-        if (low == "в сети" || low == "online" || low == "печатает" || low == "typing") return true
-        if (low.endsWith(" печатает") || low.endsWith(" печатают") || low.endsWith(" в сети")) return true
-        if (low.contains("записывает голосовое") || low.contains("записывает видео") ||
-            low.contains("отправляет видео") || low.contains("отправляет фото") ||
-            low.contains("выбирает стикер")) return true
-        if (low.contains("участник") && low.contains("в сети")) return true
-        if (low.contains("загружено ") && low.contains(" из ")) return true
-        if (noisyTimeRangeRegex.containsMatchIn(low)) return true
-        if (low.contains("мин.") && low.contains("сек.") && low.contains(" из ")) return true
-        val isLastSeen = low.length <= 56 && (low.contains("был(а) ") || low.contains("last seen") ||
-            ((low.startsWith("был ") || low.startsWith("была ")) &&
-                (low.contains("в сети") || low.contains("недавно") || low.contains("только что") ||
-                    low.contains("давно") || low.contains("назад") || lastSeenTimeRegex.containsMatchIn(low))))
-        if (isLastSeen) return true
-        if (low == "отложенная отправка" || low == "соединение..." || low == "обновление..." || low == "подключение..." || low.endsWith(" соединение...") || low.endsWith(" обновление...")) return true
-        return false
-    }
+    private fun startUiDiffWatch(reset: Boolean) = uiDiffWatcher.start(serviceScope, reset)
 
-    private fun isMessageTimestampStale(text: String): Boolean {
-        val m = msgTsRegex.find(text) ?: return false
-        var h = m.groupValues[1].toIntOrNull() ?: return false
-        val min = m.groupValues[2].toIntOrNull() ?: return false
-        val sec = m.groupValues[3].toIntOrNull() ?: 0
-        val ampm = m.groupValues[4].lowercase()
-        if (ampm == "pm" && h in 1..11) h += 12
-        else if (ampm == "am" && h == 12) h = 0
-        if (h !in 0..23 || min !in 0..59 || sec !in 0..59) return false
+    private fun stopUiDiffWatch(clearLog: Boolean = false) = uiDiffWatcher.stop(clearLog)
 
-        val cal = java.util.Calendar.getInstance()
-        val nowSec = cal.get(java.util.Calendar.HOUR_OF_DAY) * 3600 +
-            cal.get(java.util.Calendar.MINUTE) * 60 +
-            cal.get(java.util.Calendar.SECOND)
-        val msgSec = h * 3600 + min * 60 + sec
-        var diff = kotlin.math.abs(nowSec - msgSec)
-        if (diff > 43200) diff = 86400 - diff
-        return diff > 150
-    }
+    private fun sampleUiDiffIfNeeded(force: Boolean = false) = uiDiffWatcher.sampleIfNeeded(force)
 
-    private fun isIncomingChatMessage(text: String): Boolean {
-        val low = text.lowercase()
-        if (low.contains("отправлено в") || low.contains("sent at") || low.endsWith("отправка")) return false
-        if (low.contains("загружено ") && low.contains(" из ")) return false
-        if (!(low.contains("получено в") || low.contains("received at"))) return false
-        return !isMessageTimestampStale(text)
-    }
-
-    private fun isPeerTypingOnScreen(): Boolean {
-        val items = extractScreenTextItems(getActiveRootWindow())
-        return items.any { (txt, _) ->
-            val low = txt.lowercase()
-            low == "печатает" || low.endsWith(" печатает") || low.contains("печатает...") ||
-                low == "typing" || low.endsWith(" typing") || low.contains("записывает")
-        }
-    }
-
-    private fun rememberIncomingKey(core: String): Boolean {
-        if (core.isEmpty() || !seenIncomingKeys.add(core)) return false
-        while (seenIncomingKeys.size > 300) {
-            val it = seenIncomingKeys.iterator()
-            if (it.hasNext()) { it.next(); it.remove() } else break
-        }
-        return true
-    }
-
-    private fun seedSeenIncoming(items: List<Pair<String, Int>>) {
-        for ((txt, _) in items) {
-            if (isIncomingChatMessage(txt)) {
-                rememberIncomingKey(normalizeMessageCore(txt))
-            }
-        }
-    }
-
-    private fun refreshDiffBaselineNow() {
-        val root = getActiveRootWindow()
-        val pkg = root?.packageName?.toString() ?: ""
-        if (pkg.isNotEmpty() && pkg != packageName && !RomAdapter.isLauncherPackage(pkg) && !pkg.contains("systemui")) {
-            val items = extractScreenTextItems(root)
-            synchronized(diffLock) { lastDiffPkg = pkg; lastObservedTexts = items; seedSeenIncoming(items) }
-        }
-    }
-
-    private fun refreshDiffBaselineAfterPause() {
-        serviceScope.launch {
-            val root = getActiveRootWindow()
-            val pkg = root?.packageName?.toString() ?: ""
-            if (pkg.isNotEmpty() && pkg != packageName && !RomAdapter.isLauncherPackage(pkg) && !pkg.contains("systemui")) {
-                val items = extractScreenTextItems(root)
-                synchronized(diffLock) {
-                    lastDiffPkg = pkg
-                    lastObservedTexts = items
-                    seedSeenIncoming(items)
-                }
-            }
-        }
-    }
-
-    private fun startUiDiffWatch(reset: Boolean) {
-        val root = getActiveRootWindow()
-        val pkg = root?.packageName?.toString() ?: ""
-        val validPkg = pkg.isNotEmpty() && pkg != packageName && !RomAdapter.isLauncherPackage(pkg) && !pkg.contains("systemui")
-        val initialItems = if (validPkg) extractScreenTextItems(root) else emptyList()
-        var baselineSize = 0
-        var loggedPkg = ""
-        synchronized(diffLock) {
-            if (reset) {
-                uiDiffTimeline.clear()
-                diffWatchStartMs = android.os.SystemClock.elapsedRealtime()
-            } else if (diffWatchStartMs == 0L) {
-                diffWatchStartMs = android.os.SystemClock.elapsedRealtime()
-            }
-            if (validPkg) {
-                lastDiffPkg = pkg
-                lastObservedTexts = initialItems
-                seedSeenIncoming(initialItems)
-            } else {
-                lastObservedTexts = emptyList()
-            }
-            baselineSize = lastObservedTexts.size
-            loggedPkg = lastDiffPkg
-        }
-        lastDiffSampleMs = 0L
-        diffSampleQueued = false
-        isDiffWatchActive = true
-        diffWatchJob?.cancel()
-        diffWatchJob = serviceScope.launch {
-            while (isActive && isDiffWatchActive) {
-                delay(240L)
-                sampleUiDiffIfNeeded()
-            }
-        }
-        AgentState.addDetailedOnly("[DIFF] Старт наблюдения (reset=$reset, baseline=$baselineSize, pkg=$loggedPkg)")
-    }
-
-    private fun stopUiDiffWatch(clearLog: Boolean = false) {
-        isDiffWatchActive = false
-        diffSampleQueued = false
-        diffWatchJob?.cancel()
-        diffWatchJob = null
-        incomingMessageSignal?.complete(Unit)
-        incomingMessageSignal = null
-        if (clearLog) {
-            synchronized(diffLock) {
-                uiDiffTimeline.clear()
-                seenIncomingKeys.clear()
-                diffWatchStartMs = 0L
-                lastObservedTexts = emptyList()
-                lastDiffPkg = ""
-                lastIncomingMessageMs = 0L
-            }
-        }
-    }
-
-    private fun sampleUiDiffIfNeeded(force: Boolean = false) {
-        if (!isDiffWatchActive) return
-        if (AgentState.status.value == Status.PAUSED) return
-        val now = android.os.SystemClock.elapsedRealtime()
-        if (!force && (now - lastDiffSampleMs) < 160L) return
-        lastDiffSampleMs = now
-
-        val root = getActiveRootWindow() ?: return
-        val pkg = root.packageName?.toString() ?: ""
-        if (pkg.isEmpty() || pkg == packageName || pkg.contains("systemui") || RomAdapter.isLauncherPackage(pkg)) return
-
-        val curItems = extractScreenTextItems(root)
-        if (curItems.isEmpty()) return
-        val winRect = Rect().also { root.getBoundsInScreen(it) }
-
-        var gotIncomingMsg = false
-        val newEntries = mutableListOf<String>()
-
-        synchronized(diffLock) {
-            if (lastDiffPkg.isNotEmpty() && pkg != lastDiffPkg) {
-                lastDiffPkg = pkg
-                uiDiffTimeline.clear()
-                diffWatchStartMs = now
-                lastObservedTexts = curItems
-                seedSeenIncoming(curItems)
-                return
-            }
-            lastDiffPkg = pkg
-
-            val prevSet = lastObservedTexts.map { it.first }.toHashSet()
-            val curSet = curItems.map { it.first }.toHashSet()
-            val added = curItems.filter { it.first !in prevSet }
-            val removed = lastObservedTexts.filter { it.first !in curSet }
-            val keptCount = curItems.count { it.first in prevSet }
-
-            if (added.size >= 14 && keptCount < 2) {
-                lastObservedTexts = curItems
-                seedSeenIncoming(curItems)
-                return
-            }
-
-            if (added.isNotEmpty()) {
-                val topScrollEdge = winRect.top + (winRect.height() * 0.25f).toInt()
-                val dt = String.format(java.util.Locale.US, "%.1f", (now - diffWatchStartMs) / 1000.0)
-                val usedRemoved = HashSet<Int>()
-
-                for ((newTxt, newBottom) in added) {
-                    if (isNoisyDiffText(newTxt)) continue
-
-                    var matchedIdx = -1
-                    var bestDist = 260
-                    for (i in removed.indices) {
-                        if (i in usedRemoved) continue
-                        val (_, oldBottom) = removed[i]
-                        if (oldBottom < topScrollEdge && newBottom > winRect.top + (winRect.height() * 0.55f).toInt()) continue
-                        val dist = kotlin.math.abs(oldBottom - newBottom)
-                        if (dist < bestDist) {
-                            bestDist = dist
-                            matchedIdx = i
-                        }
-                    }
-
-                    val oldTxt = if (matchedIdx != -1) removed[matchedIdx].first else null
-                    if (oldTxt != null) {
-                        usedRemoved.add(matchedIdx)
-                        if (normalizeMessageCore(oldTxt) == normalizeMessageCore(newTxt)) {
-                            continue
-                        }
-                    }
-
-                    if (isIncomingChatMessage(newTxt)) {
-                        val core = normalizeMessageCore(newTxt)
-                        if (rememberIncomingKey(core)) {
-                            gotIncomingMsg = true
-                        }
-                    }
-
-                    val entry = if (oldTxt != null) {
-                        "+${dt}с [ИЗМЕНЕНО]: «${oldTxt.take(70)}» -> «${newTxt.take(140)}»"
-                    } else {
-                        "+${dt}с [ПОЯВИЛОСЬ]: «${newTxt.take(140)}»"
-                    }
-                    if (uiDiffTimeline.lastOrNull() != entry) {
-                        uiDiffTimeline.add(entry)
-                        if (uiDiffTimeline.size > 25) uiDiffTimeline.removeAt(0)
-                        newEntries.add(entry)
-                    }
-                }
-            }
-            lastObservedTexts = curItems
-        }
-
-        for (entry in newEntries) {
-            AgentState.addDetailedOnly("[DIFF] $entry")
-        }
-        if (gotIncomingMsg) {
-            lastIncomingMessageMs = now
-            incomingMessageSignal?.complete(Unit)
-        }
-    }
-
-    private fun formatUiDiffTimeline(): String {
-        val curPkg = getActiveRootWindow()?.packageName?.toString().orEmpty()
-        return synchronized(diffLock) {
-            if (uiDiffTimeline.isEmpty() ||
-                (lastDiffPkg.isNotEmpty() && curPkg.isNotEmpty() && curPkg != lastDiffPkg && curPkg != packageName)
-            ) {
-                ""
-            } else {
-                uiDiffTimeline.takeLast(8)
-                    .map { line ->
-                        if (line.length <= 165) line
-                        else {
-                            val arrow = line.indexOf(" -> ")
-                            if (arrow > 45) line.take(42) + "…" + line.substring(arrow).take(120)
-                            else line.take(162) + "…"
-                        }
-                    }
-                    .joinToString("\n")
-            }
-        }
-    }
+    private fun formatUiDiffTimeline(): String =
+        uiDiffWatcher.formatTimeline(getActiveRootWindow()?.packageName?.toString().orEmpty())
 
     private suspend fun performSmartWait(maxSec: Int, wakeOnIncoming: Boolean) {
         waitUserSkipRequested = false
@@ -1422,19 +1118,8 @@ class AgentAccessibilityService : AccessibilityService() {
             type == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
         ) {
             uiUpdateSignal?.complete(Unit)
-            if (isDiffWatchActive &&
-                type == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED &&
-                (now - lastDiffSampleMs) >= 180L &&
-                !diffSampleQueued
-            ) {
-                diffSampleQueued = true
-                serviceScope.launch {
-                    try {
-                        sampleUiDiffIfNeeded()
-                    } finally {
-                        diffSampleQueued = false
-                    }
-                }
+            if (type == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
+                uiDiffWatcher.onWindowContentChanged(serviceScope, now)
             }
         }
     }
@@ -1492,96 +1177,18 @@ class AgentAccessibilityService : AccessibilityService() {
         super.onDestroy()
     }
 
-    private fun extractAttachedPayload(raw: String): Pair<String, String> {
-        val trimmed = raw.trim()
-        val lines = trimmed.lines()
-        val tsRegex = Regex("^\\[\\d{2}:\\d{2}:\\d{2}\\.\\d{3}\\]")
-        val tsIndices = lines.indices.filter { tsRegex.containsMatchIn(lines[it].trimStart()) }
-
-        if (tsIndices.size >= 3) {
-            val firstIdx = tsIndices.first()
-            val lastIdx = tsIndices.last()
-            val before = lines.subList(0, firstIdx).joinToString("\n").trim()
-            val after = if (lastIdx + 1 < lines.size) lines.subList(lastIdx + 1, lines.size).joinToString("\n").trim() else ""
-            val logLines = lines.subList(firstIdx, lastIdx + 1).toMutableList()
-            var gluedTail = ""
-
-            if (before.isEmpty() && after.isEmpty() && logLines.isNotEmpty()) {
-                val lastLine = logLines.last()
-                val mRect = Regex("(miniRect=\\d+,\\d+-\\d+,\\d+)\\s+(.+)$").find(lastLine)
-                if (mRect != null) {
-                    logLines[logLines.lastIndex] = lastLine.substring(0, mRect.range.first) + mRect.groupValues[1]
-                    gluedTail = mRect.groupValues[2].trim()
-                } else {
-                    val mCmd = Regex("\\s+((?:скинь|отправь|перешли|напиши|пошли)\\s+.{2,140})$", RegexOption.IGNORE_CASE).find(lastLine)
-                    if (mCmd != null) {
-                        logLines[logLines.lastIndex] = lastLine.substring(0, mCmd.range.first).trimEnd()
-                        gluedTail = mCmd.groupValues[1].trim()
-                    }
-                }
-            }
-
-            val cmd = listOf(before, after, gluedTail).filter { it.isNotEmpty() }.joinToString(" ").trim()
-            if (cmd.isNotEmpty()) {
-                return Pair(cmd, logLines.joinToString("\n").trim())
-            }
-        }
-
-        if (trimmed.length > 700 && lines.size >= 4) {
-            val firstLine = lines.first().trim()
-            val lastLine = lines.last().trim()
-            val cmdHint = Regex("(?:скинь|отправ|перешл|напиш|пошл|встав)", RegexOption.IGNORE_CASE)
-            if (lastLine.length in 5..140 && cmdHint.containsMatchIn(lastLine)) {
-                val body = lines.dropLast(1).joinToString("\n").trim()
-                if (body.length > 450) return Pair(lastLine, body)
-            }
-            if (firstLine.length in 5..140 && cmdHint.containsMatchIn(firstLine)) {
-                val body = lines.drop(1).joinToString("\n").trim()
-                if (body.length > 450) return Pair(firstLine, body)
-            }
-        }
-        return Pair(trimmed, "")
-    }
+    private fun extractAttachedPayload(raw: String): Pair<String, String> =
+        UiTreeDumper.extractAttachedPayload(raw)
 
     fun startGoal(goal: String, incomingReply: String? = null, attachments: List<ChatAttachment> = emptyList()) {
-        currentIncomingReply = incomingReply ?: ""
-        hasCompletedWaitReply = !incomingReply.isNullOrBlank()
         stopUiDiffWatch(clearLog = (incomingReply == null))
         if (::gemini.isInitialized) gemini.cancelActiveRequest()
         activeApiJob?.cancel()
         loopJob?.cancel()
+        session.beginNewTask(incomingReply)
         if (incomingReply == null) {
             AgentState.reset()
-            hasSentMessageInTask = false
-            blockedPrematureDoneCount = 0
-            lastTypedText = ""
-            lastTypedTargetY = 0
-            agentTargetPackage = ""
-            totalApiRequestsInTask = 0
-            waitUserSkipRequested = false
-            goalEditedWhilePaused = false
-            apiCanceledByPause = false
-            forceNextVision = false
-            prevStepUiJson = ""
-            prevVisualSamples = null
-            lastCapturedVisualSamples = null
-            visualNoiseFloor = 0f
-            lastVisualDiffPkg = ""
-            lastActionTargetX = -1
-            lastActionTargetY = -1
-            recentFailedCoords.clear()
-            consecutiveNoEffectSteps = 0
-            consecutiveGameWaits = 0
-            lastBatchSig = ""
-            batchRepeatCount = 0
-            lastExecutedSummary = ""
-            lastStepFeedback = ""
-            lastStepWasPassiveWait = false
-        lastStepWasBlocked = false
-        sameUiStreak = 0
-        openedNotificationsInGoal = false
             pendingMiniWindowApply = false
-            lastScreenDumpMs = 0L
             val (cleanGoal, payload) = extractAttachedPayload(goal)
             AgentState.attachedPayload = payload
             AgentState.currentGoal = cleanGoal
@@ -1684,6 +1291,7 @@ class AgentAccessibilityService : AccessibilityService() {
             if (AgentState.status.value != Status.PAUSED || AgentState.isKeyProvisioningActive) return@launch
             refreshDiffBaselineNow()
             if (AgentState.status.value != Status.PAUSED) return@launch
+            session.markResumed()
             AgentState.addLog("Продолжаю выполнение с шага ${AgentState.stepCount}")
             AgentState.setStatus(Status.RUNNING, "Продолжаю работу...")
         }
@@ -1701,6 +1309,7 @@ class AgentAccessibilityService : AccessibilityService() {
     fun togglePause() {
         when (AgentState.status.value) {
             Status.RUNNING -> {
+                session.markPaused()
                 AgentState.setStatus(Status.PAUSED, "На паузе (шаг ${AgentState.stepCount})")
                 cancelActiveApiForPause()
                 AgentState.addLog("Пауза: выполнение приостановлено пользователем")
@@ -1722,6 +1331,7 @@ class AgentAccessibilityService : AccessibilityService() {
     fun pauseAgent() {
         when (AgentState.status.value) {
             Status.RUNNING -> {
+                session.markPaused()
                 AgentState.setStatus(Status.PAUSED, "На паузе (шаг ${AgentState.stepCount})")
                 cancelActiveApiForPause()
                 AgentState.addLog("Пауза: выполнение приостановлено пользователем")
@@ -1742,24 +1352,10 @@ class AgentAccessibilityService : AccessibilityService() {
             AgentState.attachedPayload = newPayload
         }
         AgentState.currentGoal = cleanGoal
-        blockedPrematureDoneCount = 0
-        lastActionSig = ""
-        repeatCount = 0
-        goalEditedWhilePaused = true
+        session.onGoalEditedWhilePaused()
         cancelActiveApiForPause()
-        lastTypedText = ""
         stopUiDiffWatch(clearLog = true)
-        forceNextVision = true
-        consecutiveNoEffectSteps = 0
-        consecutiveGameWaits = 0
-        lastBatchSig = ""
-        batchRepeatCount = 0
-        lastStepFeedback = ""
-        lastStepWasPassiveWait = false
-        lastStepWasBlocked = false
-        sameUiStreak = 0
-        waitUserSkipRequested = true
-        incomingMessageSignal?.complete(Unit)
+        uiDiffWatcher.wakeWaitingSignal()
         AgentState.addLog("Условия задачи изменены пользователем: «$cleanGoal». Учти новые условия и продолжай с текущего экрана.")
         if (resumeImmediately) {
             resumeOrStepForward()
@@ -1859,6 +1455,7 @@ class AgentAccessibilityService : AccessibilityService() {
         if (::gemini.isInitialized) gemini.cancelActiveRequest()
         activeApiJob?.cancel()
         loopJob?.cancel()
+        session.markStopped()
         nodeMap.clear()
         if (!wasActive) {
             return
@@ -1869,30 +1466,14 @@ class AgentAccessibilityService : AccessibilityService() {
             appendLine("Выполнение остановлено: $reason")
             appendLine("\nВыполненные шаги:")
             AgentState.getActionLogSnapshot().forEachIndexed { idx, s -> appendLine("${idx + 1}. $s") }
-
         }
         AgentState.finishTask(report, aborted = true)
     }
+    private fun extractNodeSnippet(uiJson: String, nodeId: String): String =
+        UiTreeDumper.extractNodeSnippet(uiJson, nodeId)
 
-    private fun extractNodeSnippet(uiJson: String, nodeId: String): String {
-        val idx = uiJson.indexOf("\"i\":\"$nodeId\"")
-        if (idx < 0) return ""
-        val start = uiJson.lastIndexOf('{', idx).coerceAtLeast(0)
-        val end = uiJson.indexOf('}', idx).let { if (it < 0) (idx + 180).coerceAtMost(uiJson.length) else it + 1 }
-        return uiJson.substring(start, end)
-    }
-
-    private fun parseBrowserTabCount(uiJson: String): Int {
-        val m = Regex(
-            """(?:Посмотреть\s+(\d+)\s+вклад|(\d+)\s+(?:открыт\w*\s+)?вклад|(\d+)\s+open\s+tab|(\d+)\s+tabs?)""",
-            RegexOption.IGNORE_CASE
-        ).find(uiJson) ?: return -1
-        for (g in 1..4) {
-            val n = m.groupValues.getOrNull(g)?.toIntOrNull()
-            if (n != null && n > 0) return n
-        }
-        return -1
-    }
+    private fun parseBrowserTabCount(uiJson: String): Int =
+        UiTreeDumper.parseBrowserTabCount(uiJson)
 
     private fun scanRecentDownloads(sinceMs: Long): Map<String, String> {
         val found = LinkedHashMap<String, String>()
@@ -1950,24 +1531,7 @@ class AgentAccessibilityService : AccessibilityService() {
 
     private suspend fun runLoop(initialReply: String?) {
         var replyContext = initialReply
-        lastActionSig = ""
-        repeatCount = 0
-        lastBatchSig = ""
-        batchRepeatCount = 0
-        consecutiveNoEffectSteps = 0
-        consecutiveGameWaits = 0
-        lastStepFeedback = ""
-        lastStepWasPassiveWait = false
-        lastStepWasBlocked = false
-        sameUiStreak = 0
-        prevVisualSamples = null
-        lastCapturedVisualSamples = null
-        apiCanceledByPause = false
-        visualNoiseFloor = 0f
-        lastVisualDiffPkg = ""
-        lastActionTargetX = -1
-        lastActionTargetY = -1
-        recentFailedCoords.clear()
+        session.resetLoopCounters()
         var (realW, realH) = getRealScreenSize()
         val taskStartMs = System.currentTimeMillis()
         val seenDownloadFiles = HashSet<String>()
@@ -2066,14 +1630,7 @@ class AgentAccessibilityService : AccessibilityService() {
                 screenshotB64 = captureScreenshotBase64(cropCandidate)
                 shotMs = android.os.SystemClock.elapsedRealtime() - t0
             }
-            if (activePkg != lastVisualDiffPkg) {
-                lastVisualDiffPkg = activePkg
-                prevVisualSamples = null
-                visualNoiseFloor = 0f
-                recentFailedCoords.clear()
-                blockedPrematureDoneCount = 0
-                consecutiveGameWaits = 0
-            }
+            session.onPackageChanged(activePkg)
             val diffRep = if (screenshotB64 != null) {
                 analyzeVisualDiff(prevVisualSamples, lastCapturedVisualSamples, lastActionTargetX, lastActionTargetY)
             } else {
@@ -3003,14 +2560,13 @@ class AgentAccessibilityService : AccessibilityService() {
     fun findContentRectsUnder(targetRect: Rect): List<Rect> {
         return try {
             val dm = resources.displayMetrics
-            val screenArea = (dm.widthPixels.toLong() * dm.heightPixels.toLong()).coerceAtLeast(1L)
-            var root: android.view.accessibility.AccessibilityNodeInfo? = null
+            var root: AccessibilityNodeInfo? = null
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
                 val wins = windows
                 if (wins != null) {
                     val w = wins.firstOrNull { it.isFocused && it.root?.packageName?.toString() != packageName }
                         ?: wins.firstOrNull {
-                            it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION &&
+                            it.type == AccessibilityWindowInfo.TYPE_APPLICATION &&
                                 it.root?.packageName?.toString() != packageName
                         }
                     root = w?.root
@@ -3020,36 +2576,7 @@ class AgentAccessibilityService : AccessibilityService() {
                 val cand = rootInActiveWindow
                 if (cand != null && cand.packageName?.toString() != packageName) root = cand
             }
-            if (root == null) return emptyList()
-            val hits = ArrayList<Rect>()
-            var totalNodes = 0
-            val tmp = Rect()
-            fun walk(node: android.view.accessibility.AccessibilityNodeInfo?, depth: Int) {
-                if (node == null || totalNodes >= 280 || depth > 26 || hits.size >= 24) return
-                totalNodes++
-                val ok = try { node.getBoundsInScreen(tmp); !tmp.isEmpty && tmp.width() > 6 && tmp.height() > 6 } catch (_: Exception) { false }
-                if (ok && Rect.intersects(tmp, targetRect)) {
-                    val area = tmp.width().toLong() * tmp.height().toLong()
-                    val hasLabel = !node.text.isNullOrBlank() || !node.contentDescription.isNullOrBlank()
-                    val isInter = node.isClickable || node.isLongClickable || node.isEditable || node.isCheckable
-                    val cls = node.className?.toString().orEmpty()
-                    val isMedia = cls.endsWith("ImageView") || cls.endsWith("WebView") || cls.endsWith("SurfaceView") || cls.endsWith("TextureView") || cls.endsWith("VideoView")
-                    val cc = node.childCount
-                    if ((hasLabel && cc <= 2 && area < screenArea * 8L / 100L) ||
-                        (isInter && cc <= 2 && area < screenArea * 6L / 100L)
-                    ) {
-                        val cl = Rect(maxOf(tmp.left, targetRect.left), maxOf(tmp.top, targetRect.top), minOf(tmp.right, targetRect.right), minOf(tmp.bottom, targetRect.bottom))
-                        if (cl.width() > 8 && cl.height() > 8) hits.add(cl)
-                    }
-                }
-                val cnt = node.childCount
-                for (i in 0 until cnt) {
-                    if (totalNodes >= 280 || hits.size >= 24) break
-                    walk(node.getChild(i), depth + 1)
-                }
-            }
-            walk(root, 0)
-            hits
+            UiTreeDumper.findContentRectsUnder(root, targetRect, dm.widthPixels, dm.heightPixels)
         } catch (_: Exception) { emptyList() }
     }
 
@@ -3123,111 +2650,10 @@ class AgentAccessibilityService : AccessibilityService() {
                                     val softBmp = hwBmp.copy(Bitmap.Config.ARGB_8888, false)
                                     hwBmp.recycle()
 
-                                    val origW = softBmp.width.coerceAtLeast(1)
-                                    val origH = softBmp.height.coerceAtLeast(1)
-                                    val pad = 16
-                                    val rawCropL = if (cropRect != null) (cropRect.left - pad).coerceIn(0, origW - 1) else 0
-                                    val rawCropT = if (cropRect != null) (cropRect.top - pad).coerceIn(0, origH - 1) else 0
-                                    val rawCropR = if (cropRect != null) (cropRect.right + pad).coerceIn(rawCropL + 1, origW) else origW
-                                    val rawCropB = if (cropRect != null) (cropRect.bottom + pad).coerceIn(rawCropT + 1, origH) else origH
-                                    val rawCropW = rawCropR - rawCropL
-                                    val rawCropH = rawCropB - rawCropT
-                                    val isCropped = cropRect != null &&
-                                        rawCropW >= 160 && rawCropH >= 160 &&
-                                        (rawCropW < origW * 0.90f || rawCropH < origH * 0.90f)
-
-                                    val srcL = if (isCropped) rawCropL else 0
-                                    val srcT = if (isCropped) rawCropT else 0
-                                    val srcW = if (isCropped) rawCropW else origW
-                                    val srcH = if (isCropped) rawCropH else origH
-                                    val srcR = srcL + srcW
-                                    val srcB = srcT + srcH
-
-                                    val workBmp = if (isCropped) {
-                                        Bitmap.createBitmap(softBmp, srcL, srcT, srcW, srcH).also { softBmp.recycle() }
-                                    } else {
-                                        softBmp
-                                    }
-
-                                    var targetW = 720
-                                    var scale = targetW.toFloat() / srcW
-                                    var targetH = (srcH * scale).toInt().coerceAtLeast(1)
-                                    if (isCropped && targetH > 1360) {
-                                        scale = 1360f / srcH
-                                        targetH = 1360
-                                        targetW = (srcW * scale).toInt().coerceAtLeast(1)
-                                    }
-                                    val rawScaled = Bitmap.createScaledBitmap(workBmp, targetW, targetH, true)
-                                    if (rawScaled !== workBmp) workBmp.recycle()
-                                    val scaled = if (rawScaled.isMutable) rawScaled else rawScaled.copy(Bitmap.Config.ARGB_8888, true).also { rawScaled.recycle() }
-                                    lastCapturedVisualSamples = sampleVisualGrid(scaled, srcL, srcT, srcW, srcH)
-
-                                    val canvas = android.graphics.Canvas(scaled)
-                                    val linePaint = android.graphics.Paint().apply {
-                                        color = android.graphics.Color.argb(95, 255, 55, 95)
-                                        strokeWidth = 1.2f
-                                        isAntiAlias = false
-                                    }
-                                    val bgPaint = android.graphics.Paint().apply {
-                                        color = android.graphics.Color.argb(220, 0, 0, 0)
-                                        style = android.graphics.Paint.Style.FILL
-                                    }
-                                    val txtPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-                                        color = android.graphics.Color.YELLOW
-                                        textSize = 24f
-                                        typeface = android.graphics.Typeface.DEFAULT_BOLD
-                                    }
-                                    fun drawTag(label: String, x: Float, y: Float) {
-                                        val tw = txtPaint.measureText(label)
-                                        val pad = 4f
-                                        val rect = android.graphics.RectF(x - pad, y - 22f, x + tw + pad, y + 6f)
-                                        canvas.drawRoundRect(rect, 4f, 4f, bgPaint)
-                                        canvas.drawText(label, x, y, txtPaint)
-                                    }
-                                    val minorPaint = android.graphics.Paint().apply {
-                                        color = android.graphics.Color.argb(55, 255, 55, 95)
-                                        strokeWidth = 1.0f
-                                        isAntiAlias = false
-                                    }
-                                    val gridStep = if (isCropped) 50 else 100
-                                    val majorStep = if (isCropped) 100 else 200
-                                    if (isCropped) {
-                                        AgentState.addDetailedOnly("[VISION] crop=$srcL,$srcT-$srcR,$srcB -> ${targetW}x${targetH} (step=${gridStep}px)")
-                                    }
-                                    var gx = ((srcL / gridStep) + 1) * gridStep
-                                    while (gx < srcR) {
-                                        val sx = (gx - srcL) * scale
-                                        val major = (gx % majorStep == 0)
-                                        canvas.drawLine(sx, 0f, sx, targetH.toFloat(), if (major) linePaint else minorPaint)
-                                        if (major) {
-                                            val lbl = "x$gx"
-                                            val tw = txtPaint.measureText(lbl)
-                                            val lx = (sx - tw / 2f).coerceIn(6f, targetW - tw - 6f)
-                                            drawTag(lbl, lx, 28f)
-                                            drawTag(lbl, lx, targetH - 8f)
-                                        }
-                                        gx += gridStep
-                                    }
-                                    var gy = ((srcT / gridStep) + 1) * gridStep
-                                    while (gy < srcB) {
-                                        val sy = (gy - srcT) * scale
-                                        val major = (gy % majorStep == 0)
-                                        canvas.drawLine(0f, sy, targetW.toFloat(), sy, if (major) linePaint else minorPaint)
-                                        if (!isCropped || major) {
-                                            val lbl = "y$gy"
-                                            val tw = txtPaint.measureText(lbl)
-                                            val ty = (sy + 8f).coerceIn(30f, targetH - 10f)
-                                            drawTag(lbl, 6f, ty)
-                                            drawTag(lbl, targetW - tw - 6f, ty)
-                                        }
-                                        gy += gridStep
-                                    }
-
-                                    val baos = ByteArrayOutputStream()
-                                    scaled.compress(Bitmap.CompressFormat.JPEG, 70, baos)
-                                    scaled.recycle()
-                                    val b64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
-                                    if (cont.isActive) cont.resume(b64)
+                                    val rendered = ScreenVisionHelper.renderAnnotatedScreenshot(softBmp, cropRect)
+                                    lastCapturedVisualSamples = rendered.samples
+                                    rendered.cropLogInfo?.let { AgentState.addDetailedOnly(it) }
+                                    if (cont.isActive) cont.resume(rendered.base64)
                                 } catch (_: Exception) {
                                     if (cont.isActive) cont.resume(null)
                                 }
@@ -3249,40 +2675,9 @@ class AgentAccessibilityService : AccessibilityService() {
                 overlay?.setHiddenForCapture(false)
             }
         }
-    
         } finally {
             Unit
         }
-    }
-
-    private fun sampleVisualGrid(
-        bmp: Bitmap,
-        srcL: Int,
-        srcT: Int,
-        srcW: Int,
-        srcH: Int
-    ): VisualSampleGrid {
-        val cols = 24
-        val rows = 36
-        val bw = bmp.width.coerceAtLeast(1)
-        val bh = bmp.height.coerceAtLeast(1)
-        val isFullScreen = srcT == 0 && srcH >= 1000
-        val minYFrac = if (isFullScreen) 0.055f else 0.03f
-        val maxYFrac = if (isFullScreen) 0.975f else 0.97f
-        val minXFrac = 0.03f
-        val maxXFrac = 0.97f
-        val out = IntArray(cols * rows)
-        for (ry in 0 until rows) {
-            val fy = minYFrac + (maxYFrac - minYFrac) * ((ry + 0.5f) / rows)
-            val py = (fy * (bh - 1)).toInt().coerceIn(0, bh - 1)
-            val rowOff = ry * cols
-            for (rx in 0 until cols) {
-                val fx = minXFrac + (maxXFrac - minXFrac) * ((rx + 0.5f) / cols)
-                val px = (fx * (bw - 1)).toInt().coerceIn(0, bw - 1)
-                out[rowOff + rx] = bmp.getPixel(px, py)
-            }
-        }
-        return VisualSampleGrid(cols, rows, out, srcL, srcT, srcW, srcH, minYFrac, maxYFrac)
     }
 
     private fun analyzeVisualDiff(
@@ -3290,59 +2685,7 @@ class AgentAccessibilityService : AccessibilityService() {
         b: VisualSampleGrid?,
         targetX: Int,
         targetY: Int
-    ): VisualDiffReport {
-        if (a == null || b == null || a.cols != b.cols || a.rows != b.rows || a.samples.size != b.samples.size) {
-            return VisualDiffReport(-1, -1, -1, 0)
-        }
-        val cols = b.cols
-        val rows = b.rows
-        val tileW = 4
-        val tileH = 4
-        val tileCols = (cols + tileW - 1) / tileW
-        val tileRows = (rows + tileH - 1) / tileH
-        val tileCounts = IntArray(tileCols * tileRows)
-
-        var targetGx = -1
-        var targetGy = -1
-        if (targetX >= 0 && targetY >= 0 && b.srcW > 0 && b.srcH > 0) {
-            val normX = (targetX - b.srcL).toFloat() / b.srcW.toFloat()
-            val normY = (targetY - b.srcT).toFloat() / b.srcH.toFloat()
-            val spanX = 0.94f
-            val spanY = (b.maxYFrac - b.minYFrac).coerceAtLeast(0.1f)
-            if (normX in 0f..1f && normY in 0f..1f) {
-                targetGx = (((normX - 0.03f) / spanX) * cols).toInt().coerceIn(0, cols - 1)
-                targetGy = (((normY - b.minYFrac) / spanY) * rows).toInt().coerceIn(0, rows - 1)
-            }
-        }
-
-        var globalChanged = 0
-        var roiChanged = 0
-        for (ry in 0 until rows) {
-            val rowOff = ry * cols
-            val ty = ry / tileH
-            for (rx in 0 until cols) {
-                val idx = rowOff + rx
-                val c1 = a.samples[idx]
-                val c2 = b.samples[idx]
-                if (c1 == 0 || c2 == 0) continue
-                val dr = kotlin.math.abs(((c1 shr 16) and 0xFF) - ((c2 shr 16) and 0xFF))
-                val dg = kotlin.math.abs(((c1 shr 8) and 0xFF) - ((c2 shr 8) and 0xFF))
-                val db = kotlin.math.abs((c1 and 0xFF) - (c2 and 0xFF))
-                if (dr + dg + db > 32) {
-                    globalChanged++
-                    tileCounts[ty * tileCols + (rx / tileW)]++
-                    if (targetGx >= 0 && kotlin.math.abs(rx - targetGx) <= 2 && kotlin.math.abs(ry - targetGy) <= 2) {
-                        roiChanged++
-                    }
-                }
-            }
-        }
-        var maxTile = 0
-        for (c in tileCounts) {
-            if (c > maxTile) maxTile = c
-        }
-        return VisualDiffReport(globalChanged, maxTile, roiChanged, b.samples.size)
-    }
+    ): VisualDiffReport = ScreenVisionHelper.analyzeVisualDiff(a, b, targetX, targetY)
 
     private fun launchAppSmart(query: String): Boolean {
         val q = query.trim()
@@ -3454,13 +2797,8 @@ class AgentAccessibilityService : AccessibilityService() {
         return false
     }
 
-    private fun findAllEditables(node: AccessibilityNodeInfo?, out: MutableList<AccessibilityNodeInfo>) {
-        if (node == null || !node.isVisibleToUser) return
-        if (node.isEditable) out.add(node)
-        for (i in 0 until node.childCount) {
-            findAllEditables(node.getChild(i), out)
-        }
-    }
+    private fun findAllEditables(node: AccessibilityNodeInfo?, out: MutableList<AccessibilityNodeInfo>) =
+        UiTreeDumper.findAllEditables(node, out)
 
     private suspend fun performSmartType(nodeId: String, x: Int, y: Int, text: String): Boolean {
         val freshRoot0 = getActiveRootWindow()
@@ -3543,15 +2881,8 @@ class AgentAccessibilityService : AccessibilityService() {
         return inserted
     }
 
-    private fun findEditableChild(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
-        if (node == null) return null
-        if (node.isEditable) return node
-        for (i in 0 until node.childCount) {
-            val found = findEditableChild(node.getChild(i))
-            if (found != null) return found
-        }
-        return null
-    }
+    private fun findEditableChild(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? =
+        UiTreeDumper.findEditableChild(node)
 
     private suspend fun performSmartClick(nodeId: String, x: Int, y: Int) {
         val root = getActiveRootWindow()
@@ -3688,85 +3019,14 @@ class AgentAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun findEditableNode(node: AccessibilityNodeInfo?, x: Int, y: Int): AccessibilityNodeInfo? {
-        if (node == null) return null
-        val rect = Rect()
-        node.getBoundsInScreen(rect)
-        if (node.isEditable && rect.contains(x, y)) return node
-        for (i in 0 until node.childCount) {
-            val found = findEditableNode(node.getChild(i), x, y)
-            if (found != null) return found
-        }
-        return null
-    }
+    private fun findEditableNode(node: AccessibilityNodeInfo?, x: Int, y: Int): AccessibilityNodeInfo? =
+        UiTreeDumper.findEditableNode(node, x, y)
 
-    private fun extractChatHeaderTitle(root: AccessibilityNodeInfo?): String {
-        if (root == null) return ""
-        val candidates = mutableListOf<Pair<Int, String>>()
-        fun scanHeader(n: AccessibilityNodeInfo?) {
-            if (n == null || !n.isVisibleToUser) return
-            val t = n.text?.toString()?.trim() ?: ""
-            if (t.length in 2..45) {
-                val r = Rect()
-                n.getBoundsInScreen(r)
-                if (r.top in 50..240 && r.left in 100..800) {
-                    val low = t.lowercase()
-                    val isStatus = low == "в сети" || low.startsWith("был") || low.contains("печатает") ||
-                        low.contains("записывает") || low.contains("участник") || low.contains("подписчик") ||
-                        low == "telegram" || low == "exteragram"
-                    if (!isStatus) {
-                        candidates.add(Pair(r.top, t))
-                    }
-                }
-            }
-            for (i in 0 until n.childCount) scanHeader(n.getChild(i))
-        }
-        scanHeader(root)
-        return candidates.minByOrNull { it.first }?.second ?: ""
-    }
+    private fun extractChatHeaderTitle(root: AccessibilityNodeInfo?): String =
+        UiTreeDumper.extractChatHeaderTitle(root)
 
-    private fun findSendButtonNode(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
-        if (node == null) return null
-        val rootRect = Rect().also { node.getBoundsInScreen(it) }
-        val minRightX = if (rootRect.width() > 0) rootRect.left + (rootRect.width() * 0.45f).toInt() else 0
-        val candidates = mutableListOf<Triple<Int, Int, AccessibilityNodeInfo>>()
-
-        fun scan(n: AccessibilityNodeInfo?) {
-            if (n == null || !n.isVisibleToUser) return
-            val desc = (n.contentDescription?.toString() ?: "").lowercase().trim()
-            val txt = (n.text?.toString() ?: "").lowercase().trim()
-            val id = (n.viewIdResourceName ?: "").lowercase()
-
-            val isSendAs = desc.contains("от имени") || desc.contains("от лица") || desc.contains("send as") ||
-                txt.contains("от имени") || txt.contains("send as") || id.contains("send_as") || id.contains("sendas")
-            val isExcluded = isSendAs ||
-                desc.contains("эмодзи") || desc.contains("emoji") || desc.contains("стикер") ||
-                desc.contains("sticker") || desc.contains("клавиатур") || desc.contains("прикреп") ||
-                desc.contains("attach") || desc.contains("команд") || desc.contains("голосов") ||
-                desc.contains("видеосообщ")
-
-            val isExact = desc == "отправить" || desc == "send" || txt == "отправить" || txt == "send"
-            val isSend = isExact || desc.contains("отправ") || desc.contains("send") || desc.contains("submit") ||
-                txt == "submit" || id.contains("send") || id.contains("submit")
-
-            if (isSend && !isExcluded) {
-                val rect = Rect()
-                n.getBoundsInScreen(rect)
-                if (rect.width() > 0 && rect.height() > 0 && rect.centerX() >= minRightX) {
-                    val priority = if (isExact) 2 else 1
-                    candidates.add(Triple(priority, rect.right, n))
-                }
-            }
-            for (i in 0 until n.childCount) {
-                scan(n.getChild(i))
-            }
-        }
-
-        scan(node)
-        return candidates
-            .sortedWith(compareByDescending<Triple<Int, Int, AccessibilityNodeInfo>> { it.first }.thenByDescending { it.second })
-            .firstOrNull()?.third
-    }
+    private fun findSendButtonNode(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? =
+        UiTreeDumper.findSendButtonNode(node)
 
     private fun sanitizeSwipeCoords(x1: Int, y1: Int, x2: Int, y2: Int): IntArray {
         val (sw, sh) = getRealScreenSize()
@@ -3825,262 +3085,18 @@ class AgentAccessibilityService : AccessibilityService() {
     }
 
     private fun dumpScreenUi(): Pair<String, Int> {
-        nodeMap.clear()
-        hasBlindListRows = false
-        informativeTextCount = 0
-        val root = getActiveRootWindow() ?: return Pair("[]", 0)
-        val winRect = Rect().also { root.getBoundsInScreen(it) }
-        val pkgL = (root.packageName?.toString() ?: "").lowercase()
-        val goalL = AgentState.currentGoal.lowercase()
-        val stayInChat = goalL.contains("не выходи") || goalL.contains("останься") ||
-            goalL.contains("оставайся") || goalL.contains("не сворачивай") ||
-            goalL.contains("пока не остановлю") || goalL.contains("пока я тебя не остановлю")
-        val hideOldChatText = !stayInChat && !hasCompletedWaitReply &&
-            (pkgL.contains("telegram") || pkgL.contains("exteragram") || pkgL.contains("vkontakte")) &&
-            (goalL.contains("жди от") || goalL.contains("жди ответ") ||
-                goalL.contains("дождись") || goalL.contains("как ответит") || goalL.contains("когда ответит"))
-
         val (realSw, realSh) = getRealScreenSize()
-        val screenBounds = Rect(0, 0, realSw.coerceAtLeast(1080), realSh.coerceAtLeast(1920))
-        val priorityCandidates = mutableListOf<DumpCandidate>()
-        val textCandidates = mutableListOf<DumpCandidate>()
-        collectDumpCandidates(root, priorityCandidates, textCandidates, 0, hideOldChatText, screenBounds)
-
-        val minInputTop = if (winRect.height() > 0) winRect.top + (winRect.height() * 0.55f).toInt() else 1200
-        val hasBottomChatInput = priorityCandidates.any { it.isEditable && it.rect.top > minInputTop }
-
-        val combined = ArrayList<DumpCandidate>(priorityCandidates.size + textCandidates.size)
-        for (cand in priorityCandidates) {
-            if (cand.isBlindRow && hasBottomChatInput) continue
-            combined.add(cand)
-        }
-        for (cand in textCandidates) {
-            combined.add(cand)
-        }
-
-        // Пространственная дедупликация: убираем дубли с тем же текстом/описанием рядом (<=22px)
-        val deduped = ArrayList<DumpCandidate>(combined.size)
-        for (cand in combined) {
-            val cx = cand.rect.centerX()
-            val cy = cand.rect.centerY()
-            val cKey = (cand.text.lowercase() + "|" + cand.desc.lowercase())
-            val dupIdx = deduped.indexOfFirst { ex ->
-                val dx = kotlin.math.abs(ex.rect.centerX() - cx)
-                val dy = kotlin.math.abs(ex.rect.centerY() - cy)
-                if (cand.text.isEmpty() && cand.desc.isEmpty()) {
-                    ex.text.isEmpty() && ex.desc.isEmpty() && ex.isBlindRow == cand.isBlindRow &&
-                        ex.isEditable == cand.isEditable && ex.isCheckable == cand.isCheckable &&
-                        dx <= 16 && dy <= 16
-                } else {
-                    (ex.text.lowercase() + "|" + ex.desc.lowercase()) == cKey &&
-                        ex.isEditable == cand.isEditable && ex.isCheckable == cand.isCheckable &&
-                        dx <= 22 && dy <= 22
-                }
-            }
-            if (dupIdx >= 0) {
-                val ex = deduped[dupIdx]
-                val candScore = (if (cand.isEditable) 8 else 0) + (if (cand.isCheckable) 4 else 0) + (if (cand.isClickable) 2 else 0)
-                val exScore = (if (ex.isEditable) 8 else 0) + (if (ex.isCheckable) 4 else 0) + (if (ex.isClickable) 2 else 0)
-                val candArea = cand.rect.width().toLong() * cand.rect.height().toLong()
-                val exArea = ex.rect.width().toLong() * ex.rect.height().toLong()
-                if (candScore > exScore || (candScore == exScore && candArea < exArea)) {
-                    deduped[dupIdx] = cand
-                }
-            } else {
-                deduped.add(cand)
-            }
-        }
-
-        // Оставляем до 65 наиболее полезных узлов и сортируем сверху вниз / слева направо
-        val selected = deduped.take(65).sortedWith(
-            compareBy<DumpCandidate> { it.rect.centerY() / 24 }.thenBy { it.rect.centerX() }
+        val res = UiTreeDumper.dumpScreenUi(
+            root = getActiveRootWindow(),
+            goal = AgentState.currentGoal,
+            hasCompletedWaitReply = hasCompletedWaitReply,
+            realSw = realSw,
+            realSh = realSh,
+            nodeMap = nodeMap
         )
-
-        val elements = JSONArray()
-        for (cand in selected) {
-            if (cand.informativePieces > 0 && !cand.isEditable) {
-                informativeTextCount += cand.informativePieces
-            }
-            if (cand.isBlindRow) hasBlindListRows = true
-            val id = "n${elements.length() + 1}"
-            nodeMap[id] = cand.node
-
-            val obj = JSONObject().apply {
-                put("i", id)
-                if (cand.text.isNotEmpty()) put("t", cand.text)
-                if (cand.desc.isNotEmpty()) put("d", cand.desc) else if (cand.isBlindRow) put("d", "list_row")
-                if (cand.isClickable || cand.isBlindRow) put("c", 1)
-                if (cand.isEditable) put("e", 1)
-                if (cand.isCheckable) put("k", cand.isChecked)
-                put("x", cand.rect.centerX())
-                put("y", cand.rect.centerY())
-            }
-            elements.put(obj)
-        }
-        return Pair(elements.toString(), elements.length())
-    }
-
-    private data class DumpCandidate(
-        val node: AccessibilityNodeInfo,
-        val rect: Rect,
-        val text: String,
-        val desc: String,
-        val isClickable: Boolean,
-        val isEditable: Boolean,
-        val isCheckable: Boolean,
-        val isChecked: Boolean,
-        val isBlindRow: Boolean,
-        val informativePieces: Int
-    )
-
-    private fun compactUiStr(raw: String?, maxLen: Int): String {
-        if (raw.isNullOrBlank()) return ""
-        val norm = raw.replace('\n', ' ').replace('\r', ' ').replace(diffWsRegex, " ").trim()
-        if (norm.length <= maxLen) return norm
-        val head = (maxLen * 0.72f).toInt().coerceAtLeast(16)
-        val tail = (maxLen - head - 1).coerceAtLeast(8)
-        return norm.take(head).trimEnd() + "…" + norm.takeLast(tail).trimStart()
-    }
-
-    private fun mergeRedundantTextAndDesc(rawText: String, rawDesc: String, isEditable: Boolean): Pair<String, String> {
-        val t = compactUiStr(rawText, 95)
-        val d = compactUiStr(rawDesc, 64)
-        if (t.isEmpty() || d.isEmpty()) return Pair(t, d)
-        val tl = t.lowercase()
-        val dl = d.lowercase()
-        if (tl == dl || tl.contains(dl)) return Pair(t, "")
-        if (!isEditable && dl.contains(tl) && d.length <= 95) return Pair(d, "")
-        return Pair(t, d)
-    }
-
-    private fun tryMergeAtomicClickableCard(
-        node: AccessibilityNodeInfo,
-        rect: Rect,
-        screenBounds: Rect
-    ): Pair<String, Int>? {
-        if (!node.isClickable || node.isEditable || node.isCheckable || node.childCount == 0) return null
-        val sw = screenBounds.width().coerceAtLeast(1)
-        val sh = screenBounds.height().coerceAtLeast(1)
-        if (rect.height() > (sh * 0.28f).toInt()) return null
-        if (rect.width().toLong() * rect.height().toLong() > sw.toLong() * sh.toLong() * 35L / 100L) return null
-
-        val parts = LinkedHashSet<String>()
-        var visited = 0
-        var hasSeparateInteractive = false
-
-        fun walk(cur: AccessibilityNodeInfo?, d: Int) {
-            if (cur == null || hasSeparateInteractive || d > 5) return
-            if (++visited > 16) {
-                hasSeparateInteractive = true
-                return
-            }
-            if (!cur.isVisibleToUser) return
-            if (cur !== node && (cur.isClickable || cur.isEditable || cur.isCheckable)) {
-                hasSeparateInteractive = true
-                return
-            }
-            val t = compactUiStr(cur.text?.toString(), 70)
-            val desc = compactUiStr(cur.contentDescription?.toString(), 55)
-            val best = when {
-                t.isNotEmpty() && desc.isNotEmpty() -> if (desc.lowercase().contains(t.lowercase())) desc else t
-                t.isNotEmpty() -> t
-                else -> desc
-            }
-            if (best.isNotEmpty()) {
-                val bl = best.lowercase()
-                if (parts.none { it.lowercase() == bl || it.lowercase().contains(bl) }) {
-                    parts.add(best)
-                }
-            }
-            for (i in 0 until cur.childCount) {
-                walk(cur.getChild(i), d + 1)
-                if (hasSeparateInteractive) return
-            }
-        }
-
-        walk(node, 0)
-        if (hasSeparateInteractive || parts.isEmpty()) return null
-        val merged = compactUiStr(parts.joinToString(" · "), 95)
-        val pieces = parts.count { it.length >= 2 }.coerceAtLeast(if (merged.length >= 2) 1 else 0)
-        return Pair(merged, pieces)
-    }
-
-    private fun collectDumpCandidates(
-        node: AccessibilityNodeInfo?,
-        priorityOut: MutableList<DumpCandidate>,
-        textOut: MutableList<DumpCandidate>,
-        depth: Int,
-        hideOldChatText: Boolean,
-        screenBounds: Rect
-    ) {
-        if (node == null || depth > 26 || !node.isVisibleToUser) return
-        val rect = Rect()
-        node.getBoundsInScreen(rect)
-        if (rect.width() < 6 || rect.height() < 6 || !Rect.intersects(rect, screenBounds)) return
-
-        // Попытка схлопнуть атомарную кликабельную карточку (кнопка/строка списка + внутренние TextView) в 1 узел
-        val mergedCard = tryMergeAtomicClickableCard(node, rect, screenBounds)
-        if (mergedCard != null) {
-            if (priorityOut.size < 55) {
-                priorityOut.add(
-                    DumpCandidate(
-                        node = node,
-                        rect = rect,
-                        text = mergedCard.first,
-                        desc = "",
-                        isClickable = true,
-                        isEditable = false,
-                        isCheckable = false,
-                        isChecked = false,
-                        isBlindRow = false,
-                        informativePieces = mergedCard.second
-                    )
-                )
-            }
-            return
-        }
-
-        val rawText = node.text?.toString()?.trim() ?: ""
-        val rawDesc = node.contentDescription?.toString()?.trim() ?: ""
-        val (text, desc) = mergeRedundantTextAndDesc(rawText, rawDesc, node.isEditable)
-        val hasLabel = text.isNotEmpty() || desc.isNotEmpty()
-        val selfInteractive = node.isClickable || node.isEditable || node.isCheckable
-        val inheritedClick = hasLabel && node.parent?.isClickable == true
-        val isClickable = node.isClickable || inheritedClick
-        val isInteractive = selfInteractive || inheritedClick
-
-        val isBlindListRow = !selfInteractive && !hasLabel &&
-            node.childCount == 0 && rect.width() > 500 && rect.height() in 105..480 && rect.top in 270..1300
-
-        // Пустой контейнер-обёртка (clickable=true, без текста/описания, с дочерними узлами) пропускается — его дети будут собраны ниже
-        val isEmptyWrapperContainer = node.isClickable && !node.isEditable && !node.isCheckable &&
-            !hasLabel && node.childCount > 0 && !(rect.width() <= 180 && rect.height() <= 180 && node.childCount <= 2)
-        // Пустой не-редактируемый лист слишком большого размера — вероятно фон, а не иконка-кнопка
-        val isOversizedEmptyClickable = node.isClickable && !node.isEditable && !node.isCheckable &&
-            !hasLabel && !isBlindListRow && (rect.width() > 260 || rect.height() > 260)
-
-        if ((isInteractive || hasLabel || isBlindListRow) && !isEmptyWrapperContainer && !isOversizedEmptyClickable) {
-            val cand = DumpCandidate(
-                node = node,
-                rect = rect,
-                text = text,
-                desc = desc,
-                isClickable = isClickable,
-                isEditable = node.isEditable,
-                isCheckable = node.isCheckable,
-                isChecked = node.isChecked,
-                isBlindRow = isBlindListRow,
-                informativePieces = if (text.length >= 2 && !node.isEditable) 1 else 0
-            )
-            if (isBlindListRow || isInteractive || desc.isNotEmpty() || rect.top < 260) {
-                if (priorityOut.size < 55) priorityOut.add(cand)
-            } else if (!hideOldChatText) {
-                if (textOut.size < 45) textOut.add(cand)
-            }
-        }
-        for (i in 0 until node.childCount) {
-            collectDumpCandidates(node.getChild(i), priorityOut, textOut, depth + 1, hideOldChatText, screenBounds)
-        }
+        hasBlindListRows = res.hasBlindListRows
+        informativeTextCount = res.informativeTextCount
+        return Pair(res.json, res.nodeCount)
     }
 
     fun returnToAgentApp() {
@@ -4345,18 +3361,6 @@ class AgentAccessibilityService : AccessibilityService() {
         return bestEdit ?: bestClick
     }
 
-    private fun findEditableNode(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
-        val q = ArrayDeque<AccessibilityNodeInfo>()
-        q.add(root)
-        var visited = 0
-        while (q.isNotEmpty() && visited < 400) {
-            val n = q.removeFirst()
-            visited++
-            if (n.isEditable && n.isVisibleToUser) return n
-            for (i in 0 until n.childCount) n.getChild(i)?.let { q.add(it) }
-        }
-        return null
-    }
 
     private fun returnToNiobiAfterGhost() {
         try {
