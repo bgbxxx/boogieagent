@@ -1247,3 +1247,677 @@ class Md3eWavyProgressView(
         }
     }
 }
+
+enum class Md3eIcon {
+    REFRESH,
+    DELETE,
+    EDIT,
+    ARROW_UP_RIGHT,
+    CHEVRON_RIGHT
+}
+
+object Md3eBadges {
+    val OK_BG = Color.parseColor("#7BD88F")
+    val OK_FG = Color.parseColor("#0B381A")
+    val BUSY_BG = Color.parseColor("#FFD55A")
+    val BUSY_FG = Color.parseColor("#422E00")
+    val BAD_BG = Color.parseColor("#F28B82")
+    val BAD_FG = Color.parseColor("#56120E")
+    val UNTESTED_BG = Color.parseColor("#8E8A94")
+
+    fun buildPlumpHeartPath(path: Path, cx: Float, cy: Float, radius: Float) {
+        path.rewind()
+        // Пухлое округлое MD3E сердечко (Material Symbols Rounded favorite)
+        fun px(nx: Float) = cx + nx * radius
+        fun py(ny: Float) = cy + ny * radius
+        path.moveTo(px(0f), py(0.84f))
+        path.cubicTo(px(0.28f), py(0.68f), px(0.95f), py(0.30f), px(0.95f), py(-0.18f))
+        path.cubicTo(px(0.95f), py(-0.58f), px(0.76f), py(-0.80f), px(0.47f), py(-0.80f))
+        path.cubicTo(px(0.22f), py(-0.80f), px(0.06f), py(-0.60f), px(0f), py(-0.40f))
+        path.cubicTo(px(-0.06f), py(-0.60f), px(-0.22f), py(-0.80f), px(-0.47f), py(-0.80f))
+        path.cubicTo(px(-0.76f), py(-0.80f), px(-0.95f), py(-0.58f), px(-0.95f), py(-0.18f))
+        path.cubicTo(px(-0.95f), py(0.30f), px(-0.28f), py(0.68f), px(0f), py(0.84f))
+        path.close()
+    }
+
+    fun makeCountCircle(
+        ctx: Context,
+        count: Int,
+        bgColor: Int,
+        fgColor: Int,
+        sizeDp: Int = 20
+    ): TextView {
+        val d = ctx.resources.displayMetrics.density
+        val sz = (sizeDp * d).roundToInt()
+        val padH = if (count >= 10) (5.5f * d).roundToInt() else 0
+        return TextView(ctx).apply {
+            text = count.toString()
+            textSize = 10.5f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setTextColor(fgColor)
+            gravity = Gravity.CENTER
+            includeFontPadding = false
+            minWidth = sz
+            minimumWidth = sz
+            minHeight = sz
+            minimumHeight = sz
+            setPadding(padH, 0, padH, 0)
+            alpha = if (count == 0) 0.42f else 1f
+            background = GradientDrawable().apply {
+                setColor(bgColor)
+                cornerRadius = sz * 0.5f
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                sz
+            ).apply {
+                marginEnd = (4f * d).roundToInt()
+            }
+        }
+    }
+}
+
+/**
+ * Компактная плоская иконка пухлого MD3E сердечка (для индикаторов и меню).
+ */
+class Md3eHeartIconView(
+    ctx: Context,
+    private val pal: ExpressivePalette,
+    private var filled: Boolean = true,
+    private val sizeDp: Int = 18,
+    private var tintColor: Int = pal.primary
+) : View(ctx) {
+
+    private val d = resources.displayMetrics.density
+    private val heartPath = Path()
+    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 1.75f * d
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+
+    fun setHeartState(isFilled: Boolean, color: Int = tintColor) {
+        filled = isFilled
+        tintColor = color
+        invalidate()
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val sz = (sizeDp * d).roundToInt()
+        setMeasuredDimension(resolveSize(sz, widthMeasureSpec), resolveSize(sz, heightMeasureSpec))
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val w = width.toFloat()
+        val h = height.toFloat()
+        if (w <= 0f || h <= 0f) return
+        val r = minOf(w, h) * 0.46f
+        Md3eBadges.buildPlumpHeartPath(heartPath, w * 0.5f, h * 0.5f, r)
+        if (filled) {
+            fillPaint.color = tintColor
+            canvas.drawPath(heartPath, fillPaint)
+        } else {
+            strokePaint.color = tintColor
+            canvas.drawPath(heartPath, strokePaint)
+        }
+    }
+}
+
+/**
+ * Круглая MD3E кнопка-сердечко на VSync-пружинах (60–120 Гц, 0 аллокаций в onDraw):
+ * — При касании пружинисто увеличивается из-под пальца (~1.18x) с мягкой тональной подсветкой
+ * — Неактивное: пухлый контур сердечка; активное: плоская заливка в цвете акцента темы (pal.primary)
+ */
+class Md3eHeartButton(
+    ctx: Context,
+    private val pal: ExpressivePalette,
+    initialChecked: Boolean,
+    private val sizeDp: Int = 34,
+    private val onSelectedSurface: Boolean = false
+) : View(ctx) {
+
+    private val d = resources.displayMetrics.density
+    private val touchSlop = ViewConfiguration.get(ctx).scaledTouchSlop.toFloat()
+
+    private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val heartFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val heartStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 1.75f * d
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+    private val heartPath = Path()
+
+    private var checkedState: Boolean = initialChecked
+    private var fillPos: Float = if (initialChecked) 1f else 0f
+    private var fillVel: Float = 0f
+    private var scalePos: Float = 1f
+    private var scaleVel: Float = 0f
+    private var pressPos: Float = 0f
+    private var pressVel: Float = 0f
+    private var isPressedNow: Boolean = false
+
+    private var downX = 0f
+    private var downY = 0f
+    private var dragCanceled = false
+
+    private var animRunning = false
+    private var lastFrameNs = 0L
+    private val frameRunnable = Runnable { stepSprings() }
+
+    var onToggled: ((Boolean) -> Unit)? = null
+
+    init {
+        isClickable = true
+        isFocusable = true
+    }
+
+    fun isCheckedNow(): Boolean = checkedState
+
+    fun setChecked(checked: Boolean, animate: Boolean) {
+        if (checkedState == checked && !animate) return
+        checkedState = checked
+        if (!animate) {
+            stopAnimating()
+            fillPos = if (checked) 1f else 0f
+            fillVel = 0f
+            scalePos = 1f
+            scaleVel = 0f
+            scaleX = 1f
+            scaleY = 1f
+            invalidate()
+            return
+        }
+        if (checked) scaleVel += 2.6f else scaleVel += 1.2f
+        ensureAnimating()
+    }
+
+    private fun ensureAnimating() {
+        if (animRunning) return
+        animRunning = true
+        lastFrameNs = SystemClock.elapsedRealtimeNanos()
+        postOnAnimation(frameRunnable)
+    }
+
+    private fun stopAnimating() {
+        if (!animRunning) return
+        animRunning = false
+        removeCallbacks(frameRunnable)
+    }
+
+    private fun stepSprings() {
+        if (!animRunning) return
+        val nowNs = SystemClock.elapsedRealtimeNanos()
+        val dt = ((nowNs - lastFrameNs) * 1e-9f).coerceIn(0.001f, 0.032f)
+        lastFrameNs = nowNs
+
+        val targetScale = if (isPressedNow) 1.18f else 1f
+        val targetPress = if (isPressedNow) 1f else 0f
+        val targetFill = if (checkedState) 1f else 0f
+
+        val kScale = 520f
+        val cScale = 2f * sqrt(kScale) * 0.56f
+        val kFill = 560f
+        val cFill = 2f * sqrt(kFill) * 0.88f
+        val kPress = 600f
+        val cPress = 2f * sqrt(kPress) * 0.85f
+
+        var rem = dt
+        while (rem > 0f) {
+            val s = if (rem > 0.004f) 0.004f else rem
+            val aS = kScale * (targetScale - scalePos) - cScale * scaleVel
+            scaleVel += aS * s
+            scalePos += scaleVel * s
+
+            val aF = kFill * (targetFill - fillPos) - cFill * fillVel
+            fillVel += aF * s
+            fillPos += fillVel * s
+
+            val aP = kPress * (targetPress - pressPos) - cPress * pressVel
+            pressVel += aP * s
+            pressPos += pressVel * s
+            rem -= s
+        }
+
+        val clampedScale = scalePos.coerceIn(0.86f, 1.32f)
+        scaleX = clampedScale
+        scaleY = clampedScale
+
+        val settled = abs(scalePos - targetScale) < 0.001f && abs(scaleVel) < 0.005f &&
+            abs(fillPos - targetFill) < 0.001f && abs(fillVel) < 0.005f &&
+            abs(pressPos - targetPress) < 0.001f && abs(pressVel) < 0.005f
+
+        if (settled) {
+            scalePos = targetScale
+            scaleVel = 0f
+            fillPos = targetFill
+            fillVel = 0f
+            pressPos = targetPress
+            pressVel = 0f
+            scaleX = targetScale
+            scaleY = targetScale
+            animRunning = false
+            invalidate()
+        } else {
+            invalidate()
+            postOnAnimation(frameRunnable)
+        }
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        (parent as? android.view.ViewGroup)?.let { p ->
+            p.clipChildren = false
+            p.clipToPadding = false
+        }
+    }
+
+    override fun onDetachedFromWindow() {
+        stopAnimating()
+        super.onDetachedFromWindow()
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (!isEnabled) return false
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                parent?.requestDisallowInterceptTouchEvent(true)
+                downX = event.x
+                downY = event.y
+                dragCanceled = false
+                isPressedNow = true
+                ensureAnimating()
+                return true
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val dist = hypot((event.x - downX).toDouble(), (event.y - downY).toDouble()).toFloat()
+                if (dist > touchSlop * 1.4f) {
+                    dragCanceled = true
+                    if (isPressedNow) {
+                        isPressedNow = false
+                        ensureAnimating()
+                    }
+                }
+                return true
+            }
+            MotionEvent.ACTION_UP -> {
+                val fire = !dragCanceled && isPressedNow
+                isPressedNow = false
+                dragCanceled = false
+                if (fire) {
+                    performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                    playSoundEffect(SoundEffectConstants.CLICK)
+                    checkedState = !checkedState
+                    scaleVel += if (checkedState) 2.5f else 1.1f
+                    ensureAnimating()
+                    onToggled?.invoke(checkedState)
+                } else {
+                    ensureAnimating()
+                }
+                return true
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                isPressedNow = false
+                dragCanceled = false
+                ensureAnimating()
+                return true
+            }
+        }
+        return super.onTouchEvent(event)
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val sz = (sizeDp * d).roundToInt()
+        setMeasuredDimension(resolveSize(sz, widthMeasureSpec), resolveSize(sz, heightMeasureSpec))
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val w = width.toFloat()
+        val h = height.toFloat()
+        if (w <= 0f || h <= 0f) return
+        val cx = w * 0.5f
+        val cy = h * 0.5f
+        val circleR = minOf(w, h) * 0.5f
+
+        val baseBg = if (onSelectedSurface) {
+            Color.argb(145, Color.red(pal.bgSurface), Color.green(pal.bgSurface), Color.blue(pal.bgSurface))
+        } else {
+            pal.surfaceContainerHigh
+        }
+        val activeTintBg = Md3eStyle.blendColors(baseBg, pal.primary, 0.14f)
+        val fp = fillPos.coerceIn(0f, 1f)
+        val pp = pressPos.coerceIn(0f, 1f)
+
+        bgPaint.color = Md3eStyle.blendColors(baseBg, activeTintBg, fp)
+        canvas.drawCircle(cx, cy, circleR, bgPaint)
+
+        if (pp > 0.01f) {
+            haloPaint.color = Color.argb(
+                (pp * 42f).roundToInt().coerceIn(0, 255),
+                Color.red(pal.primary),
+                Color.green(pal.primary),
+                Color.blue(pal.primary)
+            )
+            canvas.drawCircle(cx, cy, circleR, haloPaint)
+        }
+
+        // Пухлое плоское MD3E сердечко: при активации просто ровно закрашивается цветом акцента
+        val heartR = circleR * (0.50f + 0.05f * fp)
+        Md3eBadges.buildPlumpHeartPath(heartPath, cx, cy + 0.5f * d, heartR)
+
+        if (fp > 0.01f) {
+            heartFillPaint.color = Color.argb(
+                (fp * 255f).roundToInt().coerceIn(0, 255),
+                Color.red(pal.primary),
+                Color.green(pal.primary),
+                Color.blue(pal.primary)
+            )
+            canvas.drawPath(heartPath, heartFillPaint)
+        }
+        val outlineAlpha = ((1f - fp) * 255f).roundToInt().coerceIn(0, 255)
+        if (outlineAlpha > 4) {
+            val outCol = if (onSelectedSurface) pal.onSecondaryContainer else pal.onSurfaceVariant
+            heartStrokePaint.color = Color.argb(
+                outlineAlpha,
+                Color.red(outCol),
+                Color.green(outCol),
+                Color.blue(outCol)
+            )
+            canvas.drawPath(heartPath, heartStrokePaint)
+        }
+    }
+}
+
+/**
+ * Круглая MD3E кнопка-иконка на VSync-пружинах (пружинисто увеличивается из-под касания).
+ * Рисует чёткие векторные скруглённые глифы напрямую на Canvas (без мелких текстовых символов ↻ / ↗).
+ */
+class Md3eCircleIconButton(
+    ctx: Context,
+    private val pal: ExpressivePalette,
+    private val icon: Md3eIcon,
+    private val sizeDp: Int = 34,
+    private val bgColor: Int = pal.surfaceContainerHigh,
+    private val iconColor: Int = pal.onSurfaceVariant
+) : View(ctx) {
+
+    private val d = resources.displayMetrics.density
+    private val touchSlop = ViewConfiguration.get(ctx).scaledTouchSlop.toFloat()
+
+    private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 1.85f * d
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+    private val iconFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val arcRect = RectF()
+    private val iconPath = Path()
+
+    private var scalePos = 1f
+    private var scaleVel = 0f
+    private var pressPos = 0f
+    private var pressVel = 0f
+    private var isPressedNow = false
+    private var spinDeg = 0f
+
+    var isSpinning: Boolean = false
+        set(value) {
+            if (field == value) return
+            field = value
+            if (value) ensureAnimating() else invalidate()
+        }
+
+    private var downX = 0f
+    private var downY = 0f
+    private var dragCanceled = false
+    private var animRunning = false
+    private var lastFrameNs = 0L
+    private val frameRunnable = Runnable { stepSprings() }
+
+    var onButtonClick: (() -> Unit)? = null
+
+    init {
+        isClickable = true
+        isFocusable = true
+    }
+
+    private fun ensureAnimating() {
+        if (animRunning) return
+        animRunning = true
+        lastFrameNs = SystemClock.elapsedRealtimeNanos()
+        postOnAnimation(frameRunnable)
+    }
+
+    private fun stopAnimating() {
+        if (!animRunning) return
+        animRunning = false
+        removeCallbacks(frameRunnable)
+    }
+
+    private fun stepSprings() {
+        if (!animRunning) return
+        val nowNs = SystemClock.elapsedRealtimeNanos()
+        val dt = ((nowNs - lastFrameNs) * 1e-9f).coerceIn(0.001f, 0.032f)
+        lastFrameNs = nowNs
+
+        if (isSpinning) {
+            spinDeg = (spinDeg + dt * 380f) % 360f
+        } else if (spinDeg != 0f) {
+            spinDeg = 0f
+        }
+
+        val targetScale = if (isPressedNow) 1.16f else 1f
+        val targetPress = if (isPressedNow) 1f else 0f
+        val kScale = 540f
+        val cScale = 2f * sqrt(kScale) * 0.58f
+        val kPress = 600f
+        val cPress = 2f * sqrt(kPress) * 0.85f
+
+        var rem = dt
+        while (rem > 0f) {
+            val s = if (rem > 0.004f) 0.004f else rem
+            val aS = kScale * (targetScale - scalePos) - cScale * scaleVel
+            scaleVel += aS * s
+            scalePos += scaleVel * s
+
+            val aP = kPress * (targetPress - pressPos) - cPress * pressVel
+            pressVel += aP * s
+            pressPos += pressVel * s
+            rem -= s
+        }
+
+        val clamped = scalePos.coerceIn(0.88f, 1.28f)
+        scaleX = clamped
+        scaleY = clamped
+
+        val settled = !isSpinning &&
+            abs(scalePos - targetScale) < 0.001f && abs(scaleVel) < 0.005f &&
+            abs(pressPos - targetPress) < 0.001f && abs(pressVel) < 0.005f
+
+        if (settled) {
+            scalePos = targetScale
+            scaleVel = 0f
+            pressPos = targetPress
+            pressVel = 0f
+            scaleX = targetScale
+            scaleY = targetScale
+            animRunning = false
+            invalidate()
+        } else {
+            invalidate()
+            postOnAnimation(frameRunnable)
+        }
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        (parent as? android.view.ViewGroup)?.let { p ->
+            p.clipChildren = false
+            p.clipToPadding = false
+        }
+        if (isSpinning) ensureAnimating()
+    }
+
+    override fun onDetachedFromWindow() {
+        stopAnimating()
+        super.onDetachedFromWindow()
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (!isEnabled) return false
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                parent?.requestDisallowInterceptTouchEvent(true)
+                downX = event.x
+                downY = event.y
+                dragCanceled = false
+                isPressedNow = true
+                ensureAnimating()
+                return true
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val dist = hypot((event.x - downX).toDouble(), (event.y - downY).toDouble()).toFloat()
+                if (dist > touchSlop * 1.4f) {
+                    dragCanceled = true
+                    if (isPressedNow) {
+                        isPressedNow = false
+                        ensureAnimating()
+                    }
+                }
+                return true
+            }
+            MotionEvent.ACTION_UP -> {
+                val fire = !dragCanceled && isPressedNow
+                isPressedNow = false
+                dragCanceled = false
+                if (fire) {
+                    performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                    playSoundEffect(SoundEffectConstants.CLICK)
+                    scaleVel += 1.4f
+                    ensureAnimating()
+                    if (onButtonClick != null) onButtonClick?.invoke() else performClick()
+                } else {
+                    ensureAnimating()
+                }
+                return true
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                isPressedNow = false
+                dragCanceled = false
+                ensureAnimating()
+                return true
+            }
+        }
+        return super.onTouchEvent(event)
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val sz = (sizeDp * d).roundToInt()
+        setMeasuredDimension(resolveSize(sz, widthMeasureSpec), resolveSize(sz, heightMeasureSpec))
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val w = width.toFloat()
+        val h = height.toFloat()
+        if (w <= 0f || h <= 0f) return
+        val cx = w * 0.5f
+        val cy = h * 0.5f
+        val circleR = minOf(w, h) * 0.5f
+
+        bgPaint.color = bgColor
+        canvas.drawCircle(cx, cy, circleR, bgPaint)
+
+        val pp = pressPos.coerceIn(0f, 1f)
+        if (pp > 0.01f) {
+            haloPaint.color = Color.argb(
+                (pp * 42f).roundToInt().coerceIn(0, 255),
+                Color.red(pal.primary),
+                Color.green(pal.primary),
+                Color.blue(pal.primary)
+            )
+            canvas.drawCircle(cx, cy, circleR, haloPaint)
+        }
+
+        val fg = if (isEnabled) iconColor else Color.argb(100, Color.red(iconColor), Color.green(iconColor), Color.blue(iconColor))
+        iconPaint.color = fg
+        iconFillPaint.color = fg
+
+        val r = circleR * 0.44f
+        canvas.save()
+        if (icon == Md3eIcon.REFRESH && spinDeg != 0f) {
+            canvas.rotate(spinDeg, cx, cy)
+        }
+        when (icon) {
+            Md3eIcon.REFRESH -> {
+                arcRect.set(cx - r, cy - r, cx + r, cy + r)
+                canvas.drawArc(arcRect, -55f, 285f, false, iconPaint)
+                // Аккуратная стрелка на конце дуги (около -55 deg -> правый верх)
+                val tipX = cx + r * 0.57f
+                val tipY = cy - r * 0.82f
+                iconPath.rewind()
+                iconPath.moveTo(tipX - r * 0.44f, tipY + r * 0.02f)
+                iconPath.lineTo(tipX, tipY)
+                iconPath.lineTo(tipX + r * 0.06f, tipY - r * 0.44f)
+                canvas.drawPath(iconPath, iconPaint)
+            }
+            Md3eIcon.DELETE -> {
+                // Скруглённая корзина MD3E
+                val bw = r * 1.45f
+                val bh = r * 1.40f
+                val topY = cy - bh * 0.44f
+                val botY = cy + bh * 0.62f
+                // Крышка и ручка
+                canvas.drawLine(cx - bw * 0.62f, topY, cx + bw * 0.62f, topY, iconPaint)
+                canvas.drawLine(cx - bw * 0.24f, topY - r * 0.30f, cx + bw * 0.24f, topY - r * 0.30f, iconPaint)
+                // Корпус
+                iconPath.rewind()
+                iconPath.moveTo(cx - bw * 0.46f, topY)
+                iconPath.lineTo(cx - bw * 0.38f, botY)
+                iconPath.lineTo(cx + bw * 0.38f, botY)
+                iconPath.lineTo(cx + bw * 0.46f, topY)
+                canvas.drawPath(iconPath, iconPaint)
+                // Внутренние линии
+                canvas.drawLine(cx - bw * 0.14f, topY + bh * 0.26f, cx - bw * 0.14f, botY - bh * 0.22f, iconPaint)
+                canvas.drawLine(cx + bw * 0.14f, topY + bh * 0.26f, cx + bw * 0.14f, botY - bh * 0.22f, iconPaint)
+            }
+            Md3eIcon.EDIT -> {
+                // Скруглённый карандаш
+                val s = r * 0.88f
+                iconPath.rewind()
+                iconPath.moveTo(cx - s, cy + s)
+                iconPath.lineTo(cx - s * 0.38f, cy + s * 0.92f)
+                iconPath.lineTo(cx + s * 0.92f, cy - s * 0.38f)
+                iconPath.lineTo(cx + s * 0.38f, cy - s * 0.92f)
+                iconPath.lineTo(cx - s * 0.92f, cy + s * 0.38f)
+                iconPath.close()
+                canvas.drawPath(iconPath, iconPaint)
+            }
+            Md3eIcon.ARROW_UP_RIGHT -> {
+                val s = r * 0.78f
+                canvas.drawLine(cx - s, cy + s, cx + s, cy - s, iconPaint)
+                iconPath.rewind()
+                iconPath.moveTo(cx - s * 0.15f, cy - s)
+                iconPath.lineTo(cx + s, cy - s)
+                iconPath.lineTo(cx + s, cy + s * 0.15f)
+                canvas.drawPath(iconPath, iconPaint)
+            }
+            Md3eIcon.CHEVRON_RIGHT -> {
+                val sx = r * 0.38f
+                val sy = r * 0.72f
+                iconPath.rewind()
+                iconPath.moveTo(cx - sx * 0.6f, cy - sy)
+                iconPath.lineTo(cx + sx, cy)
+                iconPath.lineTo(cx - sx * 0.6f, cy + sy)
+                canvas.drawPath(iconPath, iconPaint)
+            }
+        }
+        canvas.restore()
+    }
+}

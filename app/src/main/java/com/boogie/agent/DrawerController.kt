@@ -297,6 +297,8 @@ class DrawerController(
         }
         sessionsContainer = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
             setPadding(0, 0, 0, dp(8))
         }
         listScroll.addView(sessionsContainer)
@@ -474,12 +476,10 @@ class DrawerController(
                     }
                 }
 
+                row.clipChildren = false
+                row.clipToPadding = false
                 if (session.isPinned) {
-                    row.addView(TextView(activity).apply {
-                        text = "★"
-                        textSize = 14.5f
-                        gravity = Gravity.CENTER
-                        setTextColor(pal.primary)
+                    row.addView(Md3eHeartIconView(activity, pal, filled = true, sizeDp = 18, tintColor = pal.primary).apply {
                         layoutParams = LinearLayout.LayoutParams(dp(18), dp(18)).apply {
                             marginEnd = dp(10)
                         }
@@ -517,17 +517,22 @@ class DrawerController(
                     ellipsize = TextUtils.TruncateAt.END
                 })
 
-                val delBtn = LinearLayout(activity).apply {
-                    gravity = Gravity.CENTER
-                    layoutParams = LinearLayout.LayoutParams(dp(32), dp(32))
-                    Md3eStyle.applySpringPress(this, 0.92f)
-                    setOnClickListener { confirmDelete(session) }
+                val delBg = if (isSelected) {
+                    Color.argb(145, Color.red(pal.bgSurface), Color.green(pal.bgSurface), Color.blue(pal.bgSurface))
+                } else {
+                    pal.surfaceContainerHigh
                 }
-                delBtn.addView(ImageView(activity).apply {
-                    setImageResource(R.drawable.ic_delete)
-                    setColorFilter(pal.onSurfaceVariant)
-                    layoutParams = LinearLayout.LayoutParams(dp(16), dp(16))
-                })
+                val delBtn = Md3eCircleIconButton(
+                    activity,
+                    pal,
+                    icon = Md3eIcon.DELETE,
+                    sizeDp = 32,
+                    bgColor = delBg,
+                    iconColor = if (isSelected) pal.onSecondaryContainer else pal.onSurfaceVariant
+                ).apply {
+                    layoutParams = LinearLayout.LayoutParams(dp(32), dp(32))
+                    onButtonClick = { confirmDelete(session) }
+                }
 
                 row.addView(textCol)
                 row.addView(delBtn)
@@ -587,6 +592,18 @@ class DrawerController(
                     setColorFilter(tint)
                     layoutParams = LinearLayout.LayoutParams(dp(18), dp(18)).apply { marginEnd = dp(10) }
                 })
+            } else if (glyph == "HEART_FILLED" || glyph == "HEART_OUTLINE") {
+                row.addView(
+                    Md3eHeartIconView(
+                        activity,
+                        pal,
+                        filled = (glyph == "HEART_FILLED"),
+                        sizeDp = 18,
+                        tintColor = tint
+                    ).apply {
+                        layoutParams = LinearLayout.LayoutParams(dp(18), dp(18)).apply { marginEnd = dp(10) }
+                    }
+                )
             } else if (!glyph.isNullOrEmpty()) {
                 row.addView(TextView(activity).apply {
                     text = glyph
@@ -607,7 +624,7 @@ class DrawerController(
 
         addPopupItem(
             iconRes = null,
-            glyph = if (session.isPinned) "☆" else "★",
+            glyph = if (session.isPinned) "HEART_OUTLINE" else "HEART_FILLED",
             label = if (session.isPinned) "Открепить" else "Закрепить",
             tint = pal.primary
         ) {

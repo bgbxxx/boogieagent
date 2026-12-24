@@ -1555,36 +1555,22 @@ class ApiKeysActivity : AppCompatActivity() {
             })
         }
 
-        val checkBtn = TextView(this).apply {
-            text = "↻"
-            textSize = 16f
-            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            setTextColor(pal.onSecondaryContainer)
-            gravity = Gravity.CENTER
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(pal.secondaryContainer)
-            }
+        row.clipChildren = false
+        row.clipToPadding = false
+        val checkBtn = Md3eCircleIconButton(
+            this, pal, Md3eIcon.REFRESH, sizeDp = 34, bgColor = pal.secondaryContainer, iconColor = pal.onSecondaryContainer
+        ).apply {
+            isSpinning = (status == KeyCheckStatus.CHECKING)
             layoutParams = LinearLayout.LayoutParams(dp(34), dp(34)).apply { marginEnd = dp(6) }
-            applySpringTouch(this)
-            setOnClickListener { onCheck() }
+            onButtonClick = { onCheck() }
         }
 
-        val delBtn = LinearLayout(this).apply {
-            gravity = Gravity.CENTER
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(pal.surfaceContainer)
-            }
+        val delBtn = Md3eCircleIconButton(
+            this, pal, Md3eIcon.DELETE, sizeDp = 34, bgColor = pal.surfaceContainer, iconColor = pal.onSurfaceVariant
+        ).apply {
             layoutParams = LinearLayout.LayoutParams(dp(34), dp(34))
-            applySpringTouch(this)
-            setOnClickListener { deleteKey(key) }
+            onButtonClick = { deleteKey(key) }
         }
-        delBtn.addView(ImageView(this).apply {
-            setImageResource(R.drawable.ic_delete)
-            setColorFilter(pal.onSurfaceVariant)
-            layoutParams = LinearLayout.LayoutParams(dp(16), dp(16))
-        })
 
         row.addView(infoCol)
         row.addView(checkBtn)
@@ -1817,54 +1803,31 @@ class ApiKeysActivity : AppCompatActivity() {
             }
             topRow.addView(titleCol)
 
-            val checkBtn = TextView(this).apply {
-                text = "↻"
-                textSize = 16f
-                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-                setTextColor(pal.onSecondaryContainer)
-                gravity = Gravity.CENTER
-                background = GradientDrawable().apply {
-                    shape = GradientDrawable.OVAL
-                    setColor(pal.secondaryContainer)
-                }
+            topRow.clipChildren = false
+            topRow.clipToPadding = false
+            val checkBtn = Md3eCircleIconButton(
+                this, pal, Md3eIcon.REFRESH, sizeDp = 32, bgColor = pal.secondaryContainer, iconColor = pal.onSecondaryContainer
+            ).apply {
+                isSpinning = (status == KeyCheckStatus.CHECKING)
                 layoutParams = LinearLayout.LayoutParams(dp(32), dp(32)).apply { marginEnd = dp(5) }
-                applySpringTouch(this)
-                setOnClickListener { validateCustomEndpointRow(ep) }
+                onButtonClick = { validateCustomEndpointRow(ep) }
             }
-            val editBtn = LinearLayout(this).apply {
-                gravity = Gravity.CENTER
-                background = GradientDrawable().apply {
-                    shape = GradientDrawable.OVAL
-                    setColor(pal.surfaceContainer)
-                }
+            val editBtn = Md3eCircleIconButton(
+                this, pal, Md3eIcon.EDIT, sizeDp = 32, bgColor = pal.surfaceContainer, iconColor = pal.onSurfaceVariant
+            ).apply {
                 layoutParams = LinearLayout.LayoutParams(dp(32), dp(32)).apply { marginEnd = dp(5) }
-                applySpringTouch(this)
-                setOnClickListener { showCustomEndpointDialog(ep) }
-                addView(ImageView(this@ApiKeysActivity).apply {
-                    setImageResource(R.drawable.ic_edit)
-                    setColorFilter(pal.onSurfaceVariant)
-                    layoutParams = LinearLayout.LayoutParams(dp(15), dp(15))
-                })
+                onButtonClick = { showCustomEndpointDialog(ep) }
             }
-            val delBtn = LinearLayout(this).apply {
-                gravity = Gravity.CENTER
-                background = GradientDrawable().apply {
-                    shape = GradientDrawable.OVAL
-                    setColor(pal.surfaceContainer)
-                }
+            val delBtn = Md3eCircleIconButton(
+                this, pal, Md3eIcon.DELETE, sizeDp = 32, bgColor = pal.surfaceContainer, iconColor = pal.onSurfaceVariant
+            ).apply {
                 layoutParams = LinearLayout.LayoutParams(dp(32), dp(32))
-                applySpringTouch(this)
-                setOnClickListener {
+                onButtonClick = {
                     prefs.deleteCustomEndpoint(ep.id)
                     validationCache.remove(cKey)
                     refreshUi()
                     Toast.makeText(this@ApiKeysActivity, "Слот «${ep.name}» удалён", Toast.LENGTH_SHORT).show()
                 }
-                addView(ImageView(this@ApiKeysActivity).apply {
-                    setImageResource(R.drawable.ic_delete)
-                    setColorFilter(pal.onSurfaceVariant)
-                    layoutParams = LinearLayout.LayoutParams(dp(15), dp(15))
-                })
             }
             topRow.addView(checkBtn)
             topRow.addView(editBtn)

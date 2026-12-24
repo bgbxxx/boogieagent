@@ -19,10 +19,10 @@ import androidx.appcompat.app.AppCompatActivity
 
 object ModelPickerDialog {
 
-    private val COLOR_OK = Color.parseColor("#4CAF50")
-    private val COLOR_BUSY = Color.parseColor("#FFB300")
-    private val COLOR_BAD = Color.parseColor("#EF5350")
-    private val COLOR_UNTESTED = Color.parseColor("#9E9E9E")
+    private val COLOR_OK = Md3eBadges.OK_BG
+    private val COLOR_BUSY = Md3eBadges.BUSY_BG
+    private val COLOR_BAD = Md3eBadges.BAD_BG
+    private val COLOR_UNTESTED = Md3eBadges.UNTESTED_BG
 
     private data class RankedModel(
         val name: String,
@@ -35,7 +35,7 @@ object ModelPickerDialog {
         val dot: View,
         val nameTv: TextView,
         val metaTv: TextView,
-        val testBtn: TextView
+        val testBtn: Md3eCircleIconButton
     )
 
     fun show(
@@ -103,12 +103,40 @@ object ModelPickerDialog {
             setTextColor(pal.onSurface)
         })
 
-        val subTv = TextView(activity).apply {
-            textSize = 12f
-            setTextColor(pal.onSurfaceVariant)
-            setPadding(0, dp(3), 0, dp(8))
+        val subRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(4), 0, dp(8))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
         }
-        card.addView(subTv)
+        fun setSubPlain(text: String) {
+            subRow.removeAllViews()
+            subRow.addView(TextView(activity).apply {
+                this.text = text
+                textSize = 12f
+                setTextColor(pal.onSurfaceVariant)
+            })
+        }
+        fun setSubStatusBadges(prefix: String, okCnt: Int, busyCnt: Int, badCnt: Int, suffix: String) {
+            subRow.removeAllViews()
+            subRow.addView(TextView(activity).apply {
+                text = "$prefix • "
+                textSize = 12f
+                setTextColor(pal.onSurfaceVariant)
+            })
+            subRow.addView(Md3eBadges.makeCountCircle(activity, okCnt, Md3eBadges.OK_BG, Md3eBadges.OK_FG, 20))
+            subRow.addView(Md3eBadges.makeCountCircle(activity, busyCnt, Md3eBadges.BUSY_BG, Md3eBadges.BUSY_FG, 20))
+            subRow.addView(Md3eBadges.makeCountCircle(activity, badCnt, Md3eBadges.BAD_BG, Md3eBadges.BAD_FG, 20))
+            subRow.addView(TextView(activity).apply {
+                text = " • $suffix"
+                textSize = 12f
+                setTextColor(pal.onSurfaceVariant)
+            })
+        }
+        card.addView(subRow)
 
         val probeWaveBar = Md3eWavyProgressView(activity, pal).apply {
             max = 100
@@ -151,6 +179,8 @@ object ModelPickerDialog {
         }
         val listCol = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
         }
         listScroll.addView(listCol)
         card.addView(listScroll)
@@ -310,7 +340,7 @@ object ModelPickerDialog {
             cancelAnyProbe()
             activeProbeSingleModel = mName
             rowViewsMap[mName]?.let { rv ->
-                rv.testBtn.text = "…"
+                rv.testBtn.isSpinning = true
                 rv.testBtn.isEnabled = false
                 rv.metaTv.text = "проверяю…"
                 rv.metaTv.visibility = View.VISIBLE
@@ -322,9 +352,9 @@ object ModelPickerDialog {
                 if (viewingProvider != prov || (prov == AiProvider.CUSTOM && customEp?.id != viewingCustomId)) return@probeSingleModelAsync
                 populateList()
                 val label = when (info.state) {
-                    ModelHealthState.OK -> "🟢 $mName (${info.latencyMs} мс)"
-                    ModelHealthState.BUSY -> "🟡 $mName: ${info.detail}"
-                    ModelHealthState.UNAVAILABLE -> "🔴 $mName: ${info.detail}"
+                    ModelHealthState.OK -> "Доступна: $mName (${info.latencyMs} мс)"
+                    ModelHealthState.BUSY -> "Занята: $mName — ${info.detail}"
+                    ModelHealthState.UNAVAILABLE -> "Недоступна: $mName — ${info.detail}"
                     ModelHealthState.UNTESTED -> mName
                 }
                 Toast.makeText(activity, label, Toast.LENGTH_SHORT).show()
@@ -375,7 +405,7 @@ object ModelPickerDialog {
                 setTextColor(pal.onSurface)
             })
             cCard.addView(TextView(activity).apply {
-                text = "Проверка отправит до ${ModelAvailabilityTester.MAX_BULK_PROBE_GEMINI} коротких запросов (по ~16 токенов) и потратит немного дневной квоты.\n\nЛюбую одну модель можно проверить без диалога кнопкой ↻ справа от неё."
+                text = "Проверка отправит до ${ModelAvailabilityTester.MAX_BULK_PROBE_GEMINI} коротких запросов (по ~16 токенов) и потратит немного дневной квоты.\n\nЛюбую одну модель можно проверить без диалога кнопкой обновления справа от неё."
                 textSize = 13.5f
                 setTextColor(pal.onSurfaceVariant)
                 setLineSpacing(dp(2).toFloat(), 1.1f)
@@ -439,12 +469,12 @@ object ModelPickerDialog {
             val hasAnyStatus = okCnt > 0 || busyCnt > 0 || badCnt > 0
 
             if (!isBulkProbing) {
-                subTv.text = when {
-                    prov == AiProvider.CUSTOM && customEp == null -> "Свой API: добавь хотя бы один эндпоинт"
-                    !isReady -> "$targetLabel: не указан ключ или Base URL"
-                    hasAnyStatus -> "$targetLabel • 🟢 $okCnt  🟡 $busyCnt  🔴 $badCnt • по уму"
-                    scanned.isNotEmpty() -> "$targetLabel • моделей: ${ranked.size} • по уму"
-                    else -> "$targetLabel • базовый список (по уму)"
+                when {
+                    prov == AiProvider.CUSTOM && customEp == null -> setSubPlain("Свой API: добавь хотя бы один эндпоинт")
+                    !isReady -> setSubPlain("$targetLabel: не указан ключ или Base URL")
+                    hasAnyStatus -> setSubStatusBadges(targetLabel, okCnt, busyCnt, badCnt, "по уму")
+                    scanned.isNotEmpty() -> setSubPlain("$targetLabel • моделей: ${ranked.size} • по уму")
+                    else -> setSubPlain("$targetLabel • базовый список (по уму)")
                 }
             }
 
@@ -602,7 +632,9 @@ object ModelPickerDialog {
                     val row = LinearLayout(activity).apply {
                         orientation = LinearLayout.HORIZONTAL
                         gravity = Gravity.CENTER_VERTICAL
-                        setPadding(dp(13), dp(11), dp(8), dp(11))
+                        clipChildren = false
+                        clipToPadding = false
+                        setPadding(dp(13), dp(11), dp(10), dp(11))
                         background = Md3eStyle.segmentedDrawable(
                             bgColor = if (isSelected) pal.secondaryContainer else pal.surfaceContainer,
                             index = idxInGroup,
@@ -701,31 +733,44 @@ object ModelPickerDialog {
                         })
                     }
 
-                    val singleTestBtn = TextView(activity).apply {
-                        text = if (activeProbeSingleModel == mName) "…" else "↻"
-                        textSize = 15f
-                        gravity = Gravity.CENTER
-                        setTextColor(pal.onSurfaceVariant)
+                    val btnBg = if (isSelected) {
+                        Color.argb(145, Color.red(pal.bgSurface), Color.green(pal.bgSurface), Color.blue(pal.bgSurface))
+                    } else {
+                        pal.surfaceContainerHigh
+                    }
+                    val btnFg = if (isSelected) pal.onSecondaryContainer else pal.onSurfaceVariant
+                    val singleTestBtn = Md3eCircleIconButton(
+                        activity,
+                        pal,
+                        icon = Md3eIcon.REFRESH,
+                        sizeDp = 32,
+                        bgColor = btnBg,
+                        iconColor = btnFg
+                    ).apply {
+                        isSpinning = (activeProbeSingleModel == mName)
                         isEnabled = isReady && !isBulkProbing && activeProbeSingleModel == null
-                        alpha = if (isEnabled) 0.9f else 0.35f
-                        layoutParams = LinearLayout.LayoutParams(dp(30), dp(30))
-                        setOnClickListener {
-                            if (!isReady) return@setOnClickListener
-                            runSingleModelProbe(prov, customEp, mName)
+                        layoutParams = LinearLayout.LayoutParams(dp(32), dp(32)).apply { marginEnd = dp(5) }
+                        onButtonClick = {
+                            if (isReady) runSingleModelProbe(prov, customEp, mName)
                         }
                     }
                     row.addView(singleTestBtn)
 
-                    val pinBtn = TextView(activity).apply {
-                        text = if (item.isPinned) "★" else "☆"
-                        textSize = 15.5f
-                        gravity = Gravity.CENTER
-                        setTextColor(if (item.isPinned) pal.primary else pal.onSurfaceVariant)
-                        alpha = if (item.isPinned) 1f else 0.65f
-                        layoutParams = LinearLayout.LayoutParams(dp(30), dp(30))
-                        setOnClickListener {
+                    val pinBtn = Md3eHeartButton(
+                        activity,
+                        pal,
+                        initialChecked = item.isPinned,
+                        sizeDp = 32,
+                        onSelectedSurface = isSelected
+                    ).apply {
+                        layoutParams = LinearLayout.LayoutParams(dp(32), dp(32))
+                        onToggled = {
                             val nowPinned = prefs.togglePinnedModel(prov, mName, customEp?.id.orEmpty())
-                            populateList()
+                            postDelayed({
+                                if (!activity.isFinishing && !activity.isDestroyed && dlg?.isShowing == true) {
+                                    populateList()
+                                }
+                            }, 160L)
                             Toast.makeText(
                                 activity,
                                 if (nowPinned) "Закреплено: $mName" else "Откреплено: $mName",
@@ -766,7 +811,7 @@ object ModelPickerDialog {
             scanBtn.isEnabled = false
             scanBtn.alpha = 0.45f
             updateTestButtonAppearance(true)
-            subTv.text = "Проверяю 0/${batch.size}…"
+            setSubPlain("Проверяю 0/${batch.size}…")
             probeWaveBar.max = batch.size.coerceAtLeast(1)
             probeWaveBar.isIndeterminate = true
             probeWaveBar.visibility = View.VISIBLE
@@ -780,7 +825,7 @@ object ModelPickerDialog {
                 onProgress = { mName, info, done, total ->
                     if (activity.isFinishing || activity.isDestroyed || dlg?.isShowing != true) return@probeBatchAsync
                     if (viewingProvider != targetProv || (targetProv == AiProvider.CUSTOM && targetEp?.id != viewingCustomId)) return@probeBatchAsync
-                    subTv.text = "Проверяю $done/$total…"
+                    setSubPlain("Проверяю $done/$total…")
                     probeWaveBar.isIndeterminate = false
                     probeWaveBar.max = total.coerceAtLeast(1)
                     probeWaveBar.progress = done

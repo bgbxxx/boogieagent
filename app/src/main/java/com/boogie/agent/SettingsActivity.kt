@@ -310,6 +310,8 @@ class SettingsActivity : AppCompatActivity() {
                 null
             }
             row.addView(col)
+            row.clipChildren = false
+            row.clipToPadding = false
             if (trailing.isNotEmpty()) {
                 row.addView(TextView(this).apply {
                     text = trailing
@@ -904,25 +906,36 @@ class SettingsActivity : AppCompatActivity() {
         lateinit var rescanTitleTv: TextView
         var rescanSubTv: TextView? = null
         var isRescanning = false
-        val (rescanRow, rTitle, rSub) = makeActionRow(
-            title = "Пересканировать систему",
-            subtitle = "${RomAdapter.current.fullDescription} • рек.: ${RomAdapter.current.recommendedWindowMode.shortLabel}",
-            trailing = "↻",
-            trailingColor = primaryColor
-        ) {
-            if (isRescanning) return@makeActionRow
-            isRescanning = true
-            rescanTitleTv.text = "Сканирую систему..."
-            lifecycleScope.launch {
-                val info = withContext(Dispatchers.IO) { SystemScanner.scanAndSave(this@SettingsActivity, prefs) }
-                if (!isFinishing && !isDestroyed) {
-                    isRescanning = false
-                    rescanTitleTv.text = "Пересканировать систему"
-                    rescanSubTv?.text = info
-                    Toast.makeText(this@SettingsActivity, "Индекс системы обновлён", Toast.LENGTH_SHORT).show()
+        lateinit var rescanIconBtn: Md3eCircleIconButton
+        val runRescan = {
+            if (!isRescanning) {
+                isRescanning = true
+                rescanIconBtn.isSpinning = true
+                rescanTitleTv.text = "Сканирую систему..."
+                lifecycleScope.launch {
+                    val info = withContext(Dispatchers.IO) { SystemScanner.scanAndSave(this@SettingsActivity, prefs) }
+                    if (!isFinishing && !isDestroyed) {
+                        isRescanning = false
+                        rescanIconBtn.isSpinning = false
+                        rescanTitleTv.text = "Пересканировать систему"
+                        rescanSubTv?.text = info
+                        Toast.makeText(this@SettingsActivity, "Индекс системы обновлён", Toast.LENGTH_SHORT).show()
+                    }
                 }
             }
         }
+        val (rescanRow, rTitle, rSub) = makeActionRow(
+            title = "Пересканировать систему",
+            subtitle = "${RomAdapter.current.fullDescription} • рек.: ${RomAdapter.current.recommendedWindowMode.shortLabel}",
+            trailing = ""
+        ) { runRescan() }
+        rescanIconBtn = Md3eCircleIconButton(
+            this, pal, Md3eIcon.REFRESH, sizeDp = 34, bgColor = surfaceContainerHigh, iconColor = primaryColor
+        ).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(34), dp(34))
+            onButtonClick = { runRescan() }
+        }
+        rescanRow.addView(rescanIconBtn)
         rescanTitleTv = rTitle
         rescanSubTv = rSub
 
@@ -1058,12 +1071,7 @@ class SettingsActivity : AppCompatActivity() {
                 startActivity(Intent(this@SettingsActivity, EasterEggActivity::class.java))
             }
         }
-        val (authorRow, _, _) = makeActionRow(
-            title = "Автор — boogiebeexxx",
-            subtitle = "t.me/wybio",
-            trailing = "↗",
-            trailingColor = primaryColor
-        ) {
+        val openAuthorLink = {
             try {
                 startActivity(
                     Intent(Intent.ACTION_VIEW, Uri.parse("https://t.me/wybio")).apply {
@@ -1074,6 +1082,19 @@ class SettingsActivity : AppCompatActivity() {
                 Toast.makeText(this@SettingsActivity, "Не удалось открыть ссылку", Toast.LENGTH_SHORT).show()
             }
         }
+        val (authorRow, _, _) = makeActionRow(
+            title = "Автор — boogiebeexxx",
+            subtitle = "t.me/wybio",
+            trailing = ""
+        ) { openAuthorLink() }
+        authorRow.addView(
+            Md3eCircleIconButton(
+                this, pal, Md3eIcon.ARROW_UP_RIGHT, sizeDp = 34, bgColor = surfaceContainerHigh, iconColor = primaryColor
+            ).apply {
+                layoutParams = LinearLayout.LayoutParams(dp(34), dp(34))
+                onButtonClick = { openAuthorLink() }
+            }
+        )
         aboutGroup.addView(versionRow)
         aboutGroup.addView(authorRow)
         Md3eStyle.applySegmentedGroup(aboutGroup, surfaceContainer, density)
@@ -1531,30 +1552,19 @@ class SettingsActivity : AppCompatActivity() {
                     })
                     row.addView(col)
 
-                    val editBtn = LinearLayout(this).apply {
-                        gravity = Gravity.CENTER
-                        background = GradientDrawable().apply {
-                            shape = GradientDrawable.OVAL
-                            setColor(surfaceContainerHigh)
-                        }
+                    row.clipChildren = false
+                    row.clipToPadding = false
+                    val editBtn = Md3eCircleIconButton(
+                        this, pal, Md3eIcon.EDIT, sizeDp = 32, bgColor = surfaceContainerHigh, iconColor = onSurfaceVariant
+                    ).apply {
                         layoutParams = LinearLayout.LayoutParams(dp(32), dp(32)).apply { marginEnd = dp(5) }
-                        Md3eStyle.applySpringPress(this, 0.92f)
-                        setOnClickListener { openEditor(idx) }
-                        addView(ImageView(this@SettingsActivity).apply {
-                            setImageResource(R.drawable.ic_edit)
-                            setColorFilter(onSurfaceVariant)
-                            layoutParams = LinearLayout.LayoutParams(dp(15), dp(15))
-                        })
+                        onButtonClick = { openEditor(idx) }
                     }
-                    val delBtn = LinearLayout(this).apply {
-                        gravity = Gravity.CENTER
-                        background = GradientDrawable().apply {
-                            shape = GradientDrawable.OVAL
-                            setColor(surfaceContainerHigh)
-                        }
+                    val delBtn = Md3eCircleIconButton(
+                        this, pal, Md3eIcon.DELETE, sizeDp = 32, bgColor = surfaceContainerHigh, iconColor = onSurfaceVariant
+                    ).apply {
                         layoutParams = LinearLayout.LayoutParams(dp(32), dp(32))
-                        Md3eStyle.applySpringPress(this, 0.92f)
-                        setOnClickListener {
+                        onButtonClick = {
                             val next = prefs.getAgentScenarios().toMutableList()
                             if (idx in next.indices) {
                                 next.removeAt(idx)
@@ -1563,11 +1573,6 @@ class SettingsActivity : AppCompatActivity() {
                                 onUpdated()
                             }
                         }
-                        addView(ImageView(this@SettingsActivity).apply {
-                            setImageResource(R.drawable.ic_delete)
-                            setColorFilter(onSurfaceVariant)
-                            layoutParams = LinearLayout.LayoutParams(dp(15), dp(15))
-                        })
                     }
                     row.addView(editBtn)
                     row.addView(delBtn)
