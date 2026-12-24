@@ -117,7 +117,7 @@ object BackupManager {
 
         return JSONObject().apply {
             put("app", "Niobi")
-            put("version", 4)
+            put("version", 5)
             put("exportedAt", System.currentTimeMillis())
             put("includeApiKeys", includeApiKeys)
             put("settings", JSONObject().apply {
@@ -137,6 +137,38 @@ object BackupManager {
                 put("providerModels", providerModelsObj)
                 if (customArr.length() > 0) {
                     put("customEndpoints", customArr)
+                }
+                put("themePresetId", prefs.themePresetId)
+                put("amoledBlackBg", prefs.amoledBlackBg)
+                put("showAgentScenarios", prefs.showAgentScenarios)
+                val scenariosArr = JSONArray()
+                prefs.getAgentScenarios().forEach { sc ->
+                    scenariosArr.put(JSONObject().apply {
+                        put("l", sc.label)
+                        put("p", sc.prompt)
+                    })
+                }
+                put("agentScenarios", scenariosArr)
+                val pinnedObj = JSONObject()
+                AiProvider.values().forEach { p ->
+                    if (p == AiProvider.CUSTOM) return@forEach
+                    val pins = prefs.getPinnedModels(p)
+                    if (pins.isNotEmpty()) {
+                        val arr = JSONArray()
+                        pins.forEach { arr.put(it) }
+                        pinnedObj.put(p.id, arr)
+                    }
+                }
+                prefs.getCustomEndpoints().forEach { ep ->
+                    val pins = prefs.getPinnedModels(AiProvider.CUSTOM, ep.id)
+                    if (pins.isNotEmpty()) {
+                        val arr = JSONArray()
+                        pins.forEach { arr.put(it) }
+                        pinnedObj.put("custom:${ep.id}", arr)
+                    }
+                }
+                if (pinnedObj.length() > 0) {
+                    put("pinnedModels", pinnedObj)
                 }
             })
             put("userMemory", userMemory)
@@ -536,6 +568,51 @@ object BackupManager {
                     AiProvider.values().forEach { p ->
                         val pmVal = pm.optString(p.id, "").trim()
                         if (pmVal.isNotEmpty()) prefs.setProviderModel(p, pmVal)
+                    }
+                }
+                val themeId = s.optString("themePresetId", "").trim()
+                if (themeId.isNotEmpty()) {
+                    prefs.themePresetId = ThemePreset.fromId(themeId).id
+                }
+                if (s.has("amoledBlackBg")) {
+                    prefs.amoledBlackBg = s.optBoolean("amoledBlackBg", prefs.amoledBlackBg)
+                }
+                if (s.has("showAgentScenarios")) {
+                    prefs.showAgentScenarios = s.optBoolean("showAgentScenarios", prefs.showAgentScenarios)
+                }
+                if (s.has("agentScenarios")) {
+                    val scArr = s.optJSONArray("agentScenarios")
+                    if (scArr != null) {
+                        val importedScenarios = mutableListOf<AgentScenario>()
+                        for (i in 0 until scArr.length()) {
+                            val o = scArr.optJSONObject(i) ?: continue
+                            val lbl = o.optString("l", "").trim()
+                            val pr = o.optString("p", "")
+                            if (lbl.isNotEmpty() && pr.isNotBlank()) {
+                                importedScenarios.add(AgentScenario(lbl, pr))
+                            }
+                        }
+                        prefs.saveAgentScenarios(importedScenarios)
+                    }
+                }
+                s.optJSONObject("pinnedModels")?.let { pinsObj ->
+                    val keysIt = pinsObj.keys()
+                    while (keysIt.hasNext()) {
+                        val k = keysIt.next()
+                        val arr = pinsObj.optJSONArray(k) ?: continue
+                        val list = mutableListOf<String>()
+                        for (i in 0 until arr.length()) {
+                            val m = arr.optString(i, "").trim()
+                            if (m.isNotEmpty()) list.add(m)
+                        }
+                        if (k.startsWith("custom:")) {
+                            val cid = k.removePrefix("custom:")
+                            if (cid.isNotEmpty()) prefs.setPinnedModels(AiProvider.CUSTOM, list, cid)
+                        } else {
+                            AiProvider.values().firstOrNull { it.id == k }?.let { prov ->
+                                prefs.setPinnedModels(prov, list)
+                            }
+                        }
                     }
                 }
                 parts.add("настройки")

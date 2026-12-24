@@ -987,6 +987,11 @@ class SettingsActivity : AppCompatActivity() {
             visualEffectsSwitch.isChecked = prefs.agentVisualEffectsEnabled
             onResumeSyncProviders?.invoke()
             updateApiKeysSummary()
+            val curSig = DynamicTheme.getThemeSignature(this)
+            val expectedSig = "${selectedThemePreset.id}|${amoledSwitch.isChecked}"
+            if (curSig != expectedSig) {
+                recreate()
+            }
         }
 
         val saveAction = {
