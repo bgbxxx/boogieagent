@@ -30,11 +30,25 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
 object UpdateChecker {
-    private const val RELEASES_API = "https://api.github.com/repos/bgbxxx/boogieagent/releases/latest"
+    private const val REPO_SLUG = "bgbxxx/boogieagent"
+    private const val RELEASES_API = "https://api.github.com/repos/$REPO_SLUG/releases/latest"
+    private const val RELEASES_WEB_LATEST = "https://github.com/$REPO_SLUG/releases/latest"
+    private const val RELEASES_WEB_ASSETS_PREFIX = "https://github.com/$REPO_SLUG/releases/expanded_assets/"
     private const val PREFS_NAME = "niobi_updater_prefs"
     private const val KEY_LAST_SEEN_VERSION = "last_seen_version"
     private const val KEY_LAST_AUTO_CHECK_MS = "last_auto_check_ms"
+    private const val KEY_CACHED_ETAG = "cached_release_etag"
+    private const val KEY_CACHED_JSON = "cached_release_json"
     private const val AUTO_CHECK_COOLDOWN_MS = 6L * 60L * 60L * 1000L
+
+    private data class ReleaseInfo(
+        val tag: String,
+        val title: String,
+        val notes: String,
+        val htmlUrl: String,
+        val apkUrl: String,
+        val apkName: String
+    )
 
     @Volatile
     private var isDownloading = false
@@ -117,83 +131,235 @@ object UpdateChecker {
     fun checkAndShow(activity: AppCompatActivity, onDone: (() -> Unit)? = null) =
         checkAndShow(activity = activity, silent = false, onDone = onDone)
 
+    private fun parseApiReleaseJson(bodyStr: String): ReleaseInfo? {
+        return try {
+            val json = JSONObject(bodyStr)
+            val tag = json.optString("tag_name", "").trim()
+            val title = json.optString("name", "").trim().ifEmpty { tag }
+            val notes = json.optString("body", "").trim()
+            val htmlUrl = json.optString("html_url", "https://github.com/$REPO_SLUG/releases").trim()
+
+            var apkUrl = ""
+            var apkName = "Niobi_update.apk"
+            val assets = json.optJSONArray("assets")
+            if (assets != null) {
+                for (i in 0 until assets.length()) {
+                    val a = assets.optJSONObject(i) ?: continue
+                    val name = a.optString("name", "").trim()
+                    if (name.endsWith(".apk", ignoreCase = true)) {
+                        apkUrl = a.optString("browser_download_url", "").trim()
+                        if (name.isNotEmpty()) apkName = name
+                        break
+                    }
+                }
+            }
+            if (tag.isEmpty() && title.isEmpty() && apkUrl.isEmpty()) null
+            else ReleaseInfo(tag, title, notes, htmlUrl, apkUrl, apkName)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun htmlToPlainText(rawHtml: String): String {
+        if (rawHtml.isBlank()) return ""
+        val pre = rawHtml
+            .replace(Regex("<li[^>]*>", RegexOption.IGNORE_CASE), "• ")
+            .replace(Regex("</li>", RegexOption.IGNORE_CASE), "\n")
+            .replace(Regex("<br\\s*/?>", RegexOption.IGNORE_CASE), "\n")
+            .replace(Regex("</(?:p|div|h[1-6]|tr)>", RegexOption.IGNORE_CASE), "\n")
+        val spanned = android.text.Html.fromHtml(pre, android.text.Html.FROM_HTML_MODE_LEGACY).toString()
+        return spanned
+            .replace('\u00A0', ' ')
+            .replace(Regex("[ \\t]+\\n"), "\n")
+            .replace(Regex("\\n{3,}"), "\n\n")
+            .trim()
+    }
+
+    private fun extractApkLinkFromHtml(html: String): Pair<String, String>? {
+        val m = Regex(
+            """href=["'](/[^"']*/releases/download/[^"']+\.apk)["']""",
+            RegexOption.IGNORE_CASE
+        ).find(html) ?: return null
+        val rel = m.groupValues[1].replace("&amp;", "&")
+        val fullUrl = if (rel.startsWith("http", ignoreCase = true)) rel else "https://github.com$rel"
+        val fileName = Uri.decode(rel.substringAfterLast('/')).ifBlank { "Niobi_update.apk" }
+        return fullUrl to fileName
+    }
+
+    private fun fetchLatestReleaseViaWeb(): ReleaseInfo? {
+        val pageReq = Request.Builder()
+            .url(RELEASES_WEB_LATEST)
+            .header("Accept", "text/html,application/xhtml+xml")
+            .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0 Mobile Safari/537.36")
+            .get()
+            .build()
+
+        val (finalUrl, html) = downloadClient.newCall(pageReq).execute().use { resp ->
+            if (!resp.isSuccessful) return null
+            val body = resp.body?.string().orEmpty()
+            if (body.isBlank()) return null
+            resp.request.url.toString() to body
+        }
+
+        val tagFromUrl = if (finalUrl.contains("/releases/tag/")) {
+            Uri.decode(finalUrl.substringAfter("/releases/tag/").substringBefore('?').substringBefore('#').trim())
+        } else {
+            ""
+        }
+
+        val h1Match = Regex("""<h1[^>]*>([\s\S]*?)</h1>""", RegexOption.IGNORE_CASE).find(html)
+        val rawTitle = h1Match?.groupValues?.getOrNull(1)?.let { htmlToPlainText(it) }.orEmpty()
+            .ifBlank {
+                val tMatch = Regex("""<title>([\s\S]*?)</title>""", RegexOption.IGNORE_CASE).find(html)
+                val t = tMatch?.groupValues?.getOrNull(1)?.let { htmlToPlainText(it) }.orEmpty()
+                t.removePrefix("Release ").substringBefore(" · ").trim()
+            }
+        val tag = tagFromUrl.ifEmpty { rawTitle }
+        val title = rawTitle.ifEmpty { tag }
+
+        val notesMatch = Regex(
+            """<div[^>]*class="[^"]*markdown-body[^"]*"[^>]*>([\s\S]*?)</div>""",
+            RegexOption.IGNORE_CASE
+        ).find(html)
+        val notes = notesMatch?.groupValues?.getOrNull(1)?.let { htmlToPlainText(it) }.orEmpty()
+
+        var apkPair = extractApkLinkFromHtml(html)
+        if (apkPair == null && tag.isNotEmpty()) {
+            val assetsUrl = RELEASES_WEB_ASSETS_PREFIX + Uri.encode(tag)
+            val assetsReq = Request.Builder()
+                .url(assetsUrl)
+                .header("Accept", "text/html")
+                .header("X-Requested-With", "XMLHttpRequest")
+                .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0 Mobile Safari/537.36")
+                .get()
+                .build()
+            try {
+                downloadClient.newCall(assetsReq).execute().use { aResp ->
+                    if (aResp.isSuccessful) {
+                        apkPair = extractApkLinkFromHtml(aResp.body?.string().orEmpty())
+                    }
+                }
+            } catch (_: Exception) {}
+        }
+
+        if (tag.isEmpty() && title.isEmpty() && apkPair == null) return null
+        return ReleaseInfo(
+            tag = tag,
+            title = title,
+            notes = notes,
+            htmlUrl = finalUrl.ifBlank { "https://github.com/$REPO_SLUG/releases" },
+            apkUrl = apkPair?.first.orEmpty(),
+            apkName = apkPair?.second ?: "Niobi_update.apk"
+        )
+    }
+
     private fun checkAndShow(activity: AppCompatActivity, silent: Boolean, onDone: (() -> Unit)? = null) {
+        val appCtx = activity.applicationContext
         Thread {
             try {
-                val req = Request.Builder()
-                    .url(RELEASES_API)
-                    .header("Accept", "application/vnd.github+json")
-                    .header("User-Agent", "Niobi-Android/${BuildConfig.VERSION_NAME}")
-                    .get()
-                    .build()
+                val sp = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                val cachedEtag = sp.getString(KEY_CACHED_ETAG, "").orEmpty().trim()
+                val cachedJson = sp.getString(KEY_CACHED_JSON, "").orEmpty()
 
-                apiClient.newCall(req).execute().use { resp ->
-                    val bodyStr = resp.body?.string().orEmpty()
-                    if (!resp.isSuccessful || bodyStr.isBlank()) {
-                        activity.runOnUiThread {
-                            if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
-                            onDone?.invoke()
-                            if (!silent) {
-                                Toast.makeText(activity, "Не удалось проверить обновления (HTTP ${resp.code})", Toast.LENGTH_SHORT).show()
-                            }
-                        }
-                        return@use
+                var release: ReleaseInfo? = null
+                var lastHttpCode = 0
+                var apiException: Exception? = null
+
+                try {
+                    val reqBuilder = Request.Builder()
+                        .url(RELEASES_API)
+                        .header("Accept", "application/vnd.github+json")
+                        .header("X-GitHub-Api-Version", "2022-11-28")
+                        .header("User-Agent", "Niobi-Android/${BuildConfig.VERSION_NAME}")
+                    if (cachedEtag.isNotEmpty() && cachedJson.isNotBlank()) {
+                        reqBuilder.header("If-None-Match", cachedEtag)
                     }
-
-                    val json = JSONObject(bodyStr)
-                    val tag = json.optString("tag_name", "").trim()
-                    val title = json.optString("name", "").trim().ifEmpty { tag }
-                    val notes = json.optString("body", "").trim()
-                    val htmlUrl = json.optString("html_url", "https://github.com/bgbxxx/boogieagent/releases").trim()
-
-                    var apkUrl = ""
-                    var apkName = "Niobi_update.apk"
-                    val assets = json.optJSONArray("assets")
-                    if (assets != null) {
-                        for (i in 0 until assets.length()) {
-                            val a = assets.optJSONObject(i) ?: continue
-                            val name = a.optString("name", "").trim()
-                            if (name.endsWith(".apk", ignoreCase = true)) {
-                                apkUrl = a.optString("browser_download_url", "").trim()
-                                if (name.isNotEmpty()) apkName = name
-                                break
+                    apiClient.newCall(reqBuilder.get().build()).execute().use { resp ->
+                        lastHttpCode = resp.code
+                        when {
+                            resp.code == 304 && cachedJson.isNotBlank() -> {
+                                release = parseApiReleaseJson(cachedJson)
+                            }
+                            resp.isSuccessful -> {
+                                val bodyStr = resp.body?.string().orEmpty()
+                                val parsed = parseApiReleaseJson(bodyStr)
+                                if (parsed != null) {
+                                    release = parsed
+                                    val newEtag = resp.header("ETag").orEmpty().trim()
+                                    sp.edit()
+                                        .putString(KEY_CACHED_JSON, bodyStr)
+                                        .putString(KEY_CACHED_ETAG, newEtag)
+                                        .apply()
+                                }
                             }
                         }
                     }
+                } catch (e: Exception) {
+                    apiException = e
+                }
 
-                    val currentVer = BuildConfig.VERSION_NAME.trim()
-                    val currentNorm = currentVer.removePrefix("v")
-                    val currentCore = currentNorm.substringBefore("-")
-                    val commitHash = Regex("""[.\-]([0-9a-f]{7})(?:-|$)""", RegexOption.IGNORE_CASE)
-                        .find(currentNorm)?.groupValues?.getOrNull(1).orEmpty()
-                    val combinedRemote = "$tag $title $notes"
-                    val remoteHash = Regex("""(?:коммита\s+|\()([0-9a-f]{7})(?:\)|\b)""", RegexOption.IGNORE_CASE)
-                        .find(combinedRemote)?.groupValues?.getOrNull(1).orEmpty()
-                    val isSame = when {
-                        commitHash.isNotEmpty() && remoteHash.isNotEmpty() ->
-                            commitHash.equals(remoteHash, ignoreCase = true)
-                        commitHash.isNotEmpty() ->
-                            combinedRemote.contains(commitHash, ignoreCase = true)
-                        else ->
-                            (currentCore.isNotEmpty() && combinedRemote.contains(currentCore, ignoreCase = true)) ||
-                                (tag.isNotEmpty() && !tag.equals("latest", ignoreCase = true) && currentVer.contains(tag.removePrefix("v"), ignoreCase = true))
+                // Фоллбэк на обычный веб-релиз github.com (без API-лимита 60 req/час на общий IP / VPN)
+                if (release == null) {
+                    release = try {
+                        fetchLatestReleaseViaWeb()
+                    } catch (e: Exception) {
+                        if (apiException == null) apiException = e
+                        null
                     }
+                }
 
+                val info = release
+                if (info == null) {
                     activity.runOnUiThread {
                         if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
                         onDone?.invoke()
-                        if (silent && isSame) return@runOnUiThread
-                        showResultDialog(
-                            activity = activity,
-                            currentVer = currentVer,
-                            latestTitle = title.ifEmpty { "Последний релиз" },
-                            notes = notes,
-                            apkUrl = apkUrl,
-                            apkFileName = apkName,
-                            htmlUrl = htmlUrl,
-                            isUpToDate = isSame
-                        )
+                        if (!silent) {
+                            val errMsg = when {
+                                lastHttpCode == 403 || lastHttpCode == 429 ->
+                                    "GitHub временно ограничил запросы с этого IP (HTTP $lastHttpCode) — попробуй сменить узел VPN"
+                                lastHttpCode > 0 ->
+                                    "Не удалось проверить обновления (HTTP $lastHttpCode)"
+                                else ->
+                                    "Ошибка сети: ${apiException?.message ?: "нет связи с GitHub"}"
+                            }
+                            Toast.makeText(activity, errMsg, Toast.LENGTH_LONG).show()
+                        }
                     }
+                    return@Thread
+                }
+
+                val currentVer = BuildConfig.VERSION_NAME.trim()
+                val currentNorm = currentVer.removePrefix("v")
+                val currentCore = currentNorm.substringBefore("-")
+                val commitHash = Regex("""[.\-]([0-9a-f]{7})(?:-|$)""", RegexOption.IGNORE_CASE)
+                    .find(currentNorm)?.groupValues?.getOrNull(1).orEmpty()
+                val combinedRemote = "${info.tag} ${info.title} ${info.notes}"
+                val remoteHash = Regex("""(?:коммита\s+|\(|v\d+\.\d+\.)([0-9a-f]{7})(?:\)|\b)""", RegexOption.IGNORE_CASE)
+                    .find(combinedRemote)?.groupValues?.getOrNull(1).orEmpty()
+                val isSame = when {
+                    commitHash.isNotEmpty() && remoteHash.isNotEmpty() ->
+                        commitHash.equals(remoteHash, ignoreCase = true)
+                    commitHash.isNotEmpty() ->
+                        combinedRemote.contains(commitHash, ignoreCase = true)
+                    else ->
+                        (currentCore.isNotEmpty() && combinedRemote.contains(currentCore, ignoreCase = true)) ||
+                            (info.tag.isNotEmpty() && !info.tag.equals("latest", ignoreCase = true) && currentVer.contains(info.tag.removePrefix("v"), ignoreCase = true))
+                }
+
+                activity.runOnUiThread {
+                    if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
+                    onDone?.invoke()
+                    if (silent && isSame) return@runOnUiThread
+                    showResultDialog(
+                        activity = activity,
+                        currentVer = currentVer,
+                        latestTitle = info.title.ifEmpty { "Последний релиз" },
+                        notes = info.notes,
+                        apkUrl = info.apkUrl,
+                        apkFileName = info.apkName,
+                        htmlUrl = info.htmlUrl,
+                        isUpToDate = isSame
+                    )
                 }
             } catch (e: Exception) {
                 activity.runOnUiThread {
