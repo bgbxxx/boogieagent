@@ -163,11 +163,20 @@ object AssistBackgroundManager {
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                     WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
                     WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                    WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS,
                 PixelFormat.TRANSLUCENT
             ).apply {
                 gravity = Gravity.TOP or Gravity.START
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                x = 0
+                y = 0
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    setFitInsetsTypes(0)
+                    setFitInsetsSides(0)
+                    setFitInsetsIgnoringVisibility(true)
+                    layoutInDisplayCutoutMode =
+                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                     layoutInDisplayCutoutMode =
                         WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
                 }
@@ -333,8 +342,15 @@ object AssistBackgroundManager {
 
         override fun onAttachedToWindow() {
             super.onAttachedToWindow()
+            requestApplyInsets()
             if (width > 0 && height > 0) rebuildPerimeter(width, height)
             if (phase != Phase.DONE) startLoop()
+        }
+
+        override fun onApplyWindowInsets(insets: android.view.WindowInsets): android.view.WindowInsets {
+            val res = super.onApplyWindowInsets(insets)
+            if (width > 0 && height > 0) rebuildPerimeter(width, height)
+            return res
         }
 
         override fun onDetachedFromWindow() {
@@ -342,29 +358,33 @@ object AssistBackgroundManager {
             super.onDetachedFromWindow()
         }
 
+        private fun cornerRadiusPx(position: Int, fallbackPx: Float): Float {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                try {
+                    val rc = rootWindowInsets?.getRoundedCorner(position)
+                    if (rc != null && rc.radius > 0) {
+                        return rc.radius.toFloat().coerceIn(12f * d, 56f * d)
+                    }
+                } catch (_: Exception) {}
+            }
+            return fallbackPx
+        }
+
         private fun rebuildPerimeter(w: Int, h: Int) {
             if (w <= 0 || h <= 0) return
             lastW = w
             lastH = h
-            var cornerR = 36f * d
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                try {
-                    val rc = rootWindowInsets?.getRoundedCorner(RoundedCorner.POSITION_TOP_LEFT)
-                    if (rc != null && rc.radius > 0) {
-                        cornerR = rc.radius.toFloat().coerceIn(16f * d, 56f * d)
-                    }
-                } catch (_: Exception) {}
-            }
-            val inset = 2.2f * d
-            val r = (cornerR - inset).coerceAtLeast(12f * d)
+            val inset = 1.5f * d
+            val fallbackR = 34f * d
+            val tl = (cornerRadiusPx(RoundedCorner.POSITION_TOP_LEFT, fallbackR) - inset).coerceAtLeast(10f * d)
+            val tr = (cornerRadiusPx(RoundedCorner.POSITION_TOP_RIGHT, fallbackR) - inset).coerceAtLeast(10f * d)
+            val br = (cornerRadiusPx(RoundedCorner.POSITION_BOTTOM_RIGHT, fallbackR) - inset).coerceAtLeast(10f * d)
+            val bl = (cornerRadiusPx(RoundedCorner.POSITION_BOTTOM_LEFT, fallbackR) - inset).coerceAtLeast(10f * d)
+            val radii = floatArrayOf(tl, tl, tr, tr, br, br, bl, bl)
             perimeterPath.rewind()
             perimeterPath.addRoundRect(
-                inset,
-                inset,
-                w - inset,
-                h - inset,
-                r,
-                r,
+                android.graphics.RectF(inset, inset, w - inset, h - inset),
+                radii,
                 Path.Direction.CW
             )
             pathMeasure.setPath(perimeterPath, false)
