@@ -101,8 +101,8 @@ class RightDrawerController(
             orientation = LinearLayout.VERTICAL
             fitsSystemWindows = true
             isClickable = true
-            clipChildren = false
-            clipToPadding = false
+            clipChildren = true
+            clipToPadding = true
             setPadding(dp(14), dp(18), dp(14), dp(14))
             background = GradientDrawable().apply {
                 setColor(pal.bgSurface)
@@ -189,7 +189,8 @@ class RightDrawerController(
                 0,
                 1f
             )
-            clipChildren = false
+            clipChildren = true
+            clipToPadding = true
         }
         logsPage = buildLogsPage()
         contextPage = buildContextPage()
@@ -207,8 +208,8 @@ class RightDrawerController(
     private fun buildLogsPage(): LinearLayout {
         val page = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            clipChildren = false
-            clipToPadding = false
+            clipChildren = true
+            clipToPadding = true
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
@@ -243,7 +244,7 @@ class RightDrawerController(
             gravity = Gravity.CENTER_VERTICAL
             clipChildren = false
             clipToPadding = false
-            setPadding(dp(2), 0, dp(2), dp(8))
+            setPadding(dp(2), dp(3), dp(4), dp(8))
         }
         logCountTv = TextView(activity).apply {
             text = "0 соб."
@@ -293,10 +294,14 @@ class RightDrawerController(
 
         val scroll = ScrollView(activity).apply {
             isVerticalScrollBarEnabled = false
-            background = GradientDrawable().apply {
-                setColor(pal.surfaceContainer)
-                cornerRadius = dp(20).toFloat()
+            clipChildren = true
+            clipToPadding = true
+            outlineProvider = object : ViewOutlineProvider() {
+                override fun getOutline(view: View, outline: Outline) {
+                    outline.setRoundRect(0, 0, view.width, view.height, dp(18).toFloat())
+                }
             }
+            clipToOutline = true
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 0,
@@ -305,7 +310,7 @@ class RightDrawerController(
         }
         val box = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(8), dp(8), dp(8), dp(8))
+            setPadding(0, 0, 0, dp(8))
         }
         scroll.addView(box)
         logsScroll = scroll
@@ -317,6 +322,8 @@ class RightDrawerController(
     private fun buildContextPage(): ScrollView {
         val scroll = ScrollView(activity).apply {
             isVerticalScrollBarEnabled = false
+            clipChildren = true
+            clipToPadding = true
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
@@ -334,8 +341,8 @@ class RightDrawerController(
     private fun buildControlsPage(density: Float): ScrollView {
         val scroll = ScrollView(activity).apply {
             isVerticalScrollBarEnabled = false
-            clipChildren = false
-            clipToPadding = false
+            clipChildren = true
+            clipToPadding = true
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
@@ -343,8 +350,8 @@ class RightDrawerController(
         }
         val box = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            clipChildren = false
-            clipToPadding = false
+            clipChildren = true
+            clipToPadding = true
             setPadding(0, 0, 0, dp(12))
         }
 
@@ -639,17 +646,12 @@ class RightDrawerController(
 
         box.removeAllViews()
         if (events.isEmpty()) {
-            box.addView(TextView(activity).apply {
-                text = if (logFilter == NiobiLogTag.ALL) {
-                    "Лента пока пуста.\nОтправь запрос в чат или запусти агента — все шаги, API-ответы, поиск и фолбэки появятся здесь в реальном времени."
-                } else {
-                    "Событий с фильтром «${logFilter.label}» пока нет."
-                }
-                textSize = 12.2f
-                setTextColor(pal.onSurfaceVariant)
-                setLineSpacing(dp(2).toFloat(), 1.1f)
-                setPadding(dp(10), dp(18), dp(10), dp(18))
-            })
+            val emptyTxt = if (logFilter == NiobiLogTag.ALL) {
+                "Лента пока пуста.\nОтправь запрос в чат или запусти агента — все шаги, API-ответы, поиск и фолбэки появятся здесь в реальном времени."
+            } else {
+                "Событий с фильтром «${logFilter.label}» пока нет."
+            }
+            box.addView(makeInfoCard(emptyTxt))
             return
         }
 
@@ -661,23 +663,23 @@ class RightDrawerController(
 
             val row = LinearLayout(activity).apply {
                 orientation = LinearLayout.VERTICAL
-                setPadding(dp(9), dp(7), dp(9), dp(7))
+                setPadding(dp(11), dp(8), dp(11), dp(8))
                 background = Md3eStyle.segmentedDrawable(
                     bgColor = if (ev.tag == NiobiLogTag.ERR) {
-                        Md3eStyle.blendColors(pal.surfaceContainerHigh, pal.errorContainer, 0.32f)
+                        Md3eStyle.blendColors(pal.surfaceContainer, pal.errorContainer, 0.42f)
                     } else {
-                        pal.surfaceContainerHigh
+                        pal.surfaceContainer
                     },
                     index = idx,
                     count = total,
                     density = density,
-                    outerDp = 14f,
-                    innerDp = 4f
+                    outerDp = 18f,
+                    innerDp = 5f
                 )
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { bottomMargin = if (idx < total - 1) dp(2) else 0 }
+                ).apply { bottomMargin = if (idx < total - 1) dp(3) else 0 }
                 setOnClickListener {
                     if (ev.id in expandedEventIds) expandedEventIds.remove(ev.id) else expandedEventIds.add(ev.id)
                     renderLogs(forceScroll = false)
