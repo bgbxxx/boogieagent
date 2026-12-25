@@ -466,6 +466,59 @@ class PrefsManager(context: Context) {
         get() = prefs.getBoolean("amoled_black_bg", false)
         set(value) = prefs.edit().putBoolean("amoled_black_bg", value).apply()
 
+    var assistCometEnabled: Boolean
+        get() = prefs.getBoolean("assist_comet_enabled", true)
+        set(value) = prefs.edit().putBoolean("assist_comet_enabled", value).apply()
+
+    var assistCometClockwise: Boolean
+        get() = prefs.getBoolean("assist_comet_clockwise", true)
+        set(value) = prefs.edit().putBoolean("assist_comet_clockwise", value).apply()
+
+    var assistCometSpeedMode: String
+        get() = prefs.getString("assist_comet_speed_mode", "angular")
+            ?.takeIf { it == "angular" || it == "linear" } ?: "angular"
+        set(value) {
+            val clean = if (value == "linear") "linear" else "angular"
+            prefs.edit().putString("assist_comet_speed_mode", clean).apply()
+        }
+
+    var assistCometSpeed: Float
+        get() = prefs.getFloat("assist_comet_speed", 0.30f).coerceIn(0.12f, 0.90f)
+        set(value) = prefs.edit().putFloat("assist_comet_speed", value.coerceIn(0.12f, 0.90f)).apply()
+
+    var assistCometThicknessDp: Float
+        get() = prefs.getFloat("assist_comet_thickness_dp", 3.0f).coerceIn(1.5f, 6.5f)
+        set(value) = prefs.edit().putFloat("assist_comet_thickness_dp", value.coerceIn(1.5f, 6.5f)).apply()
+
+    var assistCometTailFraction: Float
+        get() = prefs.getFloat("assist_comet_tail_fraction", 0.26f).coerceIn(0.10f, 0.60f)
+        set(value) = prefs.edit().putFloat("assist_comet_tail_fraction", value.coerceIn(0.10f, 0.60f)).apply()
+
+    var assistCometFlashSpeed: Float
+        get() = prefs.getFloat("assist_comet_flash_speed", 1.0f).coerceIn(0.40f, 2.20f)
+        set(value) = prefs.edit().putFloat("assist_comet_flash_speed", value.coerceIn(0.40f, 2.20f)).apply()
+
+    var assistCometGlowEnabled: Boolean
+        get() = prefs.getBoolean("assist_comet_glow_enabled", true)
+        set(value) = prefs.edit().putBoolean("assist_comet_glow_enabled", value).apply()
+
+    var assistCometPulseEnabled: Boolean
+        get() = prefs.getBoolean("assist_comet_pulse_enabled", true)
+        set(value) = prefs.edit().putBoolean("assist_comet_pulse_enabled", value).apply()
+
+    fun resetAssistCometSettings() {
+        prefs.edit()
+            .putBoolean("assist_comet_clockwise", true)
+            .putString("assist_comet_speed_mode", "angular")
+            .putFloat("assist_comet_speed", 0.30f)
+            .putFloat("assist_comet_thickness_dp", 3.0f)
+            .putFloat("assist_comet_tail_fraction", 0.26f)
+            .putFloat("assist_comet_flash_speed", 1.0f)
+            .putBoolean("assist_comet_glow_enabled", true)
+            .putBoolean("assist_comet_pulse_enabled", true)
+            .apply()
+    }
+
     var showAgentScenarios: Boolean
         get() = prefs.getBoolean(KEY_SHOW_AGENT_SCENARIOS, true)
         set(value) = prefs.edit().putBoolean(KEY_SHOW_AGENT_SCENARIOS, value).apply()

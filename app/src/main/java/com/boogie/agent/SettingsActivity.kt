@@ -31,7 +31,10 @@ import java.util.Locale
 class SettingsActivity : AppCompatActivity() {
 
     private var apiKeysSummaryTv: TextView? = null
+    private var appearanceSummaryTv: TextView? = null
+    private var appliedThemeSignature: String = ""
     private var onResumeSyncProviders: (() -> Unit)? = null
+    private var flushPendingTextInputs: (() -> Unit)? = null
     private var saveDraftState: ((Bundle) -> Unit)? = null
 
     private lateinit var prefs: PrefsManager
@@ -122,6 +125,7 @@ class SettingsActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         supportActionBar?.hide()
 
+        appliedThemeSignature = DynamicTheme.getThemeSignature(this)
         pal = DynamicTheme.getPalette(this)
         bgSurface = pal.bgSurface
         surfaceContainer = pal.surfaceContainer
@@ -190,15 +194,8 @@ class SettingsActivity : AppCompatActivity() {
             setTextColor(primaryColor)
         })
 
-        var onSaveClick: (() -> Unit)? = null
-
-        val topSaveBtn = createPillButton("Сохранить", primaryColor, onPrimaryColor).apply {
-            setOnClickListener { onSaveClick?.invoke() }
-        }
-
         topBar.addView(backBtn)
         topBar.addView(titleCol)
-        topBar.addView(topSaveBtn)
 
         val scroll = ElasticScrollView(this).apply {
             isVerticalScrollBarEnabled = false
@@ -360,7 +357,9 @@ class SettingsActivity : AppCompatActivity() {
             }
         }
 
-        // 1. Поведение (сегментированные плитки + плоские MD3E тумблеры)
+        var isSyncingUi = false
+
+        // 1. Поведение (сегментированные плитки + плоские MD3E тумблеры, всё применяется сразу)
         content.addView(Md3eStyle.makeSectionHeader(this, "Поведение", pal, topMarginDp = 4))
         val behaviorGroup = makeSegmentGroup()
         val autoSendSwitch = Md3eSwitchRow(
@@ -368,13 +367,17 @@ class SettingsActivity : AppCompatActivity() {
             "Отправлять сообщения без подтверждения",
             prefs.autoSendMessages,
             subtitle = "Сразу жмёт «Отправить» после ввода текста в чате"
-        )
+        ).apply {
+            setOnCheckedChangeListener { _, checked -> prefs.autoSendMessages = checked }
+        }
         val hideWaitsSwitch = Md3eSwitchRow(
             this, pal,
             "Скрывать ожидания в отчёте",
             prefs.hideWaitsInReport,
             subtitle = "Не засоряет лог шагов паузами ожидания"
-        )
+        ).apply {
+            setOnCheckedChangeListener { _, checked -> prefs.hideWaitsInReport = checked }
+        }
         val showScenariosSwitch = Md3eSwitchRow(
             this, pal,
             "Показывать быстрые сценарии",
@@ -406,59 +409,20 @@ class SettingsActivity : AppCompatActivity() {
         Md3eStyle.applySegmentedGroup(behaviorGroup, surfaceContainer, density)
         content.addView(behaviorGroup)
 
-        // 1.5. Оформление (выбор цветовой схемы + чистый чёрный AMOLED)
-        content.addView(Md3eStyle.makeSectionHeader(this, "Оформление", pal))
-        var selectedThemePreset = ThemePreset.fromId(prefs.themePresetId)
-        val themeScroll = HorizontalScrollView(this).apply {
-            isHorizontalScrollBarEnabled = false
-            isFillViewport = true
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            )
+        // 1.5. Оформление и эффекты (отдельный экран без повторов)
+        content.addView(Md3eStyle.makeSectionHeader(this, "Оформление и эффекты", pal))
+        val appearanceGroup = makeSegmentGroup()
+        val (appearanceNavRow, _, appSubTv) = makeActionRow(
+            title = "Оформление, эффекты и комета",
+            subtitle = formatAppearanceSummary(),
+            trailing = "›"
+        ) {
+            startActivity(Intent(this@SettingsActivity, AppearanceActivity::class.java))
         }
-        val themeGroup = Md3eConnectedGroup(this, pal, fillWidth = false, buttonHeightDp = 42, textSizeSp = 13f)
-        val themeDescTv = makeCaption(selectedThemePreset.description, topDp = 6, bottomDp = 8)
-        themeGroup.setItems(
-            ThemePreset.values().map { Md3eConnectedGroup.SegmentItem(it.id, it.label) },
-            initialSelectedId = selectedThemePreset.id
-        )
-        themeGroup.onItemSelected = { id, _ ->
-            val next = ThemePreset.fromId(id)
-            if (next != selectedThemePreset) {
-                selectedThemePreset = next
-                prefs.themePresetId = next.id
-                themeDescTv.text = next.description
-                scroll.postDelayed({
-                    if (!isFinishing && !isDestroyed) {
-                        recreate()
-                    }
-                }, 170L)
-            }
-        }
-        themeScroll.addView(themeGroup)
-        content.addView(themeScroll)
-        content.addView(themeDescTv)
-
-        val themeOptionsGroup = makeSegmentGroup()
-        val amoledSwitch = Md3eSwitchRow(
-            this, pal,
-            "Чистый чёрный фон (AMOLED)",
-            prefs.amoledBlackBg,
-            subtitle = "Глубокий #000000 фон для экономии OLED-экрана"
-        ).apply {
-            setOnCheckedChangeListener { _, checked ->
-                prefs.amoledBlackBg = checked
-                scroll.postDelayed({
-                    if (!isFinishing && !isDestroyed) {
-                        recreate()
-                    }
-                }, 190L)
-            }
-        }
-        themeOptionsGroup.addView(amoledSwitch)
-        Md3eStyle.applySegmentedGroup(themeOptionsGroup, surfaceContainer, density)
-        content.addView(themeOptionsGroup)
+        appearanceSummaryTv = appSubTv
+        appearanceGroup.addView(appearanceNavRow)
+        Md3eStyle.applySegmentedGroup(appearanceGroup, surfaceContainer, density)
+        content.addView(appearanceGroup)
 
         // 2. Режим открытия приложений (горизонтальная Connected Button Group)
         content.addView(Md3eStyle.makeSectionHeader(this, "Режим открытия приложений", pal))
@@ -483,6 +447,10 @@ class SettingsActivity : AppCompatActivity() {
         )
         winGroup.onItemSelected = { id, _ ->
             selectedWinMode = WindowMode.fromId(id)
+            prefs.windowModeId = selectedWinMode.id
+            AgentState.windowMode = selectedWinMode
+            AgentAccessibilityService.instance?.onWindowModeChanged(selectedWinMode)
+            OverlayService.instance?.refreshWindowModeButton()
             refreshWinDesc()
         }
         winScroll.addView(winGroup)
@@ -570,7 +538,11 @@ class SettingsActivity : AppCompatActivity() {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
             override fun afterTextChanged(s: Editable?) {
-                refreshModelChips(s?.toString() ?: "", animate = true)
+                val txt = s?.toString().orEmpty()
+                refreshModelChips(txt, animate = true)
+                if (!isSyncingUi && txt.trim().isNotEmpty()) {
+                    prefs.setProviderModel(prefs.activeProvider, txt.trim())
+                }
             }
         })
         rebuildProviderPresets(prefs.activeProvider)
@@ -712,6 +684,7 @@ class SettingsActivity : AppCompatActivity() {
         )
         thinkGroup.onItemSelected = { modeId, _ ->
             selectedThinkingMode = modeId
+            prefs.thinkingMode = modeId
             refreshThinkingDesc()
         }
         refreshThinkingDesc()
@@ -802,20 +775,52 @@ class SettingsActivity : AppCompatActivity() {
         content.addView(keysGroup)
         updateApiKeysSummary()
 
-        onResumeSyncProviders = {
-            selectedModelMode = prefs.modelSelectionMode.takeIf { it in listOf("auto", "manual") } ?: "auto"
-            modelInput.setText(prefs.getProviderModel(prefs.activeProvider))
-            rebuildProviderPresets(prefs.activeProvider)
-            refreshModelModeUi()
-            refreshScannedCountBtn()
-            autoSwitchProviderRow.isChecked = prefs.autoSwitchProvider
-            refreshAutoProviderChips()
-        }
-
-        // 5. Память агента
+        // 5. Память агента (автосохранение при редактировании)
         content.addView(Md3eStyle.makeSectionHeader(this, "Память агента о тебе", pal))
         val memInput = makeStyledEdit("Опиши себя, контакты и предпочтения...", prefs.userMemory, 5, 11)
+        memInput.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                if (!isSyncingUi) {
+                    prefs.userMemory = s?.toString().orEmpty()
+                }
+            }
+        })
         content.addView(memInput)
+
+        flushPendingTextInputs = {
+            val curProv = prefs.activeProvider
+            val mTxt = modelInput.text?.toString()?.trim().orEmpty()
+            if (mTxt.isNotEmpty()) prefs.setProviderModel(curProv, mTxt)
+            prefs.userMemory = memInput.text?.toString().orEmpty()
+        }
+
+        onResumeSyncProviders = {
+            isSyncingUi = true
+            try {
+                selectedModelMode = prefs.modelSelectionMode.takeIf { it in listOf("auto", "manual") } ?: "auto"
+                modelInput.setText(prefs.getProviderModel(prefs.activeProvider))
+                rebuildProviderPresets(prefs.activeProvider)
+                refreshModelModeUi()
+                refreshScannedCountBtn()
+                autoSwitchProviderRow.isChecked = prefs.autoSwitchProvider
+                refreshAutoProviderChips()
+                if (memInput.text?.toString() != prefs.userMemory) {
+                    memInput.setText(prefs.userMemory)
+                }
+                autoSendSwitch.isChecked = prefs.autoSendMessages
+                hideWaitsSwitch.isChecked = prefs.hideWaitsInReport
+                showScenariosSwitch.isChecked = prefs.showAgentScenarios
+                scenariosSubTv.text = formatScenariosSubtitle()
+                selectedThinkingMode = prefs.thinkingMode.takeIf { it in listOf("auto", "always", "off") } ?: "auto"
+                thinkGroup.selectById(selectedThinkingMode, animate = false, notify = false)
+                refreshThinkingDesc()
+                appearanceSummaryTv?.text = formatAppearanceSummary()
+            } finally {
+                isSyncingUi = false
+            }
+        }
         content.addView(makeCaption("Контекст, контакты, приоритетные приложения и привычки"))
 
         // 6. Резервное копирование
@@ -891,17 +896,6 @@ class SettingsActivity : AppCompatActivity() {
         // 7. Система и оболочка (единая сегментированная стопка карточек)
         content.addView(Md3eStyle.makeSectionHeader(this, "Система и оболочка", pal))
         val sysGroup = makeSegmentGroup()
-        val visualEffectsSwitch = Md3eSwitchRow(
-            this, pal,
-            "Свечение и призрачный курсор",
-            prefs.agentVisualEffectsEnabled,
-            subtitle = "Визуальные эффекты во время работы агента"
-        ).apply {
-            setOnCheckedChangeListener { _, checked ->
-                prefs.agentVisualEffectsEnabled = checked
-                AgentAccessibilityService.instance?.refreshEffectsOverlayState()
-            }
-        }
 
         lateinit var rescanTitleTv: TextView
         var rescanSubTv: TextView? = null
@@ -976,7 +970,6 @@ class SettingsActivity : AppCompatActivity() {
         }
         updateTitleTv = uTitle
 
-        sysGroup.addView(visualEffectsSwitch)
         sysGroup.addView(rescanRow)
         sysGroup.addView(oemBatteryRow)
         sysGroup.addView(onboardingRow)
@@ -986,61 +979,17 @@ class SettingsActivity : AppCompatActivity() {
         content.addView(sysGroup)
 
         onBackupImported = {
-            autoSendSwitch.isChecked = prefs.autoSendMessages
-            hideWaitsSwitch.isChecked = prefs.hideWaitsInReport
-            showScenariosSwitch.isChecked = prefs.showAgentScenarios
-            scenariosSubTv.text = formatScenariosSubtitle()
             selectedWinMode = WindowMode.fromId(prefs.windowModeId)
             winGroup.selectById(selectedWinMode.id, animate = false, notify = false)
             refreshWinDesc()
-            selectedThinkingMode = prefs.thinkingMode.takeIf { it in listOf("auto", "always", "off") } ?: "auto"
-            thinkGroup.selectById(selectedThinkingMode, animate = false, notify = false)
-            refreshThinkingDesc()
-            memInput.setText(prefs.userMemory)
-            visualEffectsSwitch.isChecked = prefs.agentVisualEffectsEnabled
             onResumeSyncProviders?.invoke()
             updateApiKeysSummary()
             val curSig = DynamicTheme.getThemeSignature(this)
-            val expectedSig = "${selectedThemePreset.id}|${amoledSwitch.isChecked}"
-            if (curSig != expectedSig) {
+            if (curSig != appliedThemeSignature) {
+                appliedThemeSignature = curSig
                 recreate()
             }
         }
-
-        val saveAction = {
-            val curProv = prefs.activeProvider
-            val chosenModel = modelInput.text.toString().trim().ifEmpty { curProv.defaultModel }
-            prefs.setProviderModel(curProv, chosenModel)
-            prefs.modelSelectionMode = selectedModelMode
-            prefs.thinkingMode = selectedThinkingMode
-            prefs.userMemory = memInput.text.toString()
-            prefs.autoSendMessages = autoSendSwitch.isChecked
-            prefs.hideWaitsInReport = hideWaitsSwitch.isChecked
-            prefs.showAgentScenarios = showScenariosSwitch.isChecked
-            prefs.backupIncludeApiKeys = includeKeysSwitch.isChecked
-            prefs.agentVisualEffectsEnabled = visualEffectsSwitch.isChecked
-            prefs.windowModeId = selectedWinMode.id
-            AgentState.windowMode = selectedWinMode
-            AgentAccessibilityService.instance?.onWindowModeChanged(selectedWinMode)
-            OverlayService.instance?.refreshWindowModeButton()
-            Toast.makeText(this, "Настройки сохранены", Toast.LENGTH_SHORT).show()
-            finish()
-        }
-        onSaveClick = saveAction
-
-        val bottomSaveBtn = createPillButton("Сохранить настройки", primaryColor, onPrimaryColor).apply {
-            gravity = Gravity.CENTER
-            setPadding(dp(18), dp(14), dp(18), dp(14))
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                topMargin = dp(16)
-                bottomMargin = dp(6)
-            }
-            setOnClickListener { saveAction() }
-        }
-        content.addView(bottomSaveBtn)
 
         // 8. О приложении (сегментированная пара карточек, сохраняет пасхалку 7 тапов)
         content.addView(Md3eStyle.makeSectionHeader(this, "О приложении", pal, topMarginDp = 12))
@@ -1104,49 +1053,6 @@ class SettingsActivity : AppCompatActivity() {
         topBar.clipChildren = false
         topBar.clipToPadding = false
 
-        var topSaveHidden = false
-        fun updateTopSaveVisibility(animate: Boolean) {
-            if (bottomSaveBtn.height == 0 || scroll.height == 0) return
-            val scrollBottom = scroll.scrollY + scroll.height
-            val shouldHide = scrollBottom >= bottomSaveBtn.top + dp(56)
-            if (shouldHide == topSaveHidden) return
-            topSaveHidden = shouldHide
-            val offX = (topSaveBtn.width.coerceAtLeast(dp(110)) + dp(36)).toFloat()
-            topSaveBtn.animate().cancel()
-            if (!animate) {
-                topSaveBtn.translationX = if (shouldHide) offX else 0f
-                topSaveBtn.alpha = if (shouldHide) 0f else 1f
-                topSaveBtn.scaleX = if (shouldHide) 0.85f else 1f
-                topSaveBtn.scaleY = if (shouldHide) 0.85f else 1f
-                topSaveBtn.isClickable = !shouldHide
-                topSaveBtn.isEnabled = !shouldHide
-                return
-            }
-            if (shouldHide) {
-                topSaveBtn.isClickable = false
-                topSaveBtn.isEnabled = false
-                topSaveBtn.animate()
-                    .translationX(offX)
-                    .alpha(0f)
-                    .scaleX(0.92f)
-                    .scaleY(0.92f)
-                    .setInterpolator(DecelerateInterpolator(2.0f))
-                    .setDuration(240L)
-                    .start()
-            } else {
-                topSaveBtn.isClickable = true
-                topSaveBtn.isEnabled = true
-                topSaveBtn.animate()
-                    .translationX(0f)
-                    .alpha(1f)
-                    .scaleX(1f)
-                    .scaleY(1f)
-                    .setInterpolator(OvershootInterpolator(1.25f))
-                    .setDuration(270L)
-                    .start()
-            }
-        }
-
         fun syncSettingsPadding() {
             val topBarH = topBar.height
             if (topBarH > 0) {
@@ -1179,49 +1085,20 @@ class SettingsActivity : AppCompatActivity() {
             bottomBlurView.invalidateThrottled()
         }
         scroll.setOnScrollChangeListener { _, _, _, _, _ ->
-            updateTopSaveVisibility(true)
             topBlurView.invalidateNow()
             bottomBlurView.invalidateNow()
         }
         scroll.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-            updateTopSaveVisibility(true)
             topBlurView.invalidateThrottled()
             bottomBlurView.invalidateThrottled()
         }
-        if (savedInstanceState != null) {
-            savedInstanceState.getString("draft_model")?.let { modelInput.setText(it) }
-            savedInstanceState.getString("draft_memory")?.let { memInput.setText(it) }
-            savedInstanceState.getString("draft_win_mode")?.let {
-                selectedWinMode = WindowMode.fromId(it)
-                winGroup.selectById(selectedWinMode.id, animate = false, notify = false)
-                refreshWinDesc()
-            }
-            savedInstanceState.getString("draft_think_mode")?.let {
-                selectedThinkingMode = it
-                thinkGroup.selectById(selectedThinkingMode, animate = false, notify = false)
-                refreshThinkingDesc()
-            }
-            if (savedInstanceState.containsKey("draft_auto_send")) {
-                autoSendSwitch.isChecked = savedInstanceState.getBoolean("draft_auto_send")
-            }
-            if (savedInstanceState.containsKey("draft_hide_waits")) {
-                hideWaitsSwitch.isChecked = savedInstanceState.getBoolean("draft_hide_waits")
-            }
-        }
         saveDraftState = { out ->
             out.putInt("draft_scroll_y", scroll.scrollY)
-            out.putString("draft_model", modelInput.text?.toString().orEmpty())
-            out.putString("draft_memory", memInput.text?.toString().orEmpty())
-            out.putString("draft_win_mode", selectedWinMode.id)
-            out.putString("draft_think_mode", selectedThinkingMode)
-            out.putBoolean("draft_auto_send", autoSendSwitch.isChecked)
-            out.putBoolean("draft_hide_waits", hideWaitsSwitch.isChecked)
         }
         val restoreScrollY = savedInstanceState?.getInt("draft_scroll_y", 0) ?: 0
         scroll.post {
             syncSettingsPadding()
             if (restoreScrollY > 0) scroll.scrollTo(0, restoreScrollY)
-            updateTopSaveVisibility(false)
         }
     }
 
@@ -1343,10 +1220,28 @@ class SettingsActivity : AppCompatActivity() {
         saveDraftState?.invoke(outState)
     }
 
+    override fun onPause() {
+        flushPendingTextInputs?.invoke()
+        super.onPause()
+    }
+
     override fun onResume() {
         super.onResume()
+        val curThemeSig = DynamicTheme.getThemeSignature(this)
+        if (appliedThemeSignature.isNotEmpty() && curThemeSig != appliedThemeSignature) {
+            appliedThemeSignature = curThemeSig
+            recreate()
+            return
+        }
         onResumeSyncProviders?.invoke()
         updateApiKeysSummary()
+    }
+
+    private fun formatAppearanceSummary(): String {
+        val preset = ThemePreset.fromId(prefs.themePresetId).label
+        val amoled = if (prefs.amoledBlackBg) " + AMOLED" else ""
+        val comet = if (prefs.assistCometEnabled) "Комета вкл" else "Комета выкл"
+        return "$preset$amoled • $comet"
     }
 
     private fun updateApiKeysSummary() {

@@ -140,6 +140,15 @@ object BackupManager {
                 }
                 put("themePresetId", prefs.themePresetId)
                 put("amoledBlackBg", prefs.amoledBlackBg)
+                put("assistCometEnabled", prefs.assistCometEnabled)
+                put("assistCometClockwise", prefs.assistCometClockwise)
+                put("assistCometSpeedMode", prefs.assistCometSpeedMode)
+                put("assistCometSpeed", prefs.assistCometSpeed.toDouble())
+                put("assistCometThicknessDp", prefs.assistCometThicknessDp.toDouble())
+                put("assistCometTailFraction", prefs.assistCometTailFraction.toDouble())
+                put("assistCometFlashSpeed", prefs.assistCometFlashSpeed.toDouble())
+                put("assistCometGlowEnabled", prefs.assistCometGlowEnabled)
+                put("assistCometPulseEnabled", prefs.assistCometPulseEnabled)
                 put("showAgentScenarios", prefs.showAgentScenarios)
                 val scenariosArr = JSONArray()
                 prefs.getAgentScenarios().forEach { sc ->
@@ -576,6 +585,34 @@ object BackupManager {
                 }
                 if (s.has("amoledBlackBg")) {
                     prefs.amoledBlackBg = s.optBoolean("amoledBlackBg", prefs.amoledBlackBg)
+                }
+                if (s.has("assistCometEnabled")) {
+                    prefs.assistCometEnabled = s.optBoolean("assistCometEnabled", prefs.assistCometEnabled)
+                }
+                if (s.has("assistCometClockwise")) {
+                    prefs.assistCometClockwise = s.optBoolean("assistCometClockwise", prefs.assistCometClockwise)
+                }
+                val csm = s.optString("assistCometSpeedMode", "").trim()
+                if (csm == "angular" || csm == "linear") {
+                    prefs.assistCometSpeedMode = csm
+                }
+                if (s.has("assistCometSpeed")) {
+                    prefs.assistCometSpeed = s.optDouble("assistCometSpeed", prefs.assistCometSpeed.toDouble()).toFloat()
+                }
+                if (s.has("assistCometThicknessDp")) {
+                    prefs.assistCometThicknessDp = s.optDouble("assistCometThicknessDp", prefs.assistCometThicknessDp.toDouble()).toFloat()
+                }
+                if (s.has("assistCometTailFraction")) {
+                    prefs.assistCometTailFraction = s.optDouble("assistCometTailFraction", prefs.assistCometTailFraction.toDouble()).toFloat()
+                }
+                if (s.has("assistCometFlashSpeed")) {
+                    prefs.assistCometFlashSpeed = s.optDouble("assistCometFlashSpeed", prefs.assistCometFlashSpeed.toDouble()).toFloat()
+                }
+                if (s.has("assistCometGlowEnabled")) {
+                    prefs.assistCometGlowEnabled = s.optBoolean("assistCometGlowEnabled", prefs.assistCometGlowEnabled)
+                }
+                if (s.has("assistCometPulseEnabled")) {
+                    prefs.assistCometPulseEnabled = s.optBoolean("assistCometPulseEnabled", prefs.assistCometPulseEnabled)
                 }
                 if (s.has("showAgentScenarios")) {
                     prefs.showAgentScenarios = s.optBoolean("showAgentScenarios", prefs.showAgentScenarios)

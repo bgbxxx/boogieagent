@@ -7,6 +7,7 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PathMeasure
 import android.graphics.PixelFormat
+import android.graphics.RectF
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -22,15 +23,43 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.floor
 import kotlin.math.pow
+import kotlin.math.sin
+
+data class CometConfig(
+    val clockwise: Boolean,
+    val angularSpeedMode: Boolean,
+    val speedRevPerSec: Float,
+    val thicknessDp: Float,
+    val tailFraction: Float,
+    val flashSpeed: Float,
+    val glowEnabled: Boolean,
+    val pulseEnabled: Boolean
+) {
+    companion object {
+        fun fromPrefs(prefs: PrefsManager): CometConfig = CometConfig(
+            clockwise = prefs.assistCometClockwise,
+            angularSpeedMode = prefs.assistCometSpeedMode == "angular",
+            speedRevPerSec = prefs.assistCometSpeed,
+            thicknessDp = prefs.assistCometThicknessDp,
+            tailFraction = prefs.assistCometTailFraction,
+            flashSpeed = prefs.assistCometFlashSpeed,
+            glowEnabled = prefs.assistCometGlowEnabled,
+            pulseEnabled = prefs.assistCometPulseEnabled
+        )
+    }
+}
 
 /**
  * Управляет фоновым ожиданием ответа для режима Цифрового помощника (AssistOverlayActivity):
  * - хранит непросмотренную сессию, чтобы повторный жест открывал её вместо пустого чата;
- * - рисует поверх экрана неперехватывающую VSync-обводку:
- *   1) пока ответ идёт — вдоль края экрана летает светящийся фрагмент с угасающим хвостом;
- *   2) как только ответ пришёл — хвост замирает, голова продолжает движение и замыкает круг;
- *   3) в момент замыкания обводка вспыхивает два раза и плавно гаснет.
+ * - рисует поверх экрана неперехватывающую VSync-комету по реальному периметру экрана:
+ *   1) пока ответ идёт — летает фрагмент с угасающим хвостом (угловая или линейная скорость, пульсация, свечение);
+ *   2) как только ответ пришёл — хвост замирает, голова долетает и замыкает круг;
+ *   3) в момент замыкания обводка дважды вспыхивает (с настраиваемой скоростью) и плавно гаснет.
  */
 object AssistBackgroundManager {
 
@@ -44,6 +73,7 @@ object AssistBackgroundManager {
     @Volatile private var unreadCompletedAtMs: Long = 0L
 
     private var streamWatchJob: Job? = null
+    private var previewFinishRunnable: Runnable? = null
     private var hostWindowManager: WindowManager? = null
     private var cometView: EdgeCometBorderView? = null
 
@@ -58,21 +88,59 @@ object AssistBackgroundManager {
         return null
     }
 
+    fun runPreview(context: Context): Boolean {
+        val appCtx = context.applicationContext
+        val canOverlay = Settings.canDrawOverlays(appCtx)
+        val hasA11y = AgentAccessibilityService.instance != null
+        if (!canOverlay && !hasA11y) return false
+
+        val cfg = CometConfig.fromPrefs(PrefsManager(appCtx))
+        mainHandler.post {
+            previewFinishRunnable?.let { mainHandler.removeCallbacks(it) }
+            previewFinishRunnable = null
+            showOrResumeCometOverlayOnMain(appCtx, cfg, forceRestart = true)
+            val finishTask = Runnable {
+                previewFinishRunnable = null
+                cometView?.triggerAnswerArrived(isError = false)
+            }
+            previewFinishRunnable = finishTask
+            mainHandler.postDelayed(finishTask, 2600L)
+        }
+        return true
+    }
+
+    fun stopPreviewIfRunning() {
+        mainHandler.post {
+            val task = previewFinishRunnable ?: return@post
+            mainHandler.removeCallbacks(task)
+            previewFinishRunnable = null
+            if (pendingSessionId == null) {
+                cometView?.fadeOutAndFinish()
+            }
+        }
+    }
+
     fun enterBackgroundWaiting(context: Context, sessionId: String) {
         val appCtx = context.applicationContext
+        val prefs = PrefsManager(appCtx)
+        val cometOn = prefs.assistCometEnabled
+        val cfg = CometConfig.fromPrefs(prefs)
+
         pendingSessionId = sessionId
         hasUnreadReply = false
         unreadCompletedAtMs = 0L
         streamWatchJob?.cancel()
 
         NiobiEventBus.emit(NiobiLogTag.UI, "Помощник свернут в фон — жду ответ")
-        showOrResumeCometOverlay(appCtx)
+        if (cometOn) {
+            showOrResumeCometOverlay(appCtx, cfg)
+        }
 
         val flow = ChatStreamHub.getStreamFlow(sessionId)
         if (flow == null) {
             hasUnreadReply = true
             unreadCompletedAtMs = System.currentTimeMillis()
-            triggerCometComplete(isError = false)
+            if (cometOn) triggerCometComplete(isError = false)
             return
         }
         val cur = flow.value
@@ -83,7 +151,7 @@ object AssistBackgroundManager {
                 hasUnreadReply = true
                 unreadCompletedAtMs = System.currentTimeMillis()
                 val isErr = cur.status == HubStreamStatus.FAILED || cur.result?.isError == true
-                triggerCometComplete(isError = isErr)
+                if (cometOn) triggerCometComplete(isError = isErr)
             }
             return
         }
@@ -100,7 +168,7 @@ object AssistBackgroundManager {
                         NiobiLogTag.UI,
                         if (isErr) "Фоновый ответ (ошибка) готов" else "Фоновый ответ готов — замыкаю обводку"
                     )
-                    triggerCometComplete(isError = isErr)
+                    if (cometOn) triggerCometComplete(isError = isErr)
                 }
                 HubStreamStatus.CANCELED -> {
                     clearPendingIfMatches(sessionId)
@@ -136,60 +204,65 @@ object AssistBackgroundManager {
         dismissCometOverlay(immediate = false)
     }
 
-    private fun showOrResumeCometOverlay(appCtx: Context) {
+    private fun showOrResumeCometOverlay(appCtx: Context, cfg: CometConfig) {
         mainHandler.post {
-            val existing = cometView
-            if (existing != null && existing.isAttachedToWindow && existing.isOrbitingActive()) {
-                return@post
-            }
-            removeCometImmediateOnMain()
+            showOrResumeCometOverlayOnMain(appCtx, cfg, forceRestart = false)
+        }
+    }
 
-            val canOverlay = Settings.canDrawOverlays(appCtx)
-            val a11ySvc = AgentAccessibilityService.instance
-            val (hostCtx, winType) = when {
-                canOverlay -> appCtx to WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-                a11ySvc != null -> a11ySvc to WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
-                else -> return@post
+    private fun showOrResumeCometOverlayOnMain(appCtx: Context, cfg: CometConfig, forceRestart: Boolean) {
+        val existing = cometView
+        if (!forceRestart && existing != null && existing.isAttachedToWindow && existing.isOrbitingActive()) {
+            existing.updateConfig(cfg)
+            return
+        }
+        removeCometImmediateOnMain()
+
+        val canOverlay = Settings.canDrawOverlays(appCtx)
+        val a11ySvc = AgentAccessibilityService.instance
+        val (hostCtx, winType) = when {
+            canOverlay -> appCtx to WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+            a11ySvc != null -> a11ySvc to WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
+            else -> return
+        }
+        val wm = hostCtx.getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return
+        val pal = DynamicTheme.getPalette(appCtx)
+        val view = EdgeCometBorderView(hostCtx, pal, cfg) {
+            mainHandler.post { removeCometImmediateOnMain() }
+        }
+        val lp = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            winType,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = 0
+            y = 0
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                setFitInsetsTypes(0)
+                setFitInsetsSides(0)
+                setFitInsetsIgnoringVisibility(true)
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             }
-            val wm = hostCtx.getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return@post
-            val pal = DynamicTheme.getPalette(appCtx)
-            val view = EdgeCometBorderView(hostCtx, pal) {
-                mainHandler.post { removeCometImmediateOnMain() }
-            }
-            val lp = WindowManager.LayoutParams(
-                WindowManager.LayoutParams.MATCH_PARENT,
-                WindowManager.LayoutParams.MATCH_PARENT,
-                winType,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
-                    WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS,
-                PixelFormat.TRANSLUCENT
-            ).apply {
-                gravity = Gravity.TOP or Gravity.START
-                x = 0
-                y = 0
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    setFitInsetsTypes(0)
-                    setFitInsetsSides(0)
-                    setFitInsetsIgnoringVisibility(true)
-                    layoutInDisplayCutoutMode =
-                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
-                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                    layoutInDisplayCutoutMode =
-                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-                }
-            }
-            try {
-                wm.addView(view, lp)
-                hostWindowManager = wm
-                cometView = view
-                view.startOrbiting()
-            } catch (_: Exception) {
-                hostWindowManager = null
-                cometView = null
-            }
+        }
+        try {
+            wm.addView(view, lp)
+            hostWindowManager = wm
+            cometView = view
+            view.startOrbiting()
+        } catch (_: Exception) {
+            hostWindowManager = null
+            cometView = null
         }
     }
 
@@ -201,6 +274,8 @@ object AssistBackgroundManager {
 
     private fun dismissCometOverlay(immediate: Boolean) {
         mainHandler.post {
+            previewFinishRunnable?.let { mainHandler.removeCallbacks(it) }
+            previewFinishRunnable = null
             if (immediate) {
                 removeCometImmediateOnMain()
             } else {
@@ -232,6 +307,7 @@ object AssistBackgroundManager {
     private class EdgeCometBorderView(
         ctx: Context,
         private val pal: ExpressivePalette,
+        private var cfg: CometConfig,
         private val onDone: () -> Unit
     ) : View(ctx) {
 
@@ -242,10 +318,16 @@ object AssistBackgroundManager {
             DONE
         }
 
+        private companion object {
+            const val ANGLE_TABLE_SIZE = 512
+        }
+
         private val d = resources.displayMetrics.density
         private val perimeterPath = Path()
         private val segPath = Path()
         private val pathMeasure = PathMeasure()
+        private val angleToNormTable = FloatArray(ANGLE_TABLE_SIZE + 1)
+        private var angleTableReady = false
         private var totalLen = 0f
         private var lastW = 0
         private var lastH = 0
@@ -268,16 +350,14 @@ object AssistBackgroundManager {
 
         private var phase = Phase.ORBITING
         private var isFadingOut = false
-        private val tailLen = 0.24f
-        private val orbitSpeed = 0.45f
-        private val closeSpeed = 0.72f
-        private var currentSpeed = orbitSpeed
+        private var currentSpeed = cfg.speedRevPerSec
 
-        private var headNorm = 0.12f
-        private var frozenTailNorm = 0f
+        private var headU = 0.12f
+        private var frozenTailU = 0f
         private var closeProgress = 0f
         private var enterAlpha = 0f
         private var fadeOutAlpha = 1f
+        private var pulseTime = 0f
         private var flashElapsed = 0f
 
         private var accentColor = pal.primary
@@ -289,12 +369,21 @@ object AssistBackgroundManager {
 
         fun isOrbitingActive(): Boolean = phase == Phase.ORBITING && !isFadingOut
 
+        fun updateConfig(next: CometConfig) {
+            cfg = next
+            if (phase == Phase.ORBITING) {
+                currentSpeed = next.speedRevPerSec
+            }
+            invalidate()
+        }
+
         fun startOrbiting() {
             phase = Phase.ORBITING
             isFadingOut = false
-            currentSpeed = orbitSpeed
+            currentSpeed = cfg.speedRevPerSec
             enterAlpha = 0f
             fadeOutAlpha = 1f
+            pulseTime = 0f
             accentColor = pal.primary
             highlightColor = Md3eStyle.blendColors(pal.primary, Color.WHITE, 0.48f)
             startLoop()
@@ -307,7 +396,8 @@ object AssistBackgroundManager {
                 highlightColor = Md3eStyle.blendColors(Md3eBadges.BAD_BG, Color.WHITE, 0.45f)
             }
             if (phase == Phase.ORBITING) {
-                frozenTailNorm = headNorm - tailLen
+                val tailSpan = cfg.tailFraction.coerceIn(0.08f, 0.65f)
+                frozenTailU = if (cfg.clockwise) headU - tailSpan else headU + tailSpan
                 closeProgress = 0f
                 phase = Phase.CLOSING
                 startLoop()
@@ -383,12 +473,82 @@ object AssistBackgroundManager {
             val radii = floatArrayOf(tl, tl, tr, tr, br, br, bl, bl)
             perimeterPath.rewind()
             perimeterPath.addRoundRect(
-                android.graphics.RectF(inset, inset, w - inset, h - inset),
+                RectF(inset, inset, w - inset, h - inset),
                 radii,
                 Path.Direction.CW
             )
             pathMeasure.setPath(perimeterPath, false)
             totalLen = pathMeasure.length
+            rebuildAngleTable(w * 0.5f, h * 0.5f)
+        }
+
+        private fun rebuildAngleTable(cx: Float, cy: Float) {
+            if (totalLen <= 1f) {
+                angleTableReady = false
+                return
+            }
+            val samples = 720
+            val uSamples = FloatArray(samples + 1)
+            val sSamples = FloatArray(samples + 1)
+            val pos = FloatArray(2)
+            var prevA = 0.0
+            var accA = 0.0
+            for (i in 0..samples) {
+                val frac = i.toFloat() / samples.toFloat()
+                val dist = if (i == samples) totalLen else frac * totalLen
+                pathMeasure.getPosTan(dist, pos, null)
+                val a = atan2((pos[1] - cy).toDouble(), (pos[0] - cx).toDouble())
+                if (i == 0) {
+                    accA = a
+                } else {
+                    var da = a - prevA
+                    while (da <= -Math.PI) da += 2.0 * Math.PI
+                    while (da > Math.PI) da -= 2.0 * Math.PI
+                    accA += da
+                }
+                prevA = a
+                uSamples[i] = accA.toFloat()
+                sSamples[i] = frac
+            }
+            val a0 = uSamples[0]
+            val span = (uSamples[samples] - a0)
+            if (span <= 1f) {
+                angleTableReady = false
+                return
+            }
+            for (i in 0..samples) {
+                uSamples[i] = ((uSamples[i] - a0) / span).coerceIn(0f, 1f)
+            }
+            uSamples[0] = 0f
+            uSamples[samples] = 1f
+
+            var j = 0
+            for (k in 0..ANGLE_TABLE_SIZE) {
+                val targetU = k.toFloat() / ANGLE_TABLE_SIZE.toFloat()
+                while (j + 1 < samples && uSamples[j + 1] < targetU) {
+                    j++
+                }
+                val u0 = uSamples[j]
+                val u1 = uSamples[j + 1]
+                val s0 = sSamples[j]
+                val s1 = sSamples[j + 1]
+                val f = if (u1 - u0 <= 1e-6f) 0f else ((targetU - u0) / (u1 - u0)).coerceIn(0f, 1f)
+                angleToNormTable[k] = s0 + (s1 - s0) * f
+            }
+            angleToNormTable[0] = 0f
+            angleToNormTable[ANGLE_TABLE_SIZE] = 1f
+            angleTableReady = true
+        }
+
+        private fun phaseToNorm(u: Float): Float {
+            if (!cfg.angularSpeedMode || !angleTableReady) return u
+            val fl = floor(u.toDouble()).toFloat()
+            val fr = (u - fl).coerceIn(0f, 1f)
+            val scaled = fr * ANGLE_TABLE_SIZE
+            val idx = scaled.toInt().coerceIn(0, ANGLE_TABLE_SIZE - 1)
+            val frac = scaled - idx
+            val mapped = angleToNormTable[idx] + (angleToNormTable[idx + 1] - angleToNormTable[idx]) * frac
+            return fl + mapped
         }
 
         private fun stepFrame() {
@@ -408,25 +568,32 @@ object AssistBackgroundManager {
                 }
             }
 
+            val dir = if (cfg.clockwise) 1f else -1f
+            val tailSpan = cfg.tailFraction.coerceIn(0.08f, 0.65f)
+            pulseTime += dt
+
             when (phase) {
                 Phase.ORBITING -> {
                     enterAlpha = (enterAlpha + dt / 0.22f).coerceAtMost(1f)
-                    headNorm += orbitSpeed * dt
-                    if (headNorm > 1000f) headNorm -= 1000f
+                    currentSpeed = cfg.speedRevPerSec
+                    headU += dir * currentSpeed * dt
+                    if (headU > 1000f) headU -= 1000f
+                    else if (headU < -1000f) headU += 1000f
                 }
                 Phase.CLOSING -> {
                     enterAlpha = (enterAlpha + dt / 0.16f).coerceAtMost(1f)
-                    currentSpeed += (closeSpeed - currentSpeed) * (dt * 6.5f).coerceAtMost(1f)
-                    headNorm += currentSpeed * dt
-                    val covered = (headNorm - frozenTailNorm).coerceAtLeast(tailLen)
-                    closeProgress = ((covered - tailLen) / (1f - tailLen)).coerceIn(0f, 1f)
+                    val targetCloseSpeed = maxOf(cfg.speedRevPerSec * 1.65f, 0.52f)
+                    currentSpeed += (targetCloseSpeed - currentSpeed) * (dt * 6.5f).coerceAtMost(1f)
+                    headU += dir * currentSpeed * dt
+                    val covered = abs(headU - frozenTailU).coerceAtLeast(tailSpan)
+                    closeProgress = ((covered - tailSpan) / (1f - tailSpan)).coerceIn(0f, 1f)
                     if (covered >= 1.0f) {
                         phase = Phase.FLASHING
                         flashElapsed = 0f
                     }
                 }
                 Phase.FLASHING -> {
-                    flashElapsed += dt
+                    flashElapsed += dt * cfg.flashSpeed.coerceIn(0.35f, 2.5f)
                     if (flashElapsed >= 0.96f) {
                         phase = Phase.DONE
                         running = false
@@ -445,14 +612,16 @@ object AssistBackgroundManager {
             postOnAnimation(tickRunnable)
         }
 
-        private fun drawSpan(canvas: Canvas, startNorm: Float, endNorm: Float, paint: Paint) {
-            val span = endNorm - startNorm
-            if (span <= 0.0005f || totalLen <= 1f) return
+        private fun drawSpan(canvas: Canvas, normA: Float, normB: Float, paint: Paint) {
+            val low = minOf(normA, normB)
+            val high = maxOf(normA, normB)
+            val span = high - low
+            if (span <= 0.0004f || totalLen <= 1f) return
             if (span >= 0.9995f) {
                 canvas.drawPath(perimeterPath, paint)
                 return
             }
-            val s = ((startNorm % 1f) + 1f) % 1f
+            val s = ((low % 1f) + 1f) % 1f
             val e = s + span
             if (e <= 1f) {
                 segPath.rewind()
@@ -498,15 +667,39 @@ object AssistBackgroundManager {
             val master = enterAlpha * fadeOutAlpha
             if (master <= 0.005f) return
 
+            val thickScale = (cfg.thicknessDp / 3.0f).coerceIn(0.45f, 2.4f)
+            val tailSpan = cfg.tailFraction.coerceIn(0.08f, 0.65f)
+            val pulseWave = 0.5f + 0.5f * sin(pulseTime * 3.8f)
+
             when (phase) {
                 Phase.ORBITING -> {
-                    val startN = headNorm - tailLen
-                    drawCometRibbon(canvas, startN, headNorm, tailFloor = 0f, segments = 22, master = master)
+                    val startU = if (cfg.clockwise) headU - tailSpan else headU + tailSpan
+                    val pulseAlpha = if (cfg.pulseEnabled) (0.70f + 0.30f * pulseWave) else 1f
+                    val pulseWidth = if (cfg.pulseEnabled) (0.85f + 0.30f * pulseWave) else 1f
+                    drawCometRibbon(
+                        canvas = canvas,
+                        tailU = startU,
+                        headU = headU,
+                        tailFloor = 0f,
+                        segments = 24,
+                        master = master * pulseAlpha,
+                        widthMul = thickScale * pulseWidth
+                    )
                 }
                 Phase.CLOSING -> {
-                    // Хвост замер в frozenTailNorm; по мере замыкания круга плавно добирает яркость
-                    val tailFloor = closeProgress * closeProgress * 0.72f
-                    drawCometRibbon(canvas, frozenTailNorm, headNorm, tailFloor = tailFloor, segments = 28, master = master)
+                    val tailFloor = closeProgress * closeProgress * 0.75f
+                    val pulseMix = 1f - closeProgress
+                    val pulseAlpha = if (cfg.pulseEnabled) (1f - pulseMix * 0.22f * (1f - pulseWave)) else 1f
+                    val pulseWidth = if (cfg.pulseEnabled) (1f + pulseMix * 0.14f * (pulseWave - 0.5f)) else 1f
+                    drawCometRibbon(
+                        canvas = canvas,
+                        tailU = frozenTailU,
+                        headU = headU,
+                        tailFloor = tailFloor,
+                        segments = 30,
+                        master = master * pulseAlpha,
+                        widthMul = thickScale * pulseWidth
+                    )
                 }
                 Phase.FLASHING -> {
                     val intensity = computeDoubleFlashIntensity(flashElapsed) * fadeOutAlpha
@@ -515,16 +708,18 @@ object AssistBackgroundManager {
                     val ag = Color.green(accentColor)
                     val ab = Color.blue(accentColor)
 
-                    outerGlowPaint.strokeWidth = (14f + 8f * intensity) * d
-                    outerGlowPaint.color = Color.argb((intensity * 82f).toInt().coerceIn(0, 255), ar, ag, ab)
-                    canvas.drawPath(perimeterPath, outerGlowPaint)
+                    if (cfg.glowEnabled) {
+                        outerGlowPaint.strokeWidth = (13f + 7f * intensity) * thickScale * d
+                        outerGlowPaint.color = Color.argb((intensity * 82f).toInt().coerceIn(0, 255), ar, ag, ab)
+                        canvas.drawPath(perimeterPath, outerGlowPaint)
 
-                    midGlowPaint.strokeWidth = (7.2f + 3.2f * intensity) * d
-                    midGlowPaint.color = Color.argb((intensity * 165f).toInt().coerceIn(0, 255), ar, ag, ab)
-                    canvas.drawPath(perimeterPath, midGlowPaint)
+                        midGlowPaint.strokeWidth = (6.8f + 3.0f * intensity) * thickScale * d
+                        midGlowPaint.color = Color.argb((intensity * 165f).toInt().coerceIn(0, 255), ar, ag, ab)
+                        canvas.drawPath(perimeterPath, midGlowPaint)
+                    }
 
                     val coreCol = Md3eStyle.blendColors(accentColor, Color.WHITE, intensity * 0.60f)
-                    corePaint.strokeWidth = (3.0f + 1.3f * intensity) * d
+                    corePaint.strokeWidth = (2.8f + 1.3f * intensity) * thickScale * d
                     corePaint.color = Color.argb(
                         (intensity * 255f).toInt().coerceIn(0, 255),
                         Color.red(coreCol),
@@ -539,43 +734,49 @@ object AssistBackgroundManager {
 
         private fun drawCometRibbon(
             canvas: Canvas,
-            startNorm: Float,
-            endNorm: Float,
+            tailU: Float,
+            headU: Float,
             tailFloor: Float,
             segments: Int,
-            master: Float
+            master: Float,
+            widthMul: Float
         ) {
-            val totalSpan = (endNorm - startNorm).coerceIn(0.01f, 1.0f)
-            val step = totalSpan / segments
-            val overlap = 0.0025f
+            val deltaU = headU - tailU
+            if (abs(deltaU) <= 0.001f) return
+            val stepU = deltaU / segments
+            val overlapU = if (deltaU >= 0f) 0.0025f else -0.0025f
             val ar = Color.red(accentColor)
             val ag = Color.green(accentColor)
             val ab = Color.blue(accentColor)
 
             for (i in 0 until segments) {
-                val s0 = startNorm + i * step
-                val s1 = (s0 + step + overlap).coerceAtMost(endNorm)
+                val u0 = tailU + i * stepU
+                val u1 = if (i == segments - 1) headU else (u0 + stepU + overlapU)
+                val n0 = phaseToNorm(u0)
+                val n1 = phaseToNorm(u1)
                 val t = (i + 0.5f) / segments.toFloat()
                 val fade = (tailFloor + (1f - tailFloor) * (t * t)) * master
                 if (fade <= 0.01f) continue
 
-                outerGlowPaint.strokeWidth = (5f + 8f * t) * d
-                outerGlowPaint.color = Color.argb((fade * 54f).toInt().coerceIn(0, 255), ar, ag, ab)
-                drawSpan(canvas, s0, s1, outerGlowPaint)
+                if (cfg.glowEnabled) {
+                    outerGlowPaint.strokeWidth = (5f + 7.5f * t) * widthMul * d
+                    outerGlowPaint.color = Color.argb((fade * 52f).toInt().coerceIn(0, 255), ar, ag, ab)
+                    drawSpan(canvas, n0, n1, outerGlowPaint)
 
-                midGlowPaint.strokeWidth = (3.2f + 3.8f * t) * d
-                midGlowPaint.color = Color.argb((fade * 128f).toInt().coerceIn(0, 255), ar, ag, ab)
-                drawSpan(canvas, s0, s1, midGlowPaint)
+                    midGlowPaint.strokeWidth = (3.0f + 3.6f * t) * widthMul * d
+                    midGlowPaint.color = Color.argb((fade * 126f).toInt().coerceIn(0, 255), ar, ag, ab)
+                    drawSpan(canvas, n0, n1, midGlowPaint)
+                }
 
                 val coreCol = Md3eStyle.blendColors(accentColor, highlightColor, t * t)
-                corePaint.strokeWidth = (1.8f + 1.4f * t) * d
+                corePaint.strokeWidth = (1.7f + 1.4f * t) * widthMul * d
                 corePaint.color = Color.argb(
                     (fade * 245f).toInt().coerceIn(0, 255),
                     Color.red(coreCol),
                     Color.green(coreCol),
                     Color.blue(coreCol)
                 )
-                drawSpan(canvas, s0, s1, corePaint)
+                drawSpan(canvas, n0, n1, corePaint)
             }
         }
     }
