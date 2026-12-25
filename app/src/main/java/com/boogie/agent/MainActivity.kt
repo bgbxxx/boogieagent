@@ -840,8 +840,8 @@ class MainActivity : AppCompatActivity() {
                 when {
                     isFocusMenuOpen -> dismissFocusOverlay()
                     isSelectionMode -> exitSelectionMode()
-                    drawerLayout.isDrawerOpen(GravityCompat.END) -> drawerLayout.closeDrawer(GravityCompat.END)
-                    drawerLayout.isDrawerOpen(GravityCompat.START) -> drawerLayout.closeDrawer(GravityCompat.START)
+                    drawerLayout.isDrawerVisible(GravityCompat.END) -> drawerLayout.closeDrawer(GravityCompat.END)
+                    drawerLayout.isDrawerVisible(GravityCompat.START) -> drawerLayout.closeDrawer(GravityCompat.START)
                     else -> {
                         isEnabled = false
                         onBackPressedDispatcher.onBackPressed()
@@ -1104,23 +1104,53 @@ class MainActivity : AppCompatActivity() {
         } catch (_: Throwable) {}
     }
 
+    private fun unlockBothDrawersIfAllClosed() {
+        if (!::drawerLayout.isInitialized) return
+        if (!drawerLayout.isDrawerVisible(GravityCompat.START) &&
+            !drawerLayout.isDrawerVisible(GravityCompat.END)
+        ) {
+            if (drawerLayout.getDrawerLockMode(GravityCompat.START) != DrawerLayout.LOCK_MODE_UNLOCKED) {
+                drawerLayout.setDrawerLockMode(DrawerLayout.LOCK_MODE_UNLOCKED, GravityCompat.START)
+            }
+            if (drawerLayout.getDrawerLockMode(GravityCompat.END) != DrawerLayout.LOCK_MODE_UNLOCKED) {
+                drawerLayout.setDrawerLockMode(DrawerLayout.LOCK_MODE_UNLOCKED, GravityCompat.END)
+            }
+        }
+    }
+
+    private fun lockOppositeDrawer(activeIsRight: Boolean) {
+        if (!::drawerLayout.isInitialized) return
+        val opposite = if (activeIsRight) GravityCompat.START else GravityCompat.END
+        if (drawerLayout.getDrawerLockMode(opposite) != DrawerLayout.LOCK_MODE_LOCKED_CLOSED) {
+            drawerLayout.setDrawerLockMode(DrawerLayout.LOCK_MODE_LOCKED_CLOSED, opposite)
+        } else if (drawerLayout.isDrawerVisible(opposite)) {
+            drawerLayout.closeDrawer(opposite)
+        }
+    }
+
     private fun attachDrawerKeyboardHider() {
         if (!::drawerLayout.isInitialized) return
         drawerLayout.addDrawerListener(object : DrawerLayout.SimpleDrawerListener() {
             private var lastOffset = 0f
 
             override fun onDrawerSlide(drawerView: View, slideOffset: Float) {
-                if (lastOffset == 0f && slideOffset > 0f) {
-                    hideKeyboardForDrawer()
+                if (slideOffset > 0f) {
+                    val isRight = ::rightDrawerView.isInitialized && drawerView === rightDrawerView
+                    lockOppositeDrawer(isRight)
+                    if (lastOffset == 0f) {
+                        hideKeyboardForDrawer()
+                    }
                 }
                 lastOffset = slideOffset
             }
 
             override fun onDrawerOpened(drawerView: View) {
+                val isRight = ::rightDrawerView.isInitialized && drawerView === rightDrawerView
+                lockOppositeDrawer(isRight)
                 if (::goalInput.isInitialized && goalInput.hasFocus()) {
                     hideKeyboardForDrawer()
                 }
-                if (::rightDrawerView.isInitialized && drawerView === rightDrawerView) {
+                if (isRight) {
                     rightDrawerController.onDrawerOpened()
                 }
             }
@@ -1129,6 +1159,13 @@ class MainActivity : AppCompatActivity() {
                 lastOffset = 0f
                 if (::rightDrawerView.isInitialized && drawerView === rightDrawerView) {
                     rightDrawerController.onDrawerClosed()
+                }
+                unlockBothDrawersIfAllClosed()
+            }
+
+            override fun onDrawerStateChanged(newState: Int) {
+                if (newState == DrawerLayout.STATE_IDLE) {
+                    unlockBothDrawersIfAllClosed()
                 }
             }
         })
@@ -1640,6 +1677,7 @@ class MainActivity : AppCompatActivity() {
                             val cancel = MotionEvent.obtain(ev).apply { action = MotionEvent.ACTION_CANCEL }
                             super.dispatchTouchEvent(cancel)
                             cancel.recycle()
+                            lockOppositeDrawer(activeIsRight = false)
                             drawerLayout.openDrawer(GravityCompat.START)
                             return true
                         } else if (dx < -dp(44) && -dx > kotlin.math.abs(dy) * 1.5f) {
@@ -1647,6 +1685,7 @@ class MainActivity : AppCompatActivity() {
                             val cancel = MotionEvent.obtain(ev).apply { action = MotionEvent.ACTION_CANCEL }
                             super.dispatchTouchEvent(cancel)
                             cancel.recycle()
+                            lockOppositeDrawer(activeIsRight = true)
                             drawerLayout.openDrawer(GravityCompat.END)
                             return true
                         }
