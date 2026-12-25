@@ -1856,15 +1856,15 @@ class Md3eCircleIconButton(
         }
         when (icon) {
             Md3eIcon.REFRESH -> {
+                // Классическая иконка Material Rounded refresh: дуга по часовой от 38° до 320° (-40°) и стрелка по ходу вращения
                 arcRect.set(cx - r, cy - r, cx + r, cy + r)
-                canvas.drawArc(arcRect, -55f, 285f, false, iconPaint)
-                // Аккуратная стрелка на конце дуги (около -55 deg -> правый верх)
-                val tipX = cx + r * 0.57f
-                val tipY = cy - r * 0.82f
+                canvas.drawArc(arcRect, 38f, 282f, false, iconPaint)
+                val tipX = cx + r * 0.766f
+                val tipY = cy - r * 0.643f
                 iconPath.rewind()
-                iconPath.moveTo(tipX - r * 0.44f, tipY + r * 0.02f)
+                iconPath.moveTo(tipX + r * 0.02f, tipY - r * 0.46f)
                 iconPath.lineTo(tipX, tipY)
-                iconPath.lineTo(tipX + r * 0.06f, tipY - r * 0.44f)
+                iconPath.lineTo(tipX - r * 0.45f, tipY - r * 0.06f)
                 canvas.drawPath(iconPath, iconPaint)
             }
             Md3eIcon.DELETE -> {
