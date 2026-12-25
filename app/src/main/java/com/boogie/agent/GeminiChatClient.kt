@@ -330,11 +330,13 @@ object GeminiChatClient {
             val preLogs = StringBuilder()
             val searchQuery = cleanUserQuestion.take(180)
             preLogs.appendLine("[${ts()}] [WEB-SEARCH] Проактивный поиск в 1 проход (${primaryProv.shortName}) -> «$searchQuery»")
+            NiobiEventBus.emit(NiobiLogTag.SEARCH, "Проактивный поиск (${primaryProv.shortName}) -> «$searchQuery»")
             withContext(Dispatchers.Main) {
                 onDelta("${CloudRevealController.BREATHE_MARK_STR}Ищу в интернете…")
             }
             val webResp = WebSearchEngine.search(searchQuery, maxResults = 8, providerKeys = searchProviderKeys) { msg ->
                 preLogs.appendLine("[${ts()}] $msg")
+                NiobiEventBus.ingestRaw(msg, defaultTag = NiobiLogTag.SEARCH)
             }
             if (webResp.hits.isNotEmpty()) {
                 val augmentedPrompt = buildString {
@@ -413,8 +415,10 @@ object GeminiChatClient {
             onDelta("${CloudRevealController.BREATHE_MARK_STR}Ищу в интернете…")
         }
 
+        NiobiEventBus.emit(NiobiLogTag.SEARCH, "Веб-поиск -> «$searchQuery»")
         val webResp = WebSearchEngine.search(searchQuery, maxResults = 8, providerKeys = searchProviderKeys) { msg ->
             extraLogs.appendLine("[${ts()}] $msg")
+            NiobiEventBus.ingestRaw(msg, defaultTag = NiobiLogTag.SEARCH)
         }
         val webBlock = WebSearchEngine.formatForPrompt(webResp)
         val augmentedPrompt = buildString {
@@ -489,6 +493,7 @@ object GeminiChatClient {
         fun log(msg: String) {
             logBuf.appendLine("[${ts()}] $msg")
             liveLogSnapshot = logBuf.toString()
+            NiobiEventBus.ingestRaw(msg, defaultTag = NiobiLogTag.API)
         }
 
         val attSummary = if (attachments.isNotEmpty()) {

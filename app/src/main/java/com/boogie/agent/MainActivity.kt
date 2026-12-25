@@ -163,6 +163,8 @@ class MainActivity : AppCompatActivity() {
     private var attachedHubCollector: kotlinx.coroutines.Job? = null
     private var attachedHubSessionId: String? = null
     private var appliedThemeSignature: String = ""
+    private lateinit var rightDrawerController: RightDrawerController
+    private lateinit var rightDrawerView: View
     private var runBtnIcon: ImageView? = null
 
     private var swipeStartX = 0f
@@ -811,8 +813,25 @@ class MainActivity : AppCompatActivity() {
             onImportGeminiLink = { showImportGeminiLinkDialog() }
         )
 
+        rightDrawerController = RightDrawerController(
+            activity = this,
+            pal = pal,
+            prefs = prefs,
+            drawerLayout = drawerLayout,
+            getActiveSessionId = { activeSessionId },
+            onScenariosChanged = {
+                rebuildQuickScenarioChips()
+                updateModeUi()
+            },
+            onCooldownsReset = {
+                refreshModelSubtitle()
+            }
+        )
+        rightDrawerView = rightDrawerController.buildDrawerView()
+
         drawerLayout.addView(contentRoot)
         drawerLayout.addView(drawerController.buildDrawerView(formatActiveModelLabel(withArrow = false)))
+        drawerLayout.addView(rightDrawerView)
         setContentView(drawerLayout)
         attachDrawerKeyboardHider()
 
@@ -821,6 +840,7 @@ class MainActivity : AppCompatActivity() {
                 when {
                     isFocusMenuOpen -> dismissFocusOverlay()
                     isSelectionMode -> exitSelectionMode()
+                    drawerLayout.isDrawerOpen(GravityCompat.END) -> drawerLayout.closeDrawer(GravityCompat.END)
                     drawerLayout.isDrawerOpen(GravityCompat.START) -> drawerLayout.closeDrawer(GravityCompat.START)
                     else -> {
                         isEnabled = false
@@ -1100,10 +1120,16 @@ class MainActivity : AppCompatActivity() {
                 if (::goalInput.isInitialized && goalInput.hasFocus()) {
                     hideKeyboardForDrawer()
                 }
+                if (::rightDrawerView.isInitialized && drawerView === rightDrawerView) {
+                    rightDrawerController.onDrawerOpened()
+                }
             }
 
             override fun onDrawerClosed(drawerView: View) {
                 lastOffset = 0f
+                if (::rightDrawerView.isInitialized && drawerView === rightDrawerView) {
+                    rightDrawerController.onDrawerClosed()
+                }
             }
         })
     }
@@ -1586,6 +1612,7 @@ class MainActivity : AppCompatActivity() {
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
         if (::drawerLayout.isInitialized &&
             !drawerLayout.isDrawerOpen(GravityCompat.START) &&
+            !drawerLayout.isDrawerOpen(GravityCompat.END) &&
             !isFocusMenuOpen &&
             !isSelectionMode
         ) {
@@ -1594,7 +1621,8 @@ class MainActivity : AppCompatActivity() {
                     val inBottom = ::bottomOverlay.isInitialized && isPointInsideView(bottomOverlay, ev.rawX, ev.rawY)
                     val hasSelection = (currentFocus as? TextView)?.hasSelection() == true
                     val inHScroll = isPointInHorizontallyScrollableView(drawerLayout, ev.rawX, ev.rawY)
-                    swipeTracking = !inBottom && !hasSelection && !inHScroll
+                    val inRightSystemEdge = ev.rawX >= (resources.displayMetrics.widthPixels - dp(24))
+                    swipeTracking = !inBottom && !hasSelection && !inHScroll && !inRightSystemEdge
                     swipeStartX = ev.rawX
                     swipeStartY = ev.rawY
                 }
@@ -1605,7 +1633,7 @@ class MainActivity : AppCompatActivity() {
                         val dy = ev.rawY - swipeStartY
                         val hasSelection = (currentFocus as? TextView)?.hasSelection() == true
                         val isLongHold = (ev.eventTime - ev.downTime) > 300L
-                        if (hasSelection || isLongHold || kotlin.math.abs(dy) > dp(24) || dx < -dp(20)) {
+                        if (hasSelection || isLongHold || kotlin.math.abs(dy) > dp(24)) {
                             swipeTracking = false
                         } else if (dx > dp(44) && dx > kotlin.math.abs(dy) * 1.5f) {
                             swipeTracking = false
@@ -1613,6 +1641,13 @@ class MainActivity : AppCompatActivity() {
                             super.dispatchTouchEvent(cancel)
                             cancel.recycle()
                             drawerLayout.openDrawer(GravityCompat.START)
+                            return true
+                        } else if (dx < -dp(44) && -dx > kotlin.math.abs(dy) * 1.5f) {
+                            swipeTracking = false
+                            val cancel = MotionEvent.obtain(ev).apply { action = MotionEvent.ACTION_CANCEL }
+                            super.dispatchTouchEvent(cancel)
+                            cancel.recycle()
+                            drawerLayout.openDrawer(GravityCompat.END)
                             return true
                         }
                     }
@@ -1663,6 +1698,7 @@ class MainActivity : AppCompatActivity() {
         focusBlurAnimator = null
         activeTypewriter?.cancel()
         cancelActiveChatStream()
+        if (::rightDrawerController.isInitialized) rightDrawerController.destroy()
         super.onDestroy()
     }
 
@@ -1740,6 +1776,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun renderSession(session: ChatSession) {
+        NiobiEventBus.emit(NiobiLogTag.UI, "Открыт чат: ${session.title} (${session.messages.size} сообщ.)")
+        if (::rightDrawerController.isInitialized) rightDrawerController.onSessionOrStateChanged()
         clearChatViews()
         hasPlaceholderCard = false
         if (session.messages.isEmpty()) {

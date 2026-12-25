@@ -74,6 +74,11 @@ object ChatStreamHub {
             )
         )
         flows[sessionId] = stateFlow
+        NiobiEventBus.emit(
+            NiobiLogTag.UI,
+            "Стрим чата запущен ($initialHeader)",
+            "session=${sessionId.take(8)} • ${userDisplayPrompt.take(140)}"
+        )
 
         var lastSnap = ""
         val job = hubScope.launch {
@@ -130,6 +135,10 @@ object ChatStreamHub {
                     m
                 }
 
+                NiobiEventBus.emit(
+                    if (res.isError) NiobiLogTag.ERR else NiobiLogTag.API,
+                    if (res.isError) "Чат ошибка: ${res.providerName}" else "Ответ готов: ${res.providerName}/${res.modelUsed} (${res.latencyMs} мс)"
+                )
                 stateFlow.value = stateFlow.value.copy(
                     status = HubStreamStatus.COMPLETED,
                     header = header,
@@ -140,6 +149,7 @@ object ChatStreamHub {
                 )
             } catch (_: CancellationException) {
                 val shouldSave = saveOnCancel.remove(sessionId) ?: false
+                NiobiEventBus.emit(NiobiLogTag.UI, "Стрим чата остановлен (savePartial=$shouldSave)")
                 if (shouldSave) {
                     val partial = lastSnap
                         .replace(CloudRevealController.BREATHE_MARK_STR, "")
@@ -189,6 +199,7 @@ object ChatStreamHub {
                 }
             } catch (t: Throwable) {
                 val errBody = "Ошибка при генерации ответа: ${t.message ?: t.javaClass.simpleName}"
+                NiobiEventBus.emit(NiobiLogTag.ERR, errBody)
                 val liveLogs = GeminiChatClient.getLiveLogSnapshot()
                 val savedMsg = withContext(NonCancellable) {
                     val m = if (replaceLastReport) {

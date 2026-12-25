@@ -114,6 +114,8 @@ object AgentState {
     fun setStatus(newStatus: Status, stepDesc: String = "") {
         _status.value = newStatus
         if (stepDesc.isNotEmpty()) _currentStepText.value = stepDesc
+        val info = if (stepDesc.isNotEmpty()) "${newStatus.name}: $stepDesc" else newStatus.name
+        NiobiEventBus.emit(NiobiLogTag.AGENT, "Статус -> $info")
     }
 
     fun setProgressMessage(stepDesc: String) {
@@ -161,6 +163,7 @@ object AgentState {
 
     fun addLog(entry: String, techDetail: String? = null) {
         _currentStepText.value = entry
+        NiobiEventBus.emit(NiobiLogTag.AGENT, entry, techDetail.orEmpty())
         val ts = nowTs()
         val detailLine = if (!techDetail.isNullOrBlank()) "[$ts] $entry | $techDetail" else "[$ts] $entry"
         synchronized(logLock) {
@@ -187,6 +190,7 @@ object AgentState {
     }
 
     fun addDetailedOnly(detail: String) {
+        NiobiEventBus.ingestRaw(detail, defaultTag = NiobiLogTag.AGENT)
         val ts = nowTs()
         synchronized(logLock) {
             detailedActionLog.add("[$ts] $detail")

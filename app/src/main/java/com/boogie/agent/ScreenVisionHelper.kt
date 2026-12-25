@@ -151,6 +151,7 @@ object ScreenVisionHelper {
         scaled.compress(Bitmap.CompressFormat.JPEG, 70, baos)
         scaled.recycle()
         val b64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
+        NiobiEventBus.recordVisionFrame(b64, cropLog ?: "Снимок ${targetW}×${targetH}")
         return RenderedScreenshot(b64, samples, cropLog)
     }
 
