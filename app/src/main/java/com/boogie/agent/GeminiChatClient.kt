@@ -488,6 +488,7 @@ object GeminiChatClient {
         allowClientWebSearch: Boolean = true
     ): DirectChatResult = withContext(Dispatchers.IO) {
         ProviderStatsStore.attachContext(context)
+        GeminiApiClient.attachBlockCache(context)
         val logBuf = StringBuilder()
         liveLogSnapshot = "[${ts()}] [CHAT] старт запроса"
         fun log(msg: String) {
@@ -902,7 +903,33 @@ object GeminiChatClient {
             }
             var geminiGeoBlocked = false
             var geminiDnsError = false
+            var geminiSafetyBlocked = false
+            var consecutiveEmptyModels = 0
             var searchFailedThisRequest = false
+            fun extractSafetyBlockReason(dataStr: String): String {
+                return try {
+                    val root = JSONObject(dataStr)
+                    val pf = root.optJSONObject("promptFeedback")
+                    val br = pf?.optString("blockReason", "")?.trim().orEmpty()
+                    if (br.isNotEmpty() && !br.equals("BLOCK_REASON_UNSPECIFIED", ignoreCase = true)) {
+                        return br
+                    }
+                    val cand = root.optJSONArray("candidates")?.optJSONObject(0)
+                    val fr = cand?.optString("finishReason", "")?.trim().orEmpty()
+                    if (fr.equals("SAFETY", ignoreCase = true) ||
+                        fr.equals("PROHIBITED_CONTENT", ignoreCase = true) ||
+                        fr.equals("BLOCKLIST", ignoreCase = true) ||
+                        fr.equals("SPII", ignoreCase = true) ||
+                        fr.equals("IMAGE_SAFETY", ignoreCase = true)
+                    ) {
+                        fr
+                    } else {
+                        ""
+                    }
+                } catch (_: Exception) {
+                    ""
+                }
+            }
             val pTrim = userPrompt.substringAfter("Запрос пользователя:", userPrompt).trim().ifEmpty { userPrompt.trim() }
             val skipSearchForMedia = !allowClientWebSearch ||
                 (attachments.isNotEmpty() && !WEB_HINT_REGEX.containsMatchIn(pTrim)) ||
@@ -939,6 +966,7 @@ object GeminiChatClient {
             var notFoundErrors = 0
             var modelNotFound = false
             var modelZeroLimit = false
+            var emptyOkErrors = 0
             var timedOut = false
             var modelAllowsSearch = true
             var gotReply: DirectChatResult? = null
@@ -1006,9 +1034,9 @@ object GeminiChatClient {
                                 }
                                 if (code == 429 && errBody.contains("limit: 0", ignoreCase = true)) {
                                     lastError = "HTTP 429 ($effModel): FreeTier limit: 0"
-                                    log("[CHAT-FALLBACK] У $effModel квота limit: 0 — пропускаю модель на 10 мин")
-                                    modelOverloadedUntilMs[model] = System.currentTimeMillis() + 600_000L
-                                    GeminiApiClient.modelBlockedUntilMs["gemini|$model"] = System.currentTimeMillis() + 600_000L
+                                    log("[CHAT-FALLBACK] У $effModel квота limit: 0 — скрываю модель на 6 ч")
+                                    modelOverloadedUntilMs[model] = System.currentTimeMillis() + GeminiApiClient.ZERO_LIMIT_COOLDOWN_MS
+                                    GeminiApiClient.markModelBlocked("gemini|$model", GeminiApiClient.ZERO_LIMIT_COOLDOWN_MS)
                                     modelZeroLimit = true
                                     return@use
                                 }
@@ -1078,19 +1106,13 @@ object GeminiChatClient {
                                 log("[CHAT-SEARCH] Без поиска ответ прошёл — отключаю google_search ($searchBucket) на 30 мин")
                             }
 
-                            modelOverloadedUntilMs.remove(model)
-                            GeminiApiClient.modelBlockedUntilMs.remove("gemini|$model")
-                            ModelAvailabilityTester.recordPassiveOk("gemini", model, 0L)
-                            if (model != primaryModel) {
-                                log("[CHAT-FALLBACK] Ответ от $effModel (основная $primaryModel сохранена)")
-                            }
-
                             val acc = StringBuilder()
                             val rawFallback = StringBuilder()
                             val searchQueries = LinkedHashSet<String>()
                             val searchSources = LinkedHashSet<String>()
                             var gotSse = false
                             var lastFinishReason = ""
+                            var safetyBlockReason = ""
                             var streamBroken = false
                             val reader = BufferedReader(InputStreamReader(body.byteStream(), Charsets.UTF_8))
 
@@ -1102,6 +1124,8 @@ object GeminiChatClient {
                                     if (dataStr.isEmpty() || dataStr == "[DONE]") continue
                                     gotSse = true
                                     extractGroundingFromChunk(dataStr, searchQueries, searchSources)
+                                    val br = extractSafetyBlockReason(dataStr)
+                                    if (br.isNotEmpty()) safetyBlockReason = br
                                     val fr = extractFinishReasonFromChunk(dataStr)
                                     if (fr.isNotEmpty()) lastFinishReason = fr
                                     val chunkText = extractTextFromChunk(dataStr)
@@ -1127,6 +1151,8 @@ object GeminiChatClient {
                             if (!gotSse && rawFallback.isNotEmpty()) {
                                 val rawStr = rawFallback.toString()
                                 extractGroundingFromChunk(rawStr, searchQueries, searchSources)
+                                val br = extractSafetyBlockReason(rawStr)
+                                if (br.isNotEmpty()) safetyBlockReason = br
                                 val fr = extractFinishReasonFromChunk(rawStr)
                                 if (fr.isNotEmpty()) lastFinishReason = fr
                                 val singleText = extractTextFromChunk(rawStr)
@@ -1246,6 +1272,12 @@ object GeminiChatClient {
 
                             val rawFinal = combinedRaw
                             if (rawFinal.isNotEmpty()) {
+                                modelOverloadedUntilMs.remove(model)
+                                GeminiApiClient.unblockModel("gemini|$model")
+                                ModelAvailabilityTester.recordPassiveOk("gemini", model, System.currentTimeMillis() - startMs)
+                                if (model != primaryModel) {
+                                    log("[CHAT-FALLBACK] Ответ от $effModel (основная $primaryModel сохранена)")
+                                }
                                 gotReply = finalizeChatText(
                                     rawFinal = rawFinal,
                                     provider = AiProvider.GEMINI,
@@ -1256,9 +1288,14 @@ object GeminiChatClient {
                                     isFallback = provIdx > 0 || (prefs.modelSelectionMode == "manual" && model != primaryModel)
                                 )
                                 return@use
+                            } else if (safetyBlockReason.isNotEmpty()) {
+                                lastError = "Фильтр Gemini заблокировал запрос ($safetyBlockReason)"
+                                log("[CHAT-WARN] Фильтр Gemini ($safetyBlockReason) на $effModel — прерываю перебор Gemini")
+                                geminiSafetyBlocked = true
                             } else {
+                                emptyOkErrors++
                                 lastError = "Пустой ответ от модели ($effModel)"
-                                log("[CHAT-WARN] HTTP 200, но текст ответа пуст")
+                                log("[CHAT-WARN] HTTP 200, но текст ответа пуст ($effModel, finish=${lastFinishReason.ifEmpty { "NONE" }})")
                             }
                         }
                     } catch (e: Exception) {
@@ -1284,8 +1321,16 @@ object GeminiChatClient {
                 } while (retryWithoutSearch)
 
                 gotReply?.let { return@withContext it }
-                if (geminiGeoBlocked || geminiDnsError) break
+                if (geminiGeoBlocked || geminiDnsError || geminiSafetyBlocked) break
                 if (modelZeroLimit) break
+                if (emptyOkErrors >= 1) {
+                    consecutiveEmptyModels++
+                    if (consecutiveEmptyModels >= 3) {
+                        log("[CHAT-WARN] 3 модели Gemini подряд вернули пустой HTTP 200 — переключаю провайдер")
+                        geminiSafetyBlocked = true
+                    }
+                    break
+                }
 
                 val overloadLimit = 1
                 if (timedOut || overloadErrors >= overloadLimit) {
@@ -1294,8 +1339,8 @@ object GeminiChatClient {
                     break
                 }
                 if (modelNotFound) {
-                    GeminiApiClient.modelBlockedUntilMs["gemini|$model"] = System.currentTimeMillis() + GeminiApiClient.MODEL_BLOCKED_COOLDOWN_MS
-                    log("[CHAT-FALLBACK] Модель $model недоступна (404), пробую следующую")
+                    GeminiApiClient.markModelBlocked("gemini|$model", GeminiApiClient.NOT_FOUND_COOLDOWN_MS)
+                    log("[CHAT-FALLBACK] Модель $model недоступна (404) — скрываю на 12 ч")
                     break
                 }
                 if (model != primaryModel && rateLimitErrors >= 3) {
@@ -1312,7 +1357,7 @@ object GeminiChatClient {
                     delay(250L)
                 }
             }
-                if (geminiGeoBlocked || geminiDnsError) break
+                if (geminiGeoBlocked || geminiDnsError || geminiSafetyBlocked) break
             }
         }
 

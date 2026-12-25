@@ -1067,7 +1067,7 @@ class RightDrawerController(
     private fun resetAllCooldowns() {
         val before = collectActiveCooldowns().size
         GeminiApiClient.overloadedUntilMs.clear()
-        GeminiApiClient.modelBlockedUntilMs.clear()
+        GeminiApiClient.clearPersistentModelBlocks()
         GeminiApiClient.keyRateLimitedUntilMs.clear()
         GeminiApiClient.providerBlockedUntilMs.clear()
         MultiProviderAdapter.visionDisabledKeys.clear()

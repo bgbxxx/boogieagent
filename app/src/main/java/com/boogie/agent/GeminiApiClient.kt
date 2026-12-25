@@ -30,7 +30,78 @@ class GeminiApiClient(private val prefs: PrefsManager) {
         internal const val MODEL_BLOCKED_COOLDOWN_MS = 1_800_000L
         internal val providerBlockedUntilMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
         internal const val PROVIDER_BLOCKED_COOLDOWN_MS = 600_000L
+        internal const val ZERO_LIMIT_COOLDOWN_MS = 6L * 3_600_000L
+        internal const val NOT_FOUND_COOLDOWN_MS = 12L * 3_600_000L
         private val noThinkingModels = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+        private const val BLOCK_CACHE_PREFS = "niobi_model_blocks_v1"
+        private const val KEY_BLOCK_JSON = "blocks_json"
+        private val blockCacheLock = Any()
+        @Volatile private var blockCacheCtx: android.content.Context? = null
+        @Volatile private var blockCacheLoaded = false
+
+        fun attachBlockCache(context: android.content.Context) {
+            val ctx = context.applicationContext
+            blockCacheCtx = ctx
+            if (blockCacheLoaded) return
+            synchronized(blockCacheLock) {
+                if (blockCacheLoaded) return
+                blockCacheLoaded = true
+                try {
+                    val raw = ctx.getSharedPreferences(BLOCK_CACHE_PREFS, android.content.Context.MODE_PRIVATE)
+                        .getString(KEY_BLOCK_JSON, "") ?: ""
+                    if (raw.isNotBlank()) {
+                        val obj = JSONObject(raw)
+                        val now = System.currentTimeMillis()
+                        val it = obj.keys()
+                        while (it.hasNext()) {
+                            val k = it.next()
+                            val until = obj.optLong(k, 0L)
+                            if (until > now) {
+                                modelBlockedUntilMs[k] = until
+                            }
+                        }
+                    }
+                } catch (_: Exception) {}
+            }
+        }
+
+        fun markModelBlocked(scopeModelKey: String, durationMs: Long) {
+            val until = System.currentTimeMillis() + durationMs
+            modelBlockedUntilMs[scopeModelKey] = until
+            persistModelBlocks()
+        }
+
+        fun unblockModel(scopeModelKey: String) {
+            if (modelBlockedUntilMs.remove(scopeModelKey) != null) {
+                persistModelBlocks()
+            }
+        }
+
+        fun clearPersistentModelBlocks() {
+            modelBlockedUntilMs.clear()
+            synchronized(blockCacheLock) {
+                try {
+                    blockCacheCtx?.getSharedPreferences(BLOCK_CACHE_PREFS, android.content.Context.MODE_PRIVATE)
+                        ?.edit()?.remove(KEY_BLOCK_JSON)?.apply()
+                } catch (_: Exception) {}
+            }
+        }
+
+        private fun persistModelBlocks() {
+            val ctx = blockCacheCtx ?: return
+            synchronized(blockCacheLock) {
+                try {
+                    val now = System.currentTimeMillis()
+                    val obj = JSONObject()
+                    modelBlockedUntilMs.forEach { (k, until) ->
+                        if (until > now) obj.put(k, until)
+                    }
+                    ctx.getSharedPreferences(BLOCK_CACHE_PREFS, android.content.Context.MODE_PRIVATE)
+                        .edit().putString(KEY_BLOCK_JSON, obj.toString()).apply()
+                } catch (_: Exception) {}
+            }
+        }
     }
 
     private val client = OkHttpClient.Builder()

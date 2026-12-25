@@ -55,6 +55,7 @@ class AssistOverlayActivity : AppCompatActivity() {
     private lateinit var attachScroll: HorizontalScrollView
     private lateinit var attachRow: LinearLayout
     private lateinit var modeSwitchGroup: Md3eConnectedGroup
+    private lateinit var newChatChipTv: TextView
     private lateinit var openInChatChipTv: TextView
     private lateinit var topChipRow: LinearLayout
     private lateinit var dockView: LinearLayout
@@ -83,6 +84,8 @@ class AssistOverlayActivity : AppCompatActivity() {
     private var activeReveal: CloudRevealController? = null
     private var overlaySessionId: String? = null
     private var handedOffToMain: Boolean = false
+    private var minimizedToBackground: Boolean = false
+    private var isOverlayStreaming: Boolean = false
 
     private val density get() = resources.displayMetrics.density
     private fun dp(v: Int): Int = (v * density).toInt()
@@ -139,22 +142,46 @@ class AssistOverlayActivity : AppCompatActivity() {
         buildUi()
         setContentView(rootFrame)
         setupSmoothInsets()
+        val pendingSid = AssistBackgroundManager.getPendingSessionId()
+        if (!pendingSid.isNullOrBlank()) {
+            restorePendingOverlaySession(pendingSid)
+        }
         playEnterAnimation()
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        resetForNewChat()
+        val pendingSid = AssistBackgroundManager.getPendingSessionId()
+        if (!pendingSid.isNullOrBlank()) {
+            if (overlaySessionId != pendingSid || feedList.childCount == 0) {
+                restorePendingOverlaySession(pendingSid)
+            } else {
+                AssistBackgroundManager.onOverlayOpened(pendingSid)
+            }
+            isDismissing = false
+            minimizedToBackground = false
+            playEnterAnimation()
+        } else {
+            resetForNewChat(cancelStream = false)
+        }
     }
 
-    private fun resetForNewChat() {
+    private fun resetForNewChat(cancelStream: Boolean = false) {
         activeChatJob?.cancel()
+        activeChatJob = null
         activeReveal?.cancel()
-        if (!handedOffToMain) {
-            overlaySessionId?.let { ChatStreamHub.cancel(it, savePartial = false) }
+        activeReveal = null
+        val prevSid = overlaySessionId
+        if (!prevSid.isNullOrBlank()) {
+            AssistBackgroundManager.markSessionViewed(prevSid)
+            if (cancelStream && !handedOffToMain) {
+                ChatStreamHub.cancel(prevSid, savePartial = true)
+            }
         }
+        isOverlayStreaming = false
         handedOffToMain = false
+        minimizedToBackground = false
         overlaySessionId = null
         isDismissing = false
         hasEntered = false
@@ -164,8 +191,81 @@ class AssistOverlayActivity : AppCompatActivity() {
         inputEt.setText("")
         feedList.removeAllViews()
         feedScroll.visibility = View.GONE
+        newChatChipTv.visibility = View.GONE
         openInChatChipTv.visibility = View.GONE
+        updateSendState()
         playEnterAnimation()
+    }
+
+    private fun restorePendingOverlaySession(sessionId: String) {
+        val sess = ChatHistoryStore.getSession(this, sessionId)
+        if (sess == null) {
+            AssistBackgroundManager.markSessionViewed(sessionId)
+            return
+        }
+        AssistBackgroundManager.onOverlayOpened(sessionId)
+        activeChatJob?.cancel()
+        activeChatJob = null
+        activeReveal?.cancel()
+        activeReveal = null
+        isOverlayStreaming = false
+        handedOffToMain = false
+        minimizedToBackground = false
+        overlaySessionId = sessionId
+        prefs.lastSessionId = sessionId
+        feedList.removeAllViews()
+        showFeed()
+
+        val msgs = sess.messages.toList()
+        for (m in msgs) {
+            if (m.role == "user") {
+                appendUserBubbleToFeed(m.body, m.attachments, animate = false)
+            } else {
+                val (hTv, contentBox, _) = appendAiCardToFeed(m.header.ifBlank { "Niobi" }, animate = false)
+                contentBox.tag = m.body
+                (hTv.parent as? android.view.ViewGroup)?.findViewWithTag<View>("ai_copy_btn")?.visibility =
+                    if (m.body.isNotBlank()) View.VISIBLE else View.GONE
+                if (m.body.isNotBlank()) {
+                    MarkdownRenderer.renderInto(this, contentBox, m.body, pal, isSelectable = true)
+                }
+            }
+        }
+
+        val liveFlow = ChatStreamHub.getStreamFlow(sessionId)
+        if (liveFlow != null && liveFlow.value.status == HubStreamStatus.RUNNING) {
+            val curState = liveFlow.value
+            val (hTv, contentBox, streamTv) = appendAiCardToFeed(
+                curState.header.ifBlank { "Niobi • думаю..." },
+                animate = false
+            )
+            feedAutoScrollPaused = false
+            val reveal = CloudRevealController(
+                scope = lifecycleScope,
+                bodyTv = streamTv,
+                baseTextColor = pal.onSurface,
+                cloudTintColor = pal.primary,
+                density = density,
+                waitingIndicator = true,
+                onContentGrew = { scrollFeedToBottomIfNearEnd() }
+            ).start()
+            if (curState.snapshot.isNotEmpty()) {
+                reveal.updateTarget(curState.snapshot)
+            }
+            activeReveal = reveal
+            attachOverlayStreamCollector(
+                sid = sessionId,
+                streamFlow = liveFlow,
+                hTv = hTv,
+                contentBox = contentBox,
+                reveal = reveal,
+                fallbackPrompt = curState.userDisplayPrompt,
+                fallbackAtts = curState.attachments
+            )
+        } else {
+            AssistBackgroundManager.markSessionViewed(sessionId)
+            updateSendState()
+        }
+        scrollFeedToBottom()
     }
 
     private fun playEnterAnimation() {
@@ -419,6 +519,26 @@ class AssistOverlayActivity : AppCompatActivity() {
             }
         }
         val chipSpacer = View(this).apply { layoutParams = LinearLayout.LayoutParams(0, 1, 1f) }
+        newChatChipTv = TextView(this).apply {
+            text = "+ Новый"
+            textSize = 11.5f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setTextColor(pal.onSurface)
+            setPadding(dp(11), dp(5), dp(11), dp(5))
+            elevation = dp(4).toFloat()
+            background = GradientDrawable().apply {
+                setColor(Color.argb(242, Color.red(pal.surfaceContainerHigh), Color.green(pal.surfaceContainerHigh), Color.blue(pal.surfaceContainerHigh)))
+                cornerRadius = dp(16).toFloat()
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = dp(6) }
+            visibility = View.GONE
+            Md3eStyle.applySpringPress(this, 0.95f)
+            setOnClickListener {
+                resetForNewChat(cancelStream = false)
+            }
+        }
         openInChatChipTv = TextView(this).apply {
             text = "В чат ↗"
             textSize = 11.5f
@@ -436,6 +556,7 @@ class AssistOverlayActivity : AppCompatActivity() {
         }
         topChipRow.addView(modeSwitchGroup)
         topChipRow.addView(chipSpacer)
+        topChipRow.addView(newChatChipTv)
         topChipRow.addView(openInChatChipTv)
         bottomColumn.addView(topChipRow)
 
@@ -537,7 +658,9 @@ class AssistOverlayActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(dp(38), dp(38)).apply { marginStart = dp(4) }
             contentDescription = "Отправить"
             addView(sendIcon)
-            setOnClickListener { submitInput() }
+            setOnClickListener {
+                if (isOverlayStreaming) stopOverlayStreamExplicitly() else submitInput()
+            }
         }
 
         dockView.addView(lassoBtn)
@@ -555,6 +678,11 @@ class AssistOverlayActivity : AppCompatActivity() {
     private fun showFeed() {
         updateFeedMaxHeight()
         if (feedScroll.visibility != View.VISIBLE) feedScroll.visibility = View.VISIBLE
+        if (overlaySessionId != null && newChatChipTv.visibility != View.VISIBLE) {
+            newChatChipTv.visibility = View.VISIBLE
+            newChatChipTv.alpha = 0f
+            newChatChipTv.animate().alpha(1f).setDuration(200L).start()
+        }
         if (overlaySessionId != null && openInChatChipTv.visibility != View.VISIBLE) {
             openInChatChipTv.visibility = View.VISIBLE
             openInChatChipTv.alpha = 0f
@@ -785,9 +913,34 @@ class AssistOverlayActivity : AppCompatActivity() {
     }
 
     private fun updateSendState() {
+        if (isOverlayStreaming) {
+            sendIcon.setImageResource(R.drawable.ic_pause)
+            (sendBtn.background as? GradientDrawable)?.setColor(pal.errorContainer)
+            sendIcon.setColorFilter(pal.onErrorContainer)
+            sendBtn.contentDescription = "Остановить ответ"
+            return
+        }
+        sendIcon.setImageResource(R.drawable.ic_arrow_up)
         val ready = !inputEt.text.isNullOrBlank() || pendingAttachments.isNotEmpty()
         (sendBtn.background as? GradientDrawable)?.setColor(if (ready) pal.primary else pal.surfaceContainerHigh)
         sendIcon.setColorFilter(if (ready) pal.onPrimary else pal.onSurfaceVariant)
+        sendBtn.contentDescription = "Отправить"
+    }
+
+    private fun stopOverlayStreamExplicitly() {
+        val sid = overlaySessionId
+        isOverlayStreaming = false
+        minimizedToBackground = false
+        activeChatJob?.cancel()
+        activeChatJob = null
+        activeReveal?.cancel()
+        activeReveal = null
+        if (!sid.isNullOrBlank()) {
+            ChatStreamHub.cancel(sid, savePartial = true)
+            AssistBackgroundManager.markSessionViewed(sid)
+        }
+        updateSendState()
+        Toast.makeText(this, "Генерация остановлена", Toast.LENGTH_SHORT).show()
     }
 
     private fun hideKeyboard() {
@@ -1049,7 +1202,28 @@ class AssistOverlayActivity : AppCompatActivity() {
             attachments = atts,
             initialHeader = "Niobi • думаю..."
         )
+        attachOverlayStreamCollector(
+            sid = sid,
+            streamFlow = streamFlow,
+            hTv = hTv,
+            contentBox = contentBox,
+            reveal = reveal,
+            fallbackPrompt = prompt,
+            fallbackAtts = atts
+        )
+    }
 
+    private fun attachOverlayStreamCollector(
+        sid: String,
+        streamFlow: kotlinx.coroutines.flow.StateFlow<HubStreamState>,
+        hTv: TextView,
+        contentBox: LinearLayout,
+        reveal: CloudRevealController,
+        fallbackPrompt: String,
+        fallbackAtts: List<ChatAttachment>
+    ) {
+        isOverlayStreaming = true
+        updateSendState()
         activeChatJob = lifecycleScope.launch {
             val finalState = streamFlow.first { state ->
                 if (state.status == HubStreamStatus.RUNNING) {
@@ -1062,8 +1236,11 @@ class AssistOverlayActivity : AppCompatActivity() {
                 }
             }
             reveal.cancel()
-            if (isFinishing || isDestroyed || handedOffToMain) return@launch
+            isOverlayStreaming = false
+            updateSendState()
+            if (isFinishing || isDestroyed || handedOffToMain || minimizedToBackground) return@launch
 
+            AssistBackgroundManager.markSessionViewed(sid)
             val finalReply = finalState.snapshot
             hTv.text = finalState.header.ifBlank { "Niobi" }
             contentBox.tag = finalReply
@@ -1074,7 +1251,7 @@ class AssistOverlayActivity : AppCompatActivity() {
             }
             val res = finalState.result
             if (res != null && res.suggestSwitchToAgent && !res.isError) {
-                val goalToRun = res.suggestedAgentGoal.ifBlank { prompt }
+                val goalToRun = res.suggestedAgentGoal.ifBlank { fallbackPrompt }
                 contentBox.addView(TextView(this@AssistOverlayActivity).apply {
                     tag = "agent_switch_btn"
                     text = "Запустить задачу в Агенте →"
@@ -1090,7 +1267,7 @@ class AssistOverlayActivity : AppCompatActivity() {
                     layoutParams = LinearLayout.LayoutParams(
                         LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
                     ).apply { topMargin = dp(8) }
-                    setOnClickListener { launchAgentAndDismiss(goalToRun, atts) }
+                    setOnClickListener { launchAgentAndDismiss(goalToRun, fallbackAtts) }
                 })
             }
             scrollFeedToBottomIfNearEnd()
@@ -1153,7 +1330,10 @@ class AssistOverlayActivity : AppCompatActivity() {
 
     private fun openCurrentSessionInMain() {
         val sid = overlaySessionId
-        if (!sid.isNullOrBlank()) prefs.lastSessionId = sid
+        if (!sid.isNullOrBlank()) {
+            prefs.lastSessionId = sid
+            AssistBackgroundManager.markSessionViewed(sid)
+        }
         dismissSmoothly(keepStreamAlive = true) {
             val intent = Intent(this, MainActivity::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
@@ -1166,12 +1346,18 @@ class AssistOverlayActivity : AppCompatActivity() {
     private fun dismissSmoothly(keepStreamAlive: Boolean = false, afterDismiss: (() -> Unit)? = null) {
         if (isDismissing) return
         isDismissing = true
+        val sid = overlaySessionId
+        val streamRunningNow = !sid.isNullOrBlank() && ChatStreamHub.isRunning(sid)
         handedOffToMain = keepStreamAlive
+        minimizedToBackground = !keepStreamAlive && streamRunningNow
         hideKeyboard()
         activeChatJob?.cancel()
+        activeChatJob = null
         activeReveal?.cancel()
-        if (!keepStreamAlive) {
-            overlaySessionId?.let { ChatStreamHub.cancel(it, savePartial = false) }
+        activeReveal = null
+        isOverlayStreaming = false
+        if (minimizedToBackground && !sid.isNullOrBlank()) {
+            AssistBackgroundManager.enterBackgroundWaiting(applicationContext, sid)
         }
         if (isLassoActive) setLassoMode(false)
         edgeGlowView.setVisibleTarget(false)
@@ -1199,8 +1385,10 @@ class AssistOverlayActivity : AppCompatActivity() {
     override fun onDestroy() {
         activeChatJob?.cancel()
         activeReveal?.cancel()
-        if (!handedOffToMain) {
-            overlaySessionId?.let { ChatStreamHub.cancel(it, savePartial = false) }
+        val sid = overlaySessionId
+        if (!handedOffToMain && !minimizedToBackground && !sid.isNullOrBlank() && ChatStreamHub.isRunning(sid)) {
+            minimizedToBackground = true
+            AssistBackgroundManager.enterBackgroundWaiting(applicationContext, sid)
         }
         super.onDestroy()
     }
