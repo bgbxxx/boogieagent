@@ -42,7 +42,7 @@ import java.util.Locale
 class DevToolsActivity : AppCompatActivity() {
 
     private companion object {
-        const val DEV_APK_DIRECT_URL = "https://github.com/bgbxxx/boogieagent/releases/download/dev/Niobi_dev.apk"
+        const val DEV_APK_DIRECT_URL = "https://github.com/bgbxxx/niobi/releases/download/dev/Niobi_dev.apk"
     }
 
     private data class ActiveBlockEntry(

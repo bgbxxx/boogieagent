@@ -35,7 +35,7 @@ enum class UpdateChannel(val id: String, val label: String, val shortTag: String
 }
 
 object UpdateChecker {
-    private const val REPO_SLUG = "bgbxxx/boogieagent"
+    private const val REPO_SLUG = "bgbxxx/niobi"
     private const val RELEASES_API_LATEST = "https://api.github.com/repos/$REPO_SLUG/releases/latest"
     private const val RELEASES_API_DEV = "https://api.github.com/repos/$REPO_SLUG/releases/tags/dev"
     private const val RELEASES_WEB_LATEST = "https://github.com/$REPO_SLUG/releases/latest"

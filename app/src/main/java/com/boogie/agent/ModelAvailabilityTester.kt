@@ -463,7 +463,7 @@ object ModelAvailabilityTester {
                         .header("Authorization", "Bearer $apiKey")
                         .apply {
                             if (provider == AiProvider.OPENROUTER) {
-                                header("HTTP-Referer", "https://github.com/bgbxxx/boogieagent")
+                                header("HTTP-Referer", "https://github.com/bgbxxx/niobi")
                                 header("X-Title", "Niobi")
                             }
                         }

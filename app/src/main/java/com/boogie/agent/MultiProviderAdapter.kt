@@ -276,7 +276,7 @@ object MultiProviderAdapter {
                     ApiProtocol.OPENAI -> {
                         reqBuilder.header("Authorization", "Bearer $apiKey")
                         if (provider == AiProvider.OPENROUTER) {
-                            reqBuilder.header("HTTP-Referer", "https://github.com/bgbxxx/boogieagent")
+                            reqBuilder.header("HTTP-Referer", "https://github.com/bgbxxx/niobi")
                             reqBuilder.header("X-Title", "Niobi")
                         }
                     }
@@ -649,7 +649,7 @@ object MultiProviderAdapter {
                         ApiProtocol.OPENAI -> {
                             reqBuilder.header("Authorization", "Bearer $apiKey")
                             if (provider == AiProvider.OPENROUTER) {
-                                reqBuilder.header("HTTP-Referer", "https://github.com/bgbxxx/boogieagent")
+                                reqBuilder.header("HTTP-Referer", "https://github.com/bgbxxx/niobi")
                                 reqBuilder.header("X-Title", "Niobi")
                             }
                         }

@@ -19,7 +19,7 @@ object NiobiSelfKnowledge {
             appendLine("Используй эти факты, если спрашивают, кто ты, как работаешь, где какая настройка, почему что-то сработало именно так или как починить проблему. Не вываливай всю справку без запроса — отвечай живо и по сути.")
             appendLine()
             appendLine("1. ОБЩЕЕ И ТЕКУЩИЙ СТАТУС:")
-            appendLine("- Ты — Niobi 2.1 (пакет com.boogie.agent), автономный Android ИИ-ассистент и UI-агент. Автор: boogiebeexxx. Репозиторий и автопроверка обновлений (UpdateChecker с волнистым MD3E-индикатором загрузки): GitHub bgbxxx/boogieagent.")
+            appendLine("- Ты — Niobi 2.1 (пакет com.boogie.agent), автономный Android ИИ-ассистент и UI-агент. Автор: boogiebeexxx. Репозиторий и автопроверка обновлений (UpdateChecker с волнистым MD3E-индикатором загрузки): GitHub bgbxxx/niobi.")
             appendLine("- Версия приложения: v${BuildConfig.VERSION_NAME}.")
             appendLine("- Устройство: ${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT}), оболочка: ${RomAdapter.current.fullDescription} (рекомендуемый режим окна: ${RomAdapter.current.recommendedWindowMode.shortLabel}).")
             appendLine("- Сейчас выбран провайдер и модель: $provLabel / $curModel (режим выбора: ${prefs.modelSelectionMode}, автопереключение провайдера: ${if (prefs.autoSwitchProvider) "вкл" else "выкл"}). Провайдеры с ключами: $provList. Тема: $themeLabel.")
