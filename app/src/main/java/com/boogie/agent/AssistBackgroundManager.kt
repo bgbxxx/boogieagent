@@ -12,6 +12,10 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.os.VibrationAttributes
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import android.provider.Settings
 import android.view.Gravity
 import android.view.RoundedCorner
@@ -320,6 +324,8 @@ object AssistBackgroundManager {
 
         private companion object {
             const val ANGLE_TABLE_SIZE = 512
+            const val ERROR_RED = 0xFFFF1724.toInt()
+            const val ERROR_HIGHLIGHT = 0xFFFF5252.toInt()
         }
 
         private val d = resources.displayMetrics.density
@@ -359,6 +365,9 @@ object AssistBackgroundManager {
         private var fadeOutAlpha = 1f
         private var pulseTime = 0f
         private var flashElapsed = 0f
+        private var isErrorMode = false
+        private var flash1Vibrated = false
+        private var flash2Vibrated = false
 
         private var accentColor = pal.primary
         private var highlightColor = Md3eStyle.blendColors(pal.primary, Color.WHITE, 0.48f)
@@ -380,6 +389,9 @@ object AssistBackgroundManager {
         fun startOrbiting() {
             phase = Phase.ORBITING
             isFadingOut = false
+            isErrorMode = false
+            flash1Vibrated = false
+            flash2Vibrated = false
             currentSpeed = cfg.speedRevPerSec
             enterAlpha = 0f
             fadeOutAlpha = 1f
@@ -391,17 +403,45 @@ object AssistBackgroundManager {
 
         fun triggerAnswerArrived(isError: Boolean) {
             if (isFadingOut || phase == Phase.DONE) return
+            isErrorMode = isError
             if (isError) {
-                accentColor = Md3eBadges.BAD_BG
-                highlightColor = Md3eStyle.blendColors(Md3eBadges.BAD_BG, Color.WHITE, 0.45f)
+                accentColor = ERROR_RED
+                highlightColor = ERROR_HIGHLIGHT
             }
             if (phase == Phase.ORBITING) {
                 val tailSpan = cfg.tailFraction.coerceIn(0.08f, 0.65f)
                 frozenTailU = if (cfg.clockwise) headU - tailSpan else headU + tailSpan
                 closeProgress = 0f
+                flash1Vibrated = false
+                flash2Vibrated = false
                 phase = Phase.CLOSING
                 startLoop()
             }
+        }
+
+        @Suppress("DEPRECATION")
+        private fun triggerErrorVibration(durationMs: Long, amplitude: Int) {
+            try {
+                val vib: Vibrator? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    (context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
+                } else {
+                    context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+                }
+                if (vib == null || !vib.hasVibrator()) return
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    val effect = VibrationEffect.createOneShot(durationMs, amplitude.coerceIn(1, 255))
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        val attrs = VibrationAttributes.Builder()
+                            .setUsage(VibrationAttributes.USAGE_NOTIFICATION)
+                            .build()
+                        vib.vibrate(effect, attrs)
+                    } else {
+                        vib.vibrate(effect)
+                    }
+                } else {
+                    vib.vibrate(durationMs)
+                }
+            } catch (_: Exception) {}
         }
 
         fun fadeOutAndFinish() {
@@ -590,10 +630,24 @@ object AssistBackgroundManager {
                     if (covered >= 1.0f) {
                         phase = Phase.FLASHING
                         flashElapsed = 0f
+                        flash1Vibrated = false
+                        flash2Vibrated = false
+                        if (isErrorMode && !isFadingOut) {
+                            flash1Vibrated = true
+                            val spd = cfg.flashSpeed.coerceIn(0.35f, 2.5f)
+                            val dur1 = (95f / spd).toLong().coerceIn(55L, 165L)
+                            triggerErrorVibration(dur1, 235)
+                        }
                     }
                 }
                 Phase.FLASHING -> {
-                    flashElapsed += dt * cfg.flashSpeed.coerceIn(0.35f, 2.5f)
+                    val spd = cfg.flashSpeed.coerceIn(0.35f, 2.5f)
+                    flashElapsed += dt * spd
+                    if (isErrorMode && !isFadingOut && !flash2Vibrated && flashElapsed >= 0.30f) {
+                        flash2Vibrated = true
+                        val dur2 = (130f / spd).toLong().coerceIn(70L, 210L)
+                        triggerErrorVibration(dur2, 255)
+                    }
                     if (flashElapsed >= 0.96f) {
                         phase = Phase.DONE
                         running = false
@@ -709,16 +763,19 @@ object AssistBackgroundManager {
                     val ab = Color.blue(accentColor)
 
                     if (cfg.glowEnabled) {
+                        val outerAlphaMul = if (isErrorMode) 118f else 82f
+                        val midAlphaMul = if (isErrorMode) 210f else 165f
                         outerGlowPaint.strokeWidth = (13f + 7f * intensity) * thickScale * d
-                        outerGlowPaint.color = Color.argb((intensity * 82f).toInt().coerceIn(0, 255), ar, ag, ab)
+                        outerGlowPaint.color = Color.argb((intensity * outerAlphaMul).toInt().coerceIn(0, 255), ar, ag, ab)
                         canvas.drawPath(perimeterPath, outerGlowPaint)
 
                         midGlowPaint.strokeWidth = (6.8f + 3.0f * intensity) * thickScale * d
-                        midGlowPaint.color = Color.argb((intensity * 165f).toInt().coerceIn(0, 255), ar, ag, ab)
+                        midGlowPaint.color = Color.argb((intensity * midAlphaMul).toInt().coerceIn(0, 255), ar, ag, ab)
                         canvas.drawPath(perimeterPath, midGlowPaint)
                     }
 
-                    val coreCol = Md3eStyle.blendColors(accentColor, Color.WHITE, intensity * 0.60f)
+                    val coreWhiteMix = if (isErrorMode) intensity * 0.22f else intensity * 0.60f
+                    val coreCol = Md3eStyle.blendColors(accentColor, Color.WHITE, coreWhiteMix)
                     corePaint.strokeWidth = (2.8f + 1.3f * intensity) * thickScale * d
                     corePaint.color = Color.argb(
                         (intensity * 255f).toInt().coerceIn(0, 255),
@@ -759,12 +816,14 @@ object AssistBackgroundManager {
                 if (fade <= 0.01f) continue
 
                 if (cfg.glowEnabled) {
+                    val outerMul = if (isErrorMode) 78f else 52f
+                    val midMul = if (isErrorMode) 172f else 126f
                     outerGlowPaint.strokeWidth = (5f + 7.5f * t) * widthMul * d
-                    outerGlowPaint.color = Color.argb((fade * 52f).toInt().coerceIn(0, 255), ar, ag, ab)
+                    outerGlowPaint.color = Color.argb((fade * outerMul).toInt().coerceIn(0, 255), ar, ag, ab)
                     drawSpan(canvas, n0, n1, outerGlowPaint)
 
                     midGlowPaint.strokeWidth = (3.0f + 3.6f * t) * widthMul * d
-                    midGlowPaint.color = Color.argb((fade * 126f).toInt().coerceIn(0, 255), ar, ag, ab)
+                    midGlowPaint.color = Color.argb((fade * midMul).toInt().coerceIn(0, 255), ar, ag, ab)
                     drawSpan(canvas, n0, n1, midGlowPaint)
                 }
 
