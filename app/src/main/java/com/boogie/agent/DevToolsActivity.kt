@@ -1289,6 +1289,7 @@ class DevToolsActivity : AppCompatActivity() {
             GeminiApiClient.providerBlockedUntilMs.clear()
             MultiProviderAdapter.visionDisabledKeys.clear()
             GeminiChatClient.clearTransportAndSearchCooldowns()
+            GeminiApiClient.clearAllStickyModels()
             NiobiEventBus.emit(NiobiLogTag.UI, "Dev: сброшены все кулдауны и блокировки моделей")
             renderBlocks()
             refreshDynamicRows?.invoke()

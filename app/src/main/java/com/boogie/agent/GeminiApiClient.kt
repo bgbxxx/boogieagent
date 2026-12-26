@@ -34,6 +34,86 @@ class GeminiApiClient(private val prefs: PrefsManager) {
         internal const val NOT_FOUND_COOLDOWN_MS = 12L * 3_600_000L
         private val noThinkingModels = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
+        internal data class StickyModelEntry(
+            val provider: AiProvider,
+            val customEndpointId: String,
+            val model: String,
+            val configAnchor: String,
+            val visionCapable: Boolean,
+            val expiresAtMs: Long
+        )
+        internal const val STICKY_MODEL_TTL_MS = 20L * 60_000L
+        internal val stickyModels = java.util.concurrent.ConcurrentHashMap<String, StickyModelEntry>()
+
+        private fun buildStickyConfigAnchor(prefs: PrefsManager): String {
+            return "${prefs.activeProvider.id}|${prefs.activeCustomEndpointId}|${prefs.getProviderModel(prefs.activeProvider)}|${prefs.modelSelectionMode}"
+        }
+
+        fun recordStickyModel(
+            mode: String,
+            prefs: PrefsManager,
+            provider: AiProvider,
+            customEndpointId: String,
+            model: String,
+            visionCapable: Boolean = true,
+            ttlMs: Long = STICKY_MODEL_TTL_MS
+        ) {
+            val clean = model.trim()
+            if (mode.isBlank() || clean.isEmpty()) return
+            stickyModels[mode] = StickyModelEntry(
+                provider = provider,
+                customEndpointId = customEndpointId.trim(),
+                model = clean,
+                configAnchor = buildStickyConfigAnchor(prefs),
+                visionCapable = visionCapable,
+                expiresAtMs = System.currentTimeMillis() + ttlMs
+            )
+        }
+
+        fun getStickyModel(
+            mode: String,
+            prefs: PrefsManager,
+            requireVision: Boolean = false,
+            nowMs: Long = System.currentTimeMillis()
+        ): StickyModelEntry? {
+            if (prefs.isDevStrictModelActive) return null
+            val entry = stickyModels[mode] ?: return null
+            if (entry.expiresAtMs <= nowMs) {
+                stickyModels.remove(mode, entry)
+                return null
+            }
+            if (entry.configAnchor != buildStickyConfigAnchor(prefs)) {
+                stickyModels.remove(mode, entry)
+                return null
+            }
+            if (requireVision && !entry.visionCapable) return null
+            return entry
+        }
+
+        fun clearStickyModel(
+            mode: String,
+            provider: AiProvider,
+            customEndpointId: String = "",
+            model: String? = null
+        ) {
+            val cur = stickyModels[mode] ?: return
+            if (cur.provider != provider) return
+            if (customEndpointId.isNotEmpty() && cur.customEndpointId != customEndpointId.trim()) return
+            if (model != null && !cur.model.equals(model.trim(), ignoreCase = true)) return
+            stickyModels.remove(mode, cur)
+        }
+
+        fun clearAllStickyModels() {
+            stickyModels.clear()
+        }
+
+        internal fun formatStickyRemaining(expiresAtMs: Long, nowMs: Long = System.currentTimeMillis()): String {
+            val remSec = ((expiresAtMs - nowMs) / 1000L).coerceAtLeast(1L)
+            val m = remSec / 60L
+            val s = remSec % 60L
+            return if (m > 0L) "${m}м ${s}с" else "${s}с"
+        }
+
         private const val BLOCK_CACHE_PREFS = "niobi_model_blocks_v1"
         private const val KEY_BLOCK_JSON = "blocks_json"
         private val blockCacheLock = Any()
@@ -155,10 +235,16 @@ class GeminiApiClient(private val prefs: PrefsManager) {
     ): Result<List<AgentAction>> = withContext(Dispatchers.IO) {
         cancelRequested = false
         val allProviders = prefs.getProviderCandidateOrder()
-        val providers = if (prefs.isDevStrictModelActive && allProviders.isNotEmpty()) {
+        val baseProviders = if (prefs.isDevStrictModelActive && allProviders.isNotEmpty()) {
             allProviders.filter { it == prefs.activeProvider }.ifEmpty { allProviders.take(1) }
         } else {
             allProviders
+        }
+        val agentSticky = getStickyModel("agent", prefs, requireVision = screenshotBase64 != null)
+        val providers = if (agentSticky != null && agentSticky.provider in baseProviders && baseProviders.firstOrNull() != agentSticky.provider) {
+            listOf(agentSticky.provider) + baseProviders.filter { it != agentSticky.provider }
+        } else {
+            baseProviders
         }
         if (providers.isEmpty()) {
             return@withContext Result.failure(Exception("Не добавлен ни один API-ключ! Открой Настройки и добавь ключ."))
@@ -304,7 +390,13 @@ $chatStyleRule
                 AgentState.addDetailedOnly("[API-PROVIDER] Автопереключение на провайдер: ${provider.displayName}")
             }
             if (provider == AiProvider.CUSTOM) {
-                val endpoints = prefs.getCustomEndpointsForRouting(isPrimaryProvider = (provIdx == 0))
+                val rawEndpoints = prefs.getCustomEndpointsForRouting(isPrimaryProvider = (provIdx == 0))
+                val endpoints = if (agentSticky?.provider == AiProvider.CUSTOM && agentSticky.customEndpointId.isNotEmpty()) {
+                    val stickyEp = rawEndpoints.firstOrNull { it.id == agentSticky.customEndpointId }
+                    if (stickyEp != null) listOf(stickyEp) + rawEndpoints.filter { it.id != stickyEp.id } else rawEndpoints
+                } else {
+                    rawEndpoints
+                }
                 if (endpoints.isEmpty()) continue
                 var epDns = 0
                 for ((epIdx, ep) in endpoints.withIndex()) {
@@ -329,6 +421,7 @@ $chatStyleRule
                         try {
                             return@withContext Result.success(parseAndApplyAgentResponse(rawText))
                         } catch (je: Exception) {
+                            clearStickyModel("agent", AiProvider.CUSTOM, ep.id)
                             AgentState.addDetailedOnly("[API] JSON parse err (${ep.name}): ${je.message}")
                             lastError = Exception("Некорректный JSON от ${ep.name}: ${je.message}")
                             continue
@@ -363,6 +456,7 @@ $chatStyleRule
                     try {
                         return@withContext Result.success(parseAndApplyAgentResponse(rawText))
                     } catch (je: Exception) {
+                        clearStickyModel("agent", provider)
                         AgentState.addDetailedOnly("[API] JSON parse err (${provider.shortName}): ${je.message}")
                         lastError = Exception("Некорректный JSON от ${provider.shortName}: ${je.message}")
                         continue
@@ -430,6 +524,19 @@ $chatStyleRule
                 healthyModels.toMutableList()
             } else {
                 (healthyModels + coolingModels).ifEmpty { rawModels.take(3) }.toMutableList()
+            }
+            if (!strictMode && agentSticky?.provider == AiProvider.GEMINI) {
+                val stModel = agentSticky.model
+                val stUsable = (modelBlockedUntilMs["gemini|$stModel"] ?: 0L) <= nowMs &&
+                    (overloadedUntilMs[stModel] ?: 0L) <= nowMs &&
+                    !ModelAvailabilityTester.isFreshlyUnavailable("gemini", stModel, nowMs)
+                if (stUsable) {
+                    modelsToTry.removeAll { it.equals(stModel, ignoreCase = true) }
+                    modelsToTry.add(0, stModel)
+                    AgentState.addDetailedOnly("[STICKY] Приоритет последней живой модели: Gemini/$stModel (осталось ${formatStickyRemaining(agentSticky.expiresAtMs, nowMs)})")
+                } else {
+                    clearStickyModel("agent", AiProvider.GEMINI, "", stModel)
+                }
             }
             if (modelsToTry.isEmpty() && hasOtherProviders) {
                 AgentState.addDetailedOnly("[API-PROVIDER] Все модели Gemini на кулдауне — пробую следующий провайдер")
@@ -669,11 +776,13 @@ $chatStyleRule
                             return@use
                         }
 
+                        val parsedActions = parseAndApplyAgentResponse(textResponse)
                         unblockModel("gemini|$model")
+                        recordStickyModel("agent", prefs, AiProvider.GEMINI, "", model, visionCapable = true)
                         ModelAvailabilityTester.recordPassiveOk("gemini", model, durMs)
                         ProviderStatsStore.recordSuccess("Gemini", effectiveModel, durMs, isFallback = !model.equals(primaryGeminiModel, ignoreCase = true))
                         AgentState.lastUsedModel = "Gemini/$effectiveModel"
-                        return@withContext Result.success(parseAndApplyAgentResponse(textResponse))
+                        return@withContext Result.success(parsedActions)
                     }
                 } catch (e: Exception) {
                     if (e is CancellationException || cancelRequested || !isActive) {
@@ -708,6 +817,9 @@ $chatStyleRule
                     break
                 }
                 } while (true)
+                if (geminiGeoBlocked || geminiDnsError || modelZeroLimit || timedOutModel || overloadErrors >= 1 || modelNotFound || rateLimitErrors >= 1) {
+                    clearStickyModel("agent", AiProvider.GEMINI, "", model)
+                }
                 if (geminiGeoBlocked || geminiDnsError) break
                 if (modelZeroLimit) break
                 if (timedOutModel) {

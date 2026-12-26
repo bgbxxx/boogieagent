@@ -1087,6 +1087,7 @@ class RightDrawerController(
         GeminiApiClient.providerBlockedUntilMs.clear()
         MultiProviderAdapter.visionDisabledKeys.clear()
         GeminiChatClient.clearTransportAndSearchCooldowns()
+        GeminiApiClient.clearAllStickyModels()
         NiobiEventBus.emit(NiobiLogTag.UI, "Сброшены все кулдауны ($before шт.)")
         renderCooldowns()
         updateLiveStatusBadge()

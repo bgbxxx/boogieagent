@@ -593,19 +593,26 @@ object GeminiChatClient {
         val strictMode = prefs.isDevStrictModelActive
         val verboseHttp = prefs.isDevVerboseHttpActive
         val timeoutMul = prefs.effectiveTimeoutMultiplier
-        val providers = if (strictMode && rawProviders.isNotEmpty()) {
+        val recent = filterCleanHistory(history, userPrompt)
+        val hasAnyChatImages = attachments.any { it.isImage } ||
+            recent.takeLast(4).any { msg -> msg.attachments.any { it.isImage } }
+        val chatSticky = if (strictMode) null else GeminiApiClient.getStickyModel("chat", prefs, requireVision = hasAnyChatImages)
+        val baseProviders = if (strictMode && rawProviders.isNotEmpty()) {
             log("[DEV-STRICT] Фиксация провайдера и модели (фолбэки отключены)")
             rawProviders.filter { it == prefs.activeProvider }.ifEmpty { rawProviders.take(1) }
         } else {
             rawProviders
+        }
+        val providers = if (chatSticky != null && chatSticky.provider in baseProviders && baseProviders.firstOrNull() != chatSticky.provider) {
+            listOf(chatSticky.provider) + baseProviders.filter { it != chatSticky.provider }
+        } else {
+            baseProviders
         }
         if (providers.isEmpty()) {
             val err = "Не заданы API-ключи. Открой Настройки (или импортируй бэкап) и добавь ключ для Gemini, Groq, DeepSeek, OpenAI или Claude."
             log("[CHAT-ERR] Список API-ключей пуст")
             return@withContext DirectChatResult(err, logBuf.toString(), isError = true, providerName = prefs.activeProvider.shortName)
         }
-
-        val recent = filterCleanHistory(history, userPrompt)
         val includeFullSelfKnowledge = NiobiSelfKnowledge.isSelfRelated(userPrompt, recent)
         val nowStr = SimpleDateFormat("dd.MM.yyyy HH:mm (EEEE)", Locale("ru")).format(Date())
         val mem = prefs.userMemory.trim()
@@ -826,7 +833,13 @@ object GeminiChatClient {
                 log("[CHAT-PROVIDER] Автопереключение на провайдер: ${provider.displayName}")
             }
             if (provider == AiProvider.CUSTOM) {
-                val endpoints = prefs.getCustomEndpointsForRouting(isPrimaryProvider = (provIdx == 0))
+                val rawEndpoints = prefs.getCustomEndpointsForRouting(isPrimaryProvider = (provIdx == 0))
+                val endpoints = if (chatSticky?.provider == AiProvider.CUSTOM && chatSticky.customEndpointId.isNotEmpty()) {
+                    val stickyEp = rawEndpoints.firstOrNull { it.id == chatSticky.customEndpointId }
+                    if (stickyEp != null) listOf(stickyEp) + rawEndpoints.filter { it.id != stickyEp.id } else rawEndpoints
+                } else {
+                    rawEndpoints
+                }
                 if (endpoints.isEmpty()) continue
                 var epDns = 0
                 for ((epIdx, ep) in endpoints.withIndex()) {
@@ -1100,6 +1113,19 @@ object GeminiChatClient {
                             if (m !in this) add(m)
                         }
                     }
+                }
+            }
+            if (!strictMode && chatSticky?.provider == AiProvider.GEMINI) {
+                val stModel = chatSticky.model
+                val stUsable = (GeminiApiClient.modelBlockedUntilMs["gemini|$stModel"] ?: 0L) <= nowMs &&
+                    (modelOverloadedUntilMs[stModel] ?: 0L) <= nowMs &&
+                    !ModelAvailabilityTester.isFreshlyUnavailable("gemini", stModel, nowMs)
+                if (stUsable) {
+                    effModelsToTry.removeAll { it.equals(stModel, ignoreCase = true) }
+                    effModelsToTry.add(0, stModel)
+                    log("[STICKY] Приоритет последней живой модели: Gemini/$stModel (осталось ${GeminiApiClient.formatStickyRemaining(chatSticky.expiresAtMs, nowMs)})")
+                } else {
+                    GeminiApiClient.clearStickyModel("chat", AiProvider.GEMINI, "", stModel)
                 }
             }
 
@@ -1501,6 +1527,7 @@ object GeminiChatClient {
                             if (rawFinal.isNotEmpty()) {
                                 modelOverloadedUntilMs.remove(model)
                                 GeminiApiClient.unblockModel("gemini|$model")
+                                GeminiApiClient.recordStickyModel("chat", prefs, AiProvider.GEMINI, "", model, visionCapable = true)
                                 ModelAvailabilityTester.recordPassiveOk("gemini", model, System.currentTimeMillis() - startMs)
                                 if (model != primaryModel) {
                                     log("[CHAT-FALLBACK] Ответ от $effModel (основная $primaryModel сохранена)")
@@ -1560,6 +1587,9 @@ object GeminiChatClient {
                 } while (retryWithoutSearch)
 
                 gotReply?.let { return@withContext it }
+                if (geminiGeoBlocked || geminiDnsError || geminiSafetyBlocked || modelZeroLimit || emptyOkErrors >= 1 || transportErrors >= 1 || timedOut || overloadErrors >= 1 || modelNotFound || rateLimitErrors >= 1) {
+                    GeminiApiClient.clearStickyModel("chat", AiProvider.GEMINI, "", model)
+                }
                 if (geminiGeoBlocked || geminiDnsError || geminiSafetyBlocked) break
                 if (modelZeroLimit) break
                 if (emptyOkErrors >= 1) {

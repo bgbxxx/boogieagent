@@ -95,7 +95,8 @@ object MultiProviderAdapter {
         preferVision: Boolean,
         hasOtherProviders: Boolean,
         customEndpoint: CustomEndpoint? = null,
-        preferredTier: ChatTier = ChatTier.BALANCED
+        preferredTier: ChatTier = ChatTier.BALANCED,
+        stickyModel: String? = null
     ): List<String> {
         val primary = customEndpoint?.defaultModel?.trim()?.ifEmpty { provider.defaultModel } ?: prefs.getProviderModel(provider)
         if (prefs.isDevStrictModelActive) {
@@ -163,10 +164,25 @@ object MultiProviderAdapter {
             .filter { (GeminiApiClient.overloadedUntilMs[modelCacheKey(provScope, it)] ?: 0L) > now }
             .sortedBy { GeminiApiClient.overloadedUntilMs[modelCacheKey(provScope, it)] ?: 0L }
 
-        if (hasOtherProviders) {
-            return healthy
+        val ordered = if (hasOtherProviders) {
+            healthy.toMutableList()
+        } else {
+            (healthy + cooling.take(4)).ifEmpty { prioritized.take(3) }.toMutableList()
         }
-        return (healthy + cooling.take(4)).ifEmpty { prioritized.take(3) }
+        if (!prefs.isDevStrictModelActive && !stickyModel.isNullOrBlank()) {
+            val st = stickyModel.trim()
+            val stSlot = modelCacheKey(provScope, st)
+            val stVisionOk = !preferVision || provider.supportsVisionModel(st)
+            val stUsable = stVisionOk &&
+                (GeminiApiClient.modelBlockedUntilMs[stSlot] ?: 0L) <= now &&
+                (GeminiApiClient.overloadedUntilMs[stSlot] ?: 0L) <= now &&
+                !ModelAvailabilityTester.isFreshlyUnavailable(provScope, st, now)
+            if (stUsable) {
+                ordered.removeAll { it.equals(st, ignoreCase = true) }
+                ordered.add(0, st)
+            }
+        }
+        return ordered
     }
 
     private fun summarizeErr(body: String): String {
@@ -234,7 +250,14 @@ object MultiProviderAdapter {
 
         val hasImages = attachments.any { it.isImage } ||
             recentHistory.takeLast(4).any { msg -> msg.attachments.any { it.isImage } }
-        val models = buildModelsOrder(provider, prefs, provScope, preferVision = hasImages, hasOtherProviders = hasOtherProviders, customEndpoint = customEndpoint, preferredTier = preferredTier)
+        val stickyEntry = GeminiApiClient.getStickyModel("chat", prefs, requireVision = hasImages)
+        val stickyModelForHere = stickyEntry
+            ?.takeIf { it.provider == provider && it.customEndpointId == customEndpoint?.id.orEmpty() }
+            ?.model
+        val models = buildModelsOrder(provider, prefs, provScope, preferVision = hasImages, hasOtherProviders = hasOtherProviders, customEndpoint = customEndpoint, preferredTier = preferredTier, stickyModel = stickyModelForHere)
+        if (stickyModelForHere != null && stickyEntry != null && models.firstOrNull()?.equals(stickyModelForHere, ignoreCase = true) == true) {
+            log("[STICKY] Приоритет последней живой модели: $provLabel/$stickyModelForHere (осталось ${GeminiApiClient.formatStickyRemaining(stickyEntry.expiresAtMs)})")
+        }
         if (models.isEmpty()) {
             log("[CHAT-PROVIDER] $provLabel: все модели на кулдауне — пропускаю")
             return@withContext ProviderStreamResult(error = "$provLabel: все модели временно недоступны")
@@ -486,6 +509,8 @@ object MultiProviderAdapter {
                         if (finalRaw.isNotEmpty()) {
                             val totalMs = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
                             val effTtft = if (firstTokenMs > 0L) firstTokenMs else headersMs
+                            val visionOkNow = canVision && (visionDisabledKeys["$provScope|$apiKey"] ?: 0L) <= System.currentTimeMillis()
+                            GeminiApiClient.recordStickyModel("chat", prefs, provider, customEndpoint?.id.orEmpty(), model, visionCapable = visionOkNow)
                             ModelAvailabilityTester.recordPassiveOk(provScope, model, effTtft)
                             val sseCutShort = streamReadInterrupted || (gotSse && !sawDone && lastFinishReason.isEmpty() && finalRaw.length >= 600)
                             val usedFallback = modelIdx > 0 ||
@@ -518,6 +543,7 @@ object MultiProviderAdapter {
                     if (e is CancellationException || !isActive) throw CancellationException("Chat stream canceled")
                     log("[CHAT-EXC] $provLabel/$model ; ${e.javaClass.simpleName}: ${e.message}")
                     if (e is java.net.UnknownHostException) {
+                        GeminiApiClient.clearStickyModel("chat", provider, customEndpoint?.id.orEmpty(), model)
                         return@withContext ProviderStreamResult(
                             error = "Нет DNS-связи с $provLabel (проверь интернет, VPN или Base URL).",
                             isDnsError = true
@@ -535,6 +561,9 @@ object MultiProviderAdapter {
                 if (!shouldRetryTemp) break
                 } while (true)
 
+                if (geoBlocked || noVisionKeyErrors > 0 || deadKeyErrors > 0 || consecutiveGatewayErrors > 0 || modelBlocked || overloadErrors >= 1 || rateLimitErrors >= 1 || concurrent429Keys >= 1) {
+                    GeminiApiClient.clearStickyModel("chat", provider, customEndpoint?.id.orEmpty(), model)
+                }
                 if (geoBlocked) {
                     val geoMsg = "Доступ к ${provider.displayName} ограничен по региону (HTTP 403)"
                     ProviderStatsStore.recordError(provLabel, geoMsg)
@@ -616,7 +645,14 @@ object MultiProviderAdapter {
             return@withContext Result.failure(Exception("$provLabel: требуется подписка или рабочий ключ (401/402)"))
         }
 
-        val models = buildModelsOrder(provider, prefs, provScope, preferVision = screenshotBase64 != null, hasOtherProviders = hasOtherProviders, customEndpoint = customEndpoint)
+        val stickyEntry = GeminiApiClient.getStickyModel("agent", prefs, requireVision = screenshotBase64 != null)
+        val stickyModelForHere = stickyEntry
+            ?.takeIf { it.provider == provider && it.customEndpointId == customEndpoint?.id.orEmpty() }
+            ?.model
+        val models = buildModelsOrder(provider, prefs, provScope, preferVision = screenshotBase64 != null, hasOtherProviders = hasOtherProviders, customEndpoint = customEndpoint, stickyModel = stickyModelForHere)
+        if (stickyModelForHere != null && stickyEntry != null && models.firstOrNull()?.equals(stickyModelForHere, ignoreCase = true) == true) {
+            AgentState.addDetailedOnly("[STICKY] Приоритет последней живой модели: $provLabel/$stickyModelForHere (осталось ${GeminiApiClient.formatStickyRemaining(stickyEntry.expiresAtMs)})")
+        }
         if (models.isEmpty()) {
             AgentState.addDetailedOnly("[API-PROVIDER] $provLabel: все модели на кулдауне — пропускаю")
             return@withContext Result.failure(Exception("$provLabel: все модели временно недоступны"))
@@ -842,6 +878,7 @@ object MultiProviderAdapter {
                                 )
                             }
                             if (rawAnswer.isNotEmpty()) {
+                                GeminiApiClient.recordStickyModel("agent", prefs, provider, customEndpoint?.id.orEmpty(), model, visionCapable = effectiveVision)
                                 ModelAvailabilityTester.recordPassiveOk(provScope, model, durMs)
                                 val usedFb = models.firstOrNull()?.let { !model.equals(it, ignoreCase = true) } == true
                                 ProviderStatsStore.recordSuccess(
@@ -865,6 +902,7 @@ object MultiProviderAdapter {
                             throw CancellationException("API request canceled")
                         }
                         if (e is java.net.UnknownHostException) {
+                            GeminiApiClient.clearStickyModel("agent", provider, customEndpoint?.id.orEmpty(), model)
                             AgentState.addDetailedOnly("[API] DNS недоступен для $provLabel (${e.message})")
                             return@withContext Result.failure(e)
                         }
@@ -882,6 +920,9 @@ object MultiProviderAdapter {
                     if (!shouldRetryJson) break
                 } while (true)
 
+                if (geoBlocked || deadKeyErrors > 0 || consecutiveGatewayErrors > 0 || modelBlocked || overloadErrors >= 1 || rateLimitErrors >= 1 || concurrent429Keys >= 1) {
+                    GeminiApiClient.clearStickyModel("agent", provider, customEndpoint?.id.orEmpty(), model)
+                }
                 if (geoBlocked) {
                     ProviderStatsStore.recordError(provLabel, lastError.message ?: "HTTP 403 геоблок")
                     return@withContext Result.failure(lastError)
