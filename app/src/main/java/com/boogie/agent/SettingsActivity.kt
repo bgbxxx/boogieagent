@@ -996,31 +996,6 @@ class SettingsActivity : AppCompatActivity() {
             }
         }
 
-        // 7.5. Скрытый раздел для разработчиков (разблокируется в пасхалке)
-        val devWrap = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            visibility = if (prefs.devModeEnabled) View.VISIBLE else View.GONE
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            )
-        }
-        devWrap.addView(Md3eStyle.makeSectionHeader(this, "Для разработчиков", pal, topMarginDp = 12))
-        val devGroup = makeSegmentGroup()
-        val (devNavRow, _, devSub) = makeActionRow(
-            title = "Инструменты разработчика",
-            subtitle = formatDevSummary(),
-            trailing = "›"
-        ) {
-            startActivity(Intent(this@SettingsActivity, DevToolsActivity::class.java))
-        }
-        devSummaryTv = devSub
-        devGroup.addView(devNavRow)
-        Md3eStyle.applySegmentedGroup(devGroup, surfaceContainer, density)
-        devWrap.addView(devGroup)
-        devSectionWrap = devWrap
-        content.addView(devWrap)
-
         // 8. О приложении (сегментированная пара карточек, сохраняет пасхалку 7 тапов)
         content.addView(Md3eStyle.makeSectionHeader(this, "О приложении", pal, topMarginDp = 12))
         val aboutGroup = makeSegmentGroup()
@@ -1078,6 +1053,30 @@ class SettingsActivity : AppCompatActivity() {
         aboutGroup.addView(authorRow)
         Md3eStyle.applySegmentedGroup(aboutGroup, surfaceContainer, density)
         content.addView(aboutGroup)
+
+        // 9. Скрытая плашка dev settings в самом низу (включается/выключается комбо в пасхалке)
+        val devWrap = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = if (prefs.devModeEnabled) View.VISIBLE else View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(12) }
+        }
+        val devGroup = makeSegmentGroup()
+        val (devNavRow, _, devSub) = makeActionRow(
+            title = "dev settings",
+            subtitle = formatDevSummary(),
+            trailing = "›"
+        ) {
+            startActivity(Intent(this@SettingsActivity, DevToolsActivity::class.java))
+        }
+        devSummaryTv = devSub
+        devGroup.addView(devNavRow)
+        Md3eStyle.applySegmentedGroup(devGroup, surfaceContainer, density)
+        devWrap.addView(devGroup)
+        devSectionWrap = devWrap
+        content.addView(devWrap)
 
         topBar.background = null
         topBar.clipChildren = false

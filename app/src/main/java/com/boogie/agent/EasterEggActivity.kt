@@ -1,7 +1,6 @@
 package com.boogie.agent
 
 import android.content.Context
-import android.content.Intent
 import android.graphics.*
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
@@ -167,19 +166,9 @@ class EasterEggActivity : AppCompatActivity() {
     private fun onInstantComboTriggered(comboId: String, tooSlow: Boolean) {
         if (comboId == "dev_unlock") {
             val prefs = PrefsManager(this)
-            val wasEnabled = prefs.devModeEnabled
-            prefs.devModeEnabled = true
-            val msg = if (wasEnabled) {
-                "Режим разработчика уже активен"
-            } else {
-                "Режим разработчика разблокирован • появился в Настройках"
-            }
-            Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
-            mosaicView.postDelayed({
-                if (!isFinishing && !isDestroyed) {
-                    startActivity(Intent(this, DevToolsActivity::class.java))
-                }
-            }, 360L)
+            val nextState = !prefs.devModeEnabled
+            prefs.devModeEnabled = nextState
+            Toast.makeText(this, if (nextState) "dev on" else "dev off", Toast.LENGTH_SHORT).show()
             return
         }
         if (comboId != "flash_vault") return

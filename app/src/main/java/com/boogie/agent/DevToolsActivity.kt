@@ -84,7 +84,7 @@ class DevToolsActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
         titleCol.addView(TextView(this).apply {
-            text = "Для разработчиков"
+            text = "dev settings"
             textSize = 21f
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             setTextColor(pal.onSurface)
@@ -440,9 +440,7 @@ class DevToolsActivity : AppCompatActivity() {
         ).apply {
             setOnCheckedChangeListener { _, checked ->
                 prefs.devModeEnabled = checked
-                if (!checked) {
-                    Toast.makeText(this@DevToolsActivity, "Раздел разработчика скрыт", Toast.LENGTH_SHORT).show()
-                }
+                Toast.makeText(this@DevToolsActivity, if (checked) "dev on" else "dev off", Toast.LENGTH_SHORT).show()
             }
         }
         visGroup.addView(showDevSwitch)
