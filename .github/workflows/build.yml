@@ -80,7 +80,7 @@ jobs:
           META="$(dirname "$APK")/output-metadata.json"
           VER=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["elements"][0].get("versionName","").strip())' "$META" 2>/dev/null || true)
           VER=${VER:-$SHORT_SHA}
-          SAFE_VER=$(echo "$VER" | tr ' /' '__')
+          SAFE_VER=$(echo "$VER" | tr ' /#' '___')
           APK_NAME="Niobi_${SAFE_VER}.apk"
           cp "$APK" "$APK_NAME"
           cp "$APK" "Niobi_dev.apk"

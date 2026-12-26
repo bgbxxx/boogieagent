@@ -1736,7 +1736,8 @@ class MainActivity : AppCompatActivity() {
         focusBlurAnimator?.cancel()
         focusBlurAnimator = null
         activeTypewriter?.cancel()
-        cancelActiveChatStream()
+        // Отцепляемся от UI, не убивая фоновый стрим в ChatStreamHub (чтобы он дошёл и прислал уведомление)
+        detachHubStream(resetStreamingUi = false)
         if (::rightDrawerController.isInitialized) rightDrawerController.destroy()
         super.onDestroy()
     }
@@ -4180,7 +4181,7 @@ class MainActivity : AppCompatActivity() {
                     )
                     if (isFinishing || isDestroyed) return@launch
                     res.onSuccess { imported ->
-                        cancelActiveChatStream()
+                        cancelLocalChatJobOnly()
                         val newSession = ChatHistoryStore.importExternalSession(
                             context = this@MainActivity,
                             title = imported.title,

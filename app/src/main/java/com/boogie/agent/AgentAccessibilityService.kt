@@ -1042,6 +1042,8 @@ class AgentAccessibilityService : AccessibilityService() {
         super.onServiceConnected()
         instance = this
         prefs = PrefsManager(this)
+        GeminiApiClient.attachBlockCache(this)
+        ProviderStatsStore.attachContext(this)
         AgentState.windowMode = WindowMode.fromId(prefs.windowModeId)
         gemini = GeminiApiClient(prefs)
         effectsOverlay = AgentEffectsOverlay(this)

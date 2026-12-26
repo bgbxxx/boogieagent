@@ -6,6 +6,11 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+fun getBuildNumber(): String {
+    val runNum = System.getenv("GITHUB_RUN_NUMBER")?.trim().orEmpty()
+    return if (runNum.isNotEmpty() && runNum.all { it.isDigit() }) runNum else "local"
+}
+
 fun getShortCommitHash(): String {
     val envSha = System.getenv("GITHUB_SHA")
     if (!envSha.isNullOrBlank() && envSha.length >= 7) {
@@ -46,7 +51,7 @@ android {
         minSdk = 29
         targetSdk = 34
         versionCode = (System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1)
-        versionName = "2.1.${getShortCommitHash()}"
+        versionName = "2.2.${getShortCommitHash()}#${getBuildNumber()}"
         buildConfigField("String", "BOOTSTRAP_KEYS_ENC", "\"${encodeBootstrapKeys()}\"")
     }
 

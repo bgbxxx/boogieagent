@@ -1386,6 +1386,31 @@ class AssistOverlayActivity : AppCompatActivity() {
         dismissSmoothly()
     }
 
+    override fun onStop() {
+        super.onStop()
+        val sid = overlaySessionId
+        if (!isChangingConfigurations &&
+            !isFinishing &&
+            !isDismissing &&
+            !handedOffToMain &&
+            !minimizedToBackground &&
+            !sid.isNullOrBlank() &&
+            ChatStreamHub.isRunning(sid)
+        ) {
+            minimizedToBackground = true
+            isOverlayStreaming = false
+            activeChatJob?.cancel()
+            activeChatJob = null
+            activeReveal?.cancel()
+            activeReveal = null
+            ChatNotificationManager.clearActiveAssistSession(sid)
+            AssistBackgroundManager.enterBackgroundWaiting(applicationContext, sid)
+            finish()
+            @Suppress("DEPRECATION")
+            overridePendingTransition(0, 0)
+        }
+    }
+
     override fun onDestroy() {
         activeChatJob?.cancel()
         activeReveal?.cancel()

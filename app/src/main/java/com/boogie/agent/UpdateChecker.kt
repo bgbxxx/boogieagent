@@ -153,9 +153,9 @@ object UpdateChecker {
         if (isDownloading) return
         val appCtx = activity.applicationContext
         val sp = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val now = android.os.SystemClock.elapsedRealtime()
+        val now = System.currentTimeMillis()
         val last = sp.getLong(KEY_LAST_AUTO_CHECK_MS, Long.MIN_VALUE)
-        if (last != Long.MIN_VALUE && now >= last && (now - last) < AUTO_CHECK_COOLDOWN_MS) return
+        if (last != Long.MIN_VALUE && last > 1_600_000_000_000L && now >= last && (now - last) < AUTO_CHECK_COOLDOWN_MS) return
         sp.edit().putLong(KEY_LAST_AUTO_CHECK_MS, now).apply()
         checkAndShow(activity = activity, silent = true, forceRefresh = false, onDone = null)
     }
@@ -173,8 +173,17 @@ object UpdateChecker {
         name.equals("Niobi_dev.apk", ignoreCase = true) || name.equals("Niobi_dev.apk.enc", ignoreCase = true)
 
     private fun extractCommitHash(text: String): String {
-        return Regex("""(?:коммита\s+|\(|v\d+\.\d+\.|Niobi_\d+\.\d+\.)([0-9a-f]{7})(?:\)|\b|\.apk(?:\.enc)?)""", RegexOption.IGNORE_CASE)
+        return Regex("""(?:коммита\s+|\(|v?\d+\.\d+\.|Niobi_\d+\.\d+\.)([0-9a-f]{7})(?:[#_\-)\s]|$|\.apk(?:\.enc)?)""", RegexOption.IGNORE_CASE)
             .find(text)?.groupValues?.getOrNull(1).orEmpty()
+    }
+
+    private fun extractBuildNumber(text: String): Int? {
+        val m = Regex("""(?:[0-9a-f]{7}#(\d+)|Niobi_\d+\.\d+\.[0-9a-f]{7}_(\d+)\.apk(?:\.enc)?)""", RegexOption.IGNORE_CASE)
+            .find(text) ?: return null
+        val raw = m.groupValues.getOrNull(1)?.takeIf { it.isNotEmpty() }
+            ?: m.groupValues.getOrNull(2)?.takeIf { it.isNotEmpty() }
+            ?: return null
+        return raw.toIntOrNull()
     }
 
     private fun parseApiReleaseJson(bodyStr: String): ReleaseInfo? {
@@ -242,7 +251,7 @@ object UpdateChecker {
 
     private fun extractApkLinkFromHtml(html: String, preferredHash: String = ""): Pair<String, String>? {
         val matches = Regex(
-            """href=["'](/[^"']*/releases/download/[^"']+\.apk)["']""",
+            """href=["'](/[^"']*/releases/download/[^"']+\.apk(?:\.enc)?)["']""",
             RegexOption.IGNORE_CASE
         ).findAll(html).toList()
         if (matches.isEmpty()) return null
@@ -252,7 +261,7 @@ object UpdateChecker {
             val fileName = Uri.decode(rel.substringAfterLast('/')).ifBlank { "Niobi_update.apk" }
             fullUrl to fileName
         }
-        val nonAlias = pairs.filter { !it.second.equals("Niobi_dev.apk", ignoreCase = true) }
+        val nonAlias = pairs.filter { !isDevAliasAssetName(it.second) }
         if (preferredHash.isNotEmpty()) {
             nonAlias.firstOrNull { it.second.contains(preferredHash, ignoreCase = true) }?.let { return it }
         }
@@ -324,7 +333,12 @@ object UpdateChecker {
         if (validApk.first.isBlank()) return null
 
         val derivedTitle = if (rawTitle.isBlank() || rawTitle.equals("dev", ignoreCase = true) || rawTitle.equals("latest", ignoreCase = true)) {
-            val fromFile = validApk.second.removeSuffix(".enc").removeSuffix(".apk").removePrefix("Niobi_").trim()
+            val fromFile = validApk.second
+                .removeSuffix(".enc")
+                .removeSuffix(".apk")
+                .removePrefix("Niobi_")
+                .trim()
+                .replace(Regex("""([0-9a-f]{7})_(\d+)$""", RegexOption.IGNORE_CASE), "$1#$2")
             if (fromFile.isNotEmpty() && !fromFile.equals("dev", ignoreCase = true)) {
                 val prefix = if (channel == UpdateChannel.DEV) "Niobi Dev v" else "Niobi v"
                 "$prefix${fromFile.removePrefix("v")}"
@@ -434,12 +448,20 @@ object UpdateChecker {
 
                 val currentVer = BuildConfig.VERSION_NAME.trim()
                 val currentNorm = currentVer.removePrefix("v")
-                val currentCore = currentNorm.substringBefore("-")
-                val commitHash = Regex("""[.\-]([0-9a-f]{7})(?:-|$)""", RegexOption.IGNORE_CASE)
-                    .find(currentNorm)?.groupValues?.getOrNull(1).orEmpty()
+                val currentCore = currentNorm.substringBefore("-").substringBefore("#")
+                val commitHash = extractCommitHash(currentNorm)
+                val localBuildNum = extractBuildNumber(currentNorm) ?: BuildConfig.VERSION_CODE.takeIf { it > 1 }
                 val combinedRemote = "${info.tag} ${info.title} ${info.apkName} ${info.notes}"
                 val remoteHash = extractCommitHash(combinedRemote)
+                val remoteBuildNum = extractBuildNumber(combinedRemote)
                 val isSame = when {
+                    localBuildNum != null && remoteBuildNum != null -> when {
+                        remoteBuildNum > localBuildNum -> false
+                        remoteBuildNum < localBuildNum -> true
+                        commitHash.isNotEmpty() && remoteHash.isNotEmpty() ->
+                            commitHash.equals(remoteHash, ignoreCase = true)
+                        else -> true
+                    }
                     commitHash.isNotEmpty() && remoteHash.isNotEmpty() ->
                         commitHash.equals(remoteHash, ignoreCase = true)
                     commitHash.isNotEmpty() ->
@@ -604,9 +626,10 @@ object UpdateChecker {
         val cancelBtn = pill("Закрыть", pal.secondaryContainer, pal.onSecondaryContainer).apply {
             (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(8)
         }
+        val canInstallInApp = apkUrl.isNotEmpty() && (!isUpToDate || channel == UpdateChannel.DEV)
         val primaryLabel = when {
-            isUpToDate -> "Открыть релиз"
-            apkUrl.isNotEmpty() -> "Обновить"
+            !isUpToDate && apkUrl.isNotEmpty() -> "Обновить"
+            isUpToDate && channel == UpdateChannel.DEV && apkUrl.isNotEmpty() -> "Переустановить"
             else -> "Открыть релиз"
         }
         val primaryBtn = pill(primaryLabel, pal.primary, pal.onPrimary)
@@ -885,7 +908,13 @@ object UpdateChecker {
             val ready = readyApkFile
             when {
                 ready != null && ready.exists() -> launchInstaller(ready)
-                !isUpToDate && apkUrl.isNotEmpty() -> startInAppDownload()
+                canInstallInApp -> {
+                    if (isEncrypted && (needKeyPrompt || prefs.devApkSecretKey.isBlank())) {
+                        promptDevKeyAndDownload()
+                    } else {
+                        startInAppDownload()
+                    }
+                }
                 else -> {
                     dlg?.dismiss()
                     try {

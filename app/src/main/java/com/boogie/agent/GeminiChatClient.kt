@@ -399,10 +399,18 @@ object GeminiChatClient {
                     appendLine()
                     append("Ответь на вопрос пользователя, опираясь на эти свежие результаты поиска (учитывай даты и конкретные факты). НЕ выводи маркер [[WEB_SEARCH:...]] и НЕ пиши, что у тебя нет доступа в интернет.")
                 }
+                val historyForProactive = if (history.lastOrNull()?.let {
+                        it.role == "user" && it.body.trim() == userPrompt.trim() && it.attachments.size == attachments.size
+                    } == true
+                ) {
+                    history.dropLast(1)
+                } else {
+                    history
+                }
                 val onePass = streamReplyInternal(
                     context = context,
                     prefs = prefs,
-                    history = history,
+                    history = historyForProactive,
                     userPrompt = augmentedPrompt,
                     attachments = attachments,
                     onDelta = onDelta,
@@ -1582,7 +1590,7 @@ object GeminiChatClient {
                         if (!resp.isSuccessful) {
                             log("[CHAT-IMG] <- HTTP ${resp.code} ; $model ; ${summarizeApiError(body)}")
                             if (resp.code == 404 || (resp.code == 429 && body.contains("limit: 0", ignoreCase = true))) {
-                                GeminiApiClient.modelBlockedUntilMs["img|$model"] = System.currentTimeMillis() + 600_000L
+                                GeminiApiClient.markModelBlocked("img|$model", 600_000L)
                                 skipModel = true
                             } else if (resp.code == 503) {
                                 skipModel = true

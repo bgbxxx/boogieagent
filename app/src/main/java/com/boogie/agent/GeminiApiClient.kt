@@ -116,6 +116,17 @@ class GeminiApiClient(private val prefs: PrefsManager) {
         .callTimeout(45, TimeUnit.SECONDS)
         .build()
 
+    private fun resolveClient(base: OkHttpClient): OkHttpClient {
+        val mul = prefs.effectiveTimeoutMultiplier
+        if (kotlin.math.abs(mul - 1.0f) <= 0.02f) return base
+        return base.newBuilder()
+            .connectTimeout((base.connectTimeoutMillis * mul).toLong().coerceIn(3_000L, 60_000L), TimeUnit.MILLISECONDS)
+            .readTimeout((base.readTimeoutMillis * mul).toLong().coerceIn(6_000L, 180_000L), TimeUnit.MILLISECONDS)
+            .writeTimeout((base.writeTimeoutMillis * mul).toLong().coerceIn(6_000L, 180_000L), TimeUnit.MILLISECONDS)
+            .callTimeout((base.callTimeoutMillis * mul).toLong().coerceIn(10_000L, 300_000L), TimeUnit.MILLISECONDS)
+            .build()
+    }
+
     @Volatile private var cancelRequested: Boolean = false
 
     fun cancelActiveRequest() {
@@ -412,7 +423,10 @@ $chatStyleRule
             val coolingModels = unblockedModels
                 .filter { (overloadedUntilMs[it] ?: 0L) > nowMs }
                 .sortedBy { overloadedUntilMs[it] ?: 0L }
-            val modelsToTry = if (hasOtherProviders) {
+            val strictMode = prefs.isDevStrictModelActive
+            val modelsToTry = if (strictMode) {
+                mutableListOf(primaryGeminiModel)
+            } else if (hasOtherProviders) {
                 healthyModels.toMutableList()
             } else {
                 (healthyModels + coolingModels).ifEmpty { rawModels.take(3) }.toMutableList()
@@ -535,7 +549,7 @@ $chatStyleRule
                     .url(url)
                     .post(requestJson.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
                     .build()
-                val activeClient = if (thinkingBudget > 0 && sendThinkingConfig) thinkingClient else client
+                val activeClient = resolveClient(if (thinkingBudget > 0 && sendThinkingConfig) thinkingClient else client)
                 val call = activeClient.newCall(request)
                 val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
                     if (cause != null) call.cancel()
@@ -544,6 +558,13 @@ $chatStyleRule
                     call.execute().use { response ->
                         val durMs = System.currentTimeMillis() - reqStartMs
                         val bodyStr = response.body?.string() ?: ""
+                        if (prefs.isDevVerboseHttpActive && bodyStr.isNotBlank()) {
+                            NiobiEventBus.emit(
+                                NiobiLogTag.API,
+                                "[VERBOSE-AGENT] HTTP ${response.code} (${durMs}ms) $effectiveModel (${bodyStr.length}ch)",
+                                bodyStr.take(1500)
+                            )
+                        }
                     if (response.code == 400 && sendThinkingConfig && !retriedNoThinking && bodyStr.contains("thinking", ignoreCase = true)) {
                             noThinkingModels.add(effectiveModel)
                             retriedNoThinking = true
@@ -569,8 +590,8 @@ $chatStyleRule
                             if (bodyStr.contains("limit: 0", ignoreCase = true)) {
                                 lastError = Exception("HTTP 429 ($model, limit: 0)")
                                 AgentState.addDetailedOnly("[API] <- HTTP 429 (${durMs}ms) ; $model ; FreeTier limit: 0 — пропускаю модель на 10 мин")
-                                overloadedUntilMs[model] = System.currentTimeMillis() + 600_000L
-                                modelBlockedUntilMs["gemini|$model"] = System.currentTimeMillis() + 600_000L
+                                overloadedUntilMs[model] = System.currentTimeMillis() + ZERO_LIMIT_COOLDOWN_MS
+                                markModelBlocked("gemini|$model", ZERO_LIMIT_COOLDOWN_MS)
                                 modelZeroLimit = true
                                 return@use
                             }
@@ -648,7 +669,7 @@ $chatStyleRule
                             return@use
                         }
 
-                        modelBlockedUntilMs.remove("gemini|$model")
+                        unblockModel("gemini|$model")
                         ModelAvailabilityTester.recordPassiveOk("gemini", model, durMs)
                         ProviderStatsStore.recordSuccess("Gemini", effectiveModel, durMs, isFallback = !model.equals(primaryGeminiModel, ignoreCase = true))
                         AgentState.lastUsedModel = "Gemini/$effectiveModel"
@@ -698,8 +719,8 @@ $chatStyleRule
                     break
                 }
                 if (modelNotFound) {
-                    overloadedUntilMs[model] = System.currentTimeMillis() + MODEL_BLOCKED_COOLDOWN_MS
-                    modelBlockedUntilMs["gemini|$model"] = System.currentTimeMillis() + MODEL_BLOCKED_COOLDOWN_MS
+                    overloadedUntilMs[model] = System.currentTimeMillis() + NOT_FOUND_COOLDOWN_MS
+                    markModelBlocked("gemini|$model", NOT_FOUND_COOLDOWN_MS)
                     break
                 }
                 if ((model != prefs.modelName && rateLimitErrors >= 3) || rateLimitErrors >= keys.size) {
@@ -709,7 +730,7 @@ $chatStyleRule
             }
 
             if (geminiGeoBlocked || geminiDnsError) break
-            if (modelIdx == modelsToTry.size && !discovered) {
+            if (!strictMode && modelIdx == modelsToTry.size && !discovered) {
                 discovered = true
                 val probeKey = keys.firstOrNull { !GeminiKeyValidator.isVertexOnlyKey(it) }
                 if (probeKey != null) {
@@ -723,7 +744,7 @@ $chatStyleRule
                     }
                 }
             }
-            if (modelIdx == modelsToTry.size && !stormRetryUsed && !cancelRequested && isActive) {
+            if (!strictMode && modelIdx == modelsToTry.size && !stormRetryUsed && !cancelRequested && isActive) {
                 val msg = lastError.message.orEmpty()
                 val isOverloadStorm = msg.contains("503") ||
                     msg.contains("timeout", ignoreCase = true) ||

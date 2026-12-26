@@ -238,7 +238,6 @@ object MultiProviderAdapter {
             var concurrent429Keys = 0
             var deadKeyErrors = 0
             var modelBlocked = false
-            var longModelBlock = false
             var geoBlocked = false
 
             for (attempt in activeKeys.indices) {
@@ -386,7 +385,7 @@ object MultiProviderAdapter {
                         val ttfbMs = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
                         consecutiveGatewayErrors = 0
                         GeminiApiClient.overloadedUntilMs.remove(modelSlot)
-                        GeminiApiClient.modelBlockedUntilMs.remove(modelSlot)
+                        GeminiApiClient.unblockModel(modelSlot)
                         val acc = StringBuilder()
                         val rawFallback = StringBuilder()
                         var gotSse = false
@@ -525,8 +524,7 @@ object MultiProviderAdapter {
                     return@withContext ProviderStreamResult(error = lastErr)
                 }
                 if (modelBlocked) {
-                    val blockMs = if (longModelBlock) 6 * 3600_000L else GeminiApiClient.MODEL_BLOCKED_COOLDOWN_MS
-                    GeminiApiClient.modelBlockedUntilMs[modelSlot] = System.currentTimeMillis() + blockMs
+                    GeminiApiClient.markModelBlocked(modelSlot, GeminiApiClient.MODEL_BLOCKED_COOLDOWN_MS)
                     break
                 }
                 if (overloadErrors >= 1) {
@@ -606,7 +604,6 @@ object MultiProviderAdapter {
             var concurrent429Keys = 0
             var deadKeyErrors = 0
             var modelBlocked = false
-            var longModelBlock = false
             var geoBlocked = false
 
             for (attempt in activeKeys.indices) {
@@ -785,7 +782,7 @@ object MultiProviderAdapter {
 
                             consecutiveGatewayErrors = 0
                             GeminiApiClient.overloadedUntilMs.remove(modelSlot)
-                            GeminiApiClient.modelBlockedUntilMs.remove(modelSlot)
+                            GeminiApiClient.unblockModel(modelSlot)
                             val parsedRaw = when (provider.protocol) {
                                 ApiProtocol.OPENAI -> extractOpenAiNonStreamText(bodyStr)
                                 ApiProtocol.ANTHROPIC -> extractAnthropicNonStreamText(bodyStr)
@@ -859,8 +856,7 @@ object MultiProviderAdapter {
                     return@withContext Result.failure(lastError)
                 }
                 if (modelBlocked) {
-                    val blockMs = if (longModelBlock) 6 * 3600_000L else GeminiApiClient.MODEL_BLOCKED_COOLDOWN_MS
-                    GeminiApiClient.modelBlockedUntilMs[modelSlot] = System.currentTimeMillis() + blockMs
+                    GeminiApiClient.markModelBlocked(modelSlot, GeminiApiClient.MODEL_BLOCKED_COOLDOWN_MS)
                     break
                 }
                 if (overloadErrors >= 1) {
