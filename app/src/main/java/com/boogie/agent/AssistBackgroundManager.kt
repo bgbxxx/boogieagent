@@ -197,13 +197,20 @@ object AssistBackgroundManager {
     fun onOverlayOpened(sessionId: String) {
         streamWatchJob?.cancel()
         streamWatchJob = null
-        pendingCometErrorResult = null
         appContextRef?.let { ChatNotificationManager.cancelForSession(it, sessionId) }
-        dismissCometOverlay(immediate = false)
+        val v = cometView
+        val finishingAnim = v != null && v.isAttachedToWindow && v.isFinishingAnimation()
         if (pendingSessionId == sessionId && !ChatStreamHub.isRunning(sessionId)) {
             pendingSessionId = null
             hasUnreadReply = false
             unreadCompletedAtMs = 0L
+            if (!finishingAnim) {
+                pendingCometErrorResult = null
+                dismissCometOverlay(immediate = false)
+            }
+        } else if (!finishingAnim) {
+            pendingCometErrorResult = null
+            dismissCometOverlay(immediate = false)
         }
     }
 
@@ -576,6 +583,8 @@ object AssistBackgroundManager {
 
         fun isOrbitingActive(): Boolean = phase == Phase.ORBITING && !isFadingOut
 
+        fun isFinishingAnimation(): Boolean = phase == Phase.CLOSING || phase == Phase.FLASHING
+
         fun pauseForScreenOff() {
             pausedForLock = true
             stopAnimation()
@@ -657,6 +666,9 @@ object AssistBackgroundManager {
         fun fadeOutAndFinish() {
             if (phase == Phase.DONE) {
                 onDone()
+                return
+            }
+            if (phase == Phase.CLOSING || phase == Phase.FLASHING) {
                 return
             }
             isFadingOut = true
