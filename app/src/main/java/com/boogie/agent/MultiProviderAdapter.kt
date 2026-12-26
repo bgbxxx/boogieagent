@@ -197,7 +197,8 @@ object MultiProviderAdapter {
         onDelta: (String) -> Unit,
         log: (String) -> Unit,
         hasOtherProviders: Boolean = false,
-        customEndpoint: CustomEndpoint? = null
+        customEndpoint: CustomEndpoint? = null,
+        preferredTier: ChatTier = ChatTier.BALANCED
     ): ProviderStreamResult = withContext(Dispatchers.IO) {
         val provLabel = customEndpoint?.name?.takeIf { it.isNotBlank() } ?: provider.shortName
         val keys = if (customEndpoint != null) {
