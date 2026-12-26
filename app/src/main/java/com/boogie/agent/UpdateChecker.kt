@@ -12,6 +12,7 @@ import android.os.Looper
 import android.provider.Settings
 import android.view.Gravity
 import android.view.View
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -76,7 +77,8 @@ object UpdateChecker {
         val notes: String,
         val htmlUrl: String,
         val apkUrl: String,
-        val apkName: String
+        val apkName: String,
+        val isEncrypted: Boolean = apkName.endsWith(".enc", ignoreCase = true)
     )
 
     @Volatile
@@ -112,7 +114,8 @@ object UpdateChecker {
                 if (dir.exists()) {
                     val now = System.currentTimeMillis()
                     dir.listFiles()?.forEach { file ->
-                        val isTemp = file.name.endsWith(".part", ignoreCase = true)
+                        val isTemp = file.name.endsWith(".part", ignoreCase = true) ||
+                            file.name.endsWith(".enc", ignoreCase = true)
                         val isStale = (now - file.lastModified()) > 30 * 60 * 1000L
                         if (versionChanged || isTemp || isStale) {
                             val sz = file.length()
@@ -163,8 +166,14 @@ object UpdateChecker {
     fun checkAndShow(activity: AppCompatActivity, forceRefresh: Boolean, onDone: (() -> Unit)? = null) =
         checkAndShow(activity = activity, silent = false, forceRefresh = forceRefresh, onDone = onDone)
 
+    private fun isApkAssetName(name: String): Boolean =
+        name.endsWith(".apk", ignoreCase = true) || name.endsWith(".apk.enc", ignoreCase = true)
+
+    private fun isDevAliasAssetName(name: String): Boolean =
+        name.equals("Niobi_dev.apk", ignoreCase = true) || name.equals("Niobi_dev.apk.enc", ignoreCase = true)
+
     private fun extractCommitHash(text: String): String {
-        return Regex("""(?:коммита\s+|\(|v\d+\.\d+\.|Niobi_\d+\.\d+\.)([0-9a-f]{7})(?:\)|\b|\.apk)""", RegexOption.IGNORE_CASE)
+        return Regex("""(?:коммита\s+|\(|v\d+\.\d+\.|Niobi_\d+\.\d+\.)([0-9a-f]{7})(?:\)|\b|\.apk(?:\.enc)?)""", RegexOption.IGNORE_CASE)
             .find(text)?.groupValues?.getOrNull(1).orEmpty()
     }
 
@@ -185,7 +194,7 @@ object UpdateChecker {
                     val a = assets.optJSONObject(i) ?: continue
                     val name = a.optString("name", "").trim()
                     val url = a.optString("browser_download_url", "").trim()
-                    if (name.endsWith(".apk", ignoreCase = true) && url.isNotEmpty()) {
+                    if (isApkAssetName(name) && url.isNotEmpty()) {
                         val updatedAt = a.optString("updated_at", "").trim()
                         apkCandidates.add(Triple(url, name, updatedAt))
                     }
@@ -193,7 +202,7 @@ object UpdateChecker {
             }
             if (apkCandidates.isEmpty()) return null
 
-            val nonAlias = apkCandidates.filter { !it.second.equals("Niobi_dev.apk", ignoreCase = true) }
+            val nonAlias = apkCandidates.filter { !isDevAliasAssetName(it.second) }
             val chosen = (if (titleHash.isNotEmpty()) {
                 nonAlias.firstOrNull { it.second.contains(titleHash, ignoreCase = true) }
             } else null)
@@ -201,7 +210,16 @@ object UpdateChecker {
                 ?: apkCandidates.maxByOrNull { it.third }
                 ?: return null
 
-            ReleaseInfo(tag, title, notes, htmlUrl, chosen.first, chosen.second.ifBlank { "Niobi_update.apk" })
+            val chosenName = chosen.second.ifBlank { "Niobi_update.apk" }
+            ReleaseInfo(
+                tag = tag,
+                title = title,
+                notes = notes,
+                htmlUrl = htmlUrl,
+                apkUrl = chosen.first,
+                apkName = chosenName,
+                isEncrypted = chosenName.endsWith(".enc", ignoreCase = true)
+            )
         } catch (_: Exception) {
             null
         }
@@ -306,7 +324,7 @@ object UpdateChecker {
         if (validApk.first.isBlank()) return null
 
         val derivedTitle = if (rawTitle.isBlank() || rawTitle.equals("dev", ignoreCase = true) || rawTitle.equals("latest", ignoreCase = true)) {
-            val fromFile = validApk.second.removeSuffix(".apk").removePrefix("Niobi_").trim()
+            val fromFile = validApk.second.removeSuffix(".enc").removeSuffix(".apk").removePrefix("Niobi_").trim()
             if (fromFile.isNotEmpty() && !fromFile.equals("dev", ignoreCase = true)) {
                 val prefix = if (channel == UpdateChannel.DEV) "Niobi Dev v" else "Niobi v"
                 "$prefix${fromFile.removePrefix("v")}"
@@ -323,7 +341,8 @@ object UpdateChecker {
             notes = notes,
             htmlUrl = finalUrl.ifBlank { "https://github.com/$REPO_SLUG/releases" },
             apkUrl = validApk.first,
-            apkName = validApk.second
+            apkName = validApk.second,
+            isEncrypted = validApk.second.endsWith(".enc", ignoreCase = true)
         )
     }
 
@@ -443,7 +462,8 @@ object UpdateChecker {
                         apkUrl = info.apkUrl,
                         apkFileName = info.apkName,
                         htmlUrl = info.htmlUrl,
-                        isUpToDate = isSame
+                        isUpToDate = isSame,
+                        isEncrypted = info.isEncrypted
                     )
                 }
             } catch (e: Exception) {
@@ -467,7 +487,8 @@ object UpdateChecker {
         apkUrl: String,
         apkFileName: String,
         htmlUrl: String,
-        isUpToDate: Boolean
+        isUpToDate: Boolean,
+        isEncrypted: Boolean = false
     ) {
         val pal = DynamicTheme.getPalette(activity)
         val d = activity.resources.displayMetrics.density
@@ -489,13 +510,22 @@ object UpdateChecker {
             setTextColor(pal.primary)
         }
         card.addView(titleTv)
+        val prefs = PrefsManager(activity)
         val chanLine = if (channel == UpdateChannel.DEV) "Канал: ${channel.label}\n" else ""
-        card.addView(TextView(activity).apply {
-            text = "${chanLine}Текущая: v$currentVer\nНа GitHub: $latestTitle"
+        val metaInfoTv = TextView(activity).apply {
             textSize = 13f
             setTextColor(pal.onSurfaceVariant)
             setPadding(0, dp(6), 0, dp(10))
-        })
+        }
+        fun refreshMetaInfo() {
+            val encLine = if (isEncrypted) {
+                if (prefs.devApkSecretKey.isNotBlank()) "\nЗащита: AES-256-GCM (ключ задан)"
+                else "\nЗащита: AES-256-GCM (нужен ключ из dev settings)"
+            } else ""
+            metaInfoTv.text = "${chanLine}Текущая: v$currentVer\nНа GitHub: $latestTitle$encLine"
+        }
+        refreshMetaInfo()
+        card.addView(metaInfoTv)
 
         if (notes.isNotBlank()) {
             val sv = ScrollView(activity).apply {
@@ -544,6 +574,7 @@ object UpdateChecker {
         var dlg: AlertDialog? = null
         val activeCall = AtomicReference<Call?>(null)
         var readyApkFile: File? = null
+        var needKeyPrompt = false
 
         val btnRow = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -622,12 +653,19 @@ object UpdateChecker {
 
         fun startInAppDownload() {
             if (isDownloading) return
-            val safeName = apkFileName.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "Niobi_update.apk" }
+            val decryptKey = if (isEncrypted) prefs.devApkSecretKey.trim() else ""
+            val cleanBase = apkFileName
+                .removeSuffix(".enc")
+                .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                .ifBlank { "Niobi_update.apk" }
+            val safeName = if (cleanBase.endsWith(".apk", ignoreCase = true)) cleanBase else "$cleanBase.apk"
             val dir = updatesDir(activity).apply { mkdirs() }
             val finalFile = File(dir, safeName)
             val tempFile = File(dir, "$safeName.part")
+            val tempDecFile = File(dir, "$safeName.dec.part")
 
             isDownloading = true
+            needKeyPrompt = false
             progressBox.visibility = View.VISIBLE
             progressBar.isIndeterminate = true
             progressTv.text = "Подключение к GitHub..."
@@ -657,6 +695,7 @@ object UpdateChecker {
                         var lastUiMs = 0L
 
                         if (tempFile.exists()) tempFile.delete()
+                        if (tempDecFile.exists()) tempDecFile.delete()
                         body.byteStream().use { inp ->
                             FileOutputStream(tempFile).use { out ->
                                 val buf = ByteArray(16 * 1024)
@@ -693,10 +732,23 @@ object UpdateChecker {
                             throw java.io.IOException("Неполная загрузка APK ($downloaded / $totalBytes Б)")
                         }
 
-                        if (finalFile.exists()) finalFile.delete()
-                        if (!tempFile.renameTo(finalFile)) {
-                            tempFile.copyTo(finalFile, overwrite = true)
+                        val readySource = if (isEncrypted) {
+                            activity.runOnUiThread {
+                                if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
+                                progressBar.isIndeterminate = true
+                                progressTv.text = "Расшифровка dev APK..."
+                            }
+                            DevApkCrypto.decryptFile(tempFile, tempDecFile, decryptKey)
                             tempFile.delete()
+                            tempDecFile
+                        } else {
+                            tempFile
+                        }
+
+                        if (finalFile.exists()) finalFile.delete()
+                        if (!readySource.renameTo(finalFile)) {
+                            readySource.copyTo(finalFile, overwrite = true)
+                            readySource.delete()
                         }
 
                         isDownloading = false
@@ -709,7 +761,11 @@ object UpdateChecker {
                             progressBar.isIndeterminate = false
                             progressBar.progress = 100
                             val totMb = String.format(Locale.US, "%.1f", finalFile.length() / (1024.0 * 1024.0))
-                            progressTv.text = "Загружено ($totMb МБ) — запуск установки..."
+                            progressTv.text = if (isEncrypted) {
+                                "Расшифровано ($totMb МБ) — запуск установки..."
+                            } else {
+                                "Загружено ($totMb МБ) — запуск установки..."
+                            }
                             cancelBtn.text = "Закрыть"
                             primaryBtn.text = "Установить APK"
                             primaryBtn.isEnabled = true
@@ -719,18 +775,25 @@ object UpdateChecker {
                     }
                 } catch (e: Exception) {
                     val canceled = activeCall.get()?.isCanceled() == true
+                    val badKey = e is DevApkCrypto.InvalidKeyException
                     isDownloading = false
                     activeCall.set(null)
                     tempFile.delete()
+                    tempDecFile.delete()
                     activity.runOnUiThread {
                         if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
                         dlg?.setCancelable(true)
                         cancelBtn.text = "Закрыть"
-                        primaryBtn.text = "Повторить"
+                        needKeyPrompt = badKey
+                        primaryBtn.text = if (badKey) "Ввести ключ" else "Повторить"
                         primaryBtn.isEnabled = true
                         primaryBtn.alpha = 1f
                         if (canceled) {
                             progressTv.text = "Загрузка отменена"
+                            progressBar.isIndeterminate = false
+                            progressBar.progress = 0
+                        } else if (badKey) {
+                            progressTv.text = "Неверный ключ расшифровки — проверь NIOBI_DEV_APK_KEY"
                             progressBar.isIndeterminate = false
                             progressBar.progress = 0
                         } else {
@@ -741,6 +804,73 @@ object UpdateChecker {
                     }
                 }
             }.start()
+        }
+
+        fun promptDevKeyAndDownload() {
+            val kCard = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(20), dp(18), dp(20), dp(16))
+                background = GradientDrawable().apply {
+                    setColor(pal.bgSurface)
+                    cornerRadius = dp(26).toFloat()
+                    setStroke(dp(1), pal.outlineVariant)
+                }
+            }
+            kCard.addView(TextView(activity).apply {
+                text = "Ключ для dev APK"
+                textSize = 17f
+                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                setTextColor(pal.primary)
+            })
+            kCard.addView(TextView(activity).apply {
+                text = "Этот dev-файл зашифрован (AES-256-GCM). Введи ключ из GitHub Secret NIOBI_DEV_APK_KEY — он сохранится в dev settings."
+                textSize = 12.5f
+                setTextColor(pal.onSurfaceVariant)
+                setPadding(0, dp(6), 0, dp(10))
+            })
+            val keyEt = EditText(activity).apply {
+                hint = "Вставь ключ..."
+                setText(prefs.devApkSecretKey)
+                setTextColor(pal.onSurface)
+                setHintTextColor(pal.onSurfaceVariant)
+                textSize = 13.5f
+                typeface = Typeface.MONOSPACE
+                isSingleLine = true
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+                background = GradientDrawable().apply {
+                    setColor(pal.surfaceContainerHigh)
+                    cornerRadius = dp(14).toFloat()
+                }
+            }
+            kCard.addView(keyEt)
+            var kDlg: AlertDialog? = null
+            val kRow = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.END
+                setPadding(0, dp(14), 0, 0)
+            }
+            kRow.addView(pill("Отмена", pal.secondaryContainer, pal.onSecondaryContainer).apply {
+                (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(8)
+                setOnClickListener { kDlg?.dismiss() }
+            })
+            kRow.addView(pill("Сохранить и скачать", pal.primary, pal.onPrimary).apply {
+                setOnClickListener {
+                    val entered = keyEt.text?.toString().orEmpty().trim()
+                    if (entered.isEmpty()) {
+                        Toast.makeText(activity, "Введи ключ расшифровки", Toast.LENGTH_SHORT).show()
+                        return@setOnClickListener
+                    }
+                    prefs.devApkSecretKey = entered
+                    refreshMetaInfo()
+                    needKeyPrompt = false
+                    kDlg?.dismiss()
+                    startInAppDownload()
+                }
+            })
+            kCard.addView(kRow)
+            kDlg = AlertDialog.Builder(activity).setView(kCard).create()
+            kDlg.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            kDlg.show()
         }
 
         cancelBtn.setOnClickListener {

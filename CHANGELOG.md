@@ -1,7 +1,7 @@
 # Changelog
 
 ## Niobi 2.1
-- **Ускорение и защита роутера Gemini от TLS/HTTP2-зависаний и холостых 429 (`GeminiChatClient`, `GeminiApiClient`, `DevToolsActivity`):**
-  - При `SSLProtocolException` (`BAD_DECRYPT` / `BAD_RECORD_MAC`), `SSLHandshakeException` и HTTP/2 `stream was reset` клиент больше не гоняет все 8 ключей по кругу: сразу сбрасывается пул соединений, включается запасной транспорт `HTTP/1.1` на 10 мин (в том числе для дописывания оборванных SSE-ответов), а после 2 обрывов модель сразу уступает место следующей
-  - После двух `HTTP 429` с `google_search` встроенный поиск Google отключается глобально на 30 мин с мгновенным повтором без поиска на том же ключе (оставляя быстрый веб-поиск Tavily/Exa)
-  - Устаревшие модели AI Studio (`gemini-2.5-pro`, `gemini-2.5-flash`, `gemini-4-argon`, `gemini-2.0*`) автоматически исключены из очереди фолбэков; добавлена `gemini-3-flash-preview` в резервный список
+- **Защита `dev`-сборок шифрованием AES-256-GCM (`DevApkCrypto`, `UpdateChecker`, `DevToolsActivity`, `build.yml`):**
+  - Workflow `build.yml` при наличии GitHub Secret `NIOBI_DEV_APK_KEY` шифрует `dev`-APK потоковым AES-256-GCM (блоки по 64 КБ + проверка целостности) и публикует `Niobi_<ver>.apk.enc` / `Niobi_dev.apk.enc`, удаляя старые незашифрованные `.apk` и отключая загрузку артефакта `Niobi-release` на `dev`-сборках
+  - В `dev settings` добавлен раздел «Ключ доступа к Dev APK» с генерацией стойкого ключа в один тап (ключ скрыт в просмотрщике SharedPreferences и Debug-отчётах)
+  - `UpdateChecker` автоматически распознаёт `.apk.enc`, запрашивает ключ при необходимости, расшифровывает APK локально перед установкой и проверяет целостность архива

@@ -43,6 +43,7 @@ class DevToolsActivity : AppCompatActivity() {
 
     private companion object {
         const val DEV_APK_DIRECT_URL = "https://github.com/bgbxxx/niobi/releases/download/dev/Niobi_dev.apk"
+        const val DEV_APK_ENC_DIRECT_URL = "https://github.com/bgbxxx/niobi/releases/download/dev/Niobi_dev.apk.enc"
     }
 
     private data class ActiveBlockEntry(
@@ -337,16 +338,32 @@ class DevToolsActivity : AppCompatActivity() {
         forceCheckSubTv = fcSub!!
         refreshChannelLabels()
 
-        val (copyDevUrlRow, _, _) = makeActionRow(
+        lateinit var devKeySubTv: TextView
+        val (devKeyRow, _, dkSub) = makeActionRow(
+            title = "Ключ доступа к Dev APK",
+            subtitle = "Не задан • нужен для расшифровки .apk.enc",
+            trailing = "›"
+        ) {
+            showDevApkKeyDialog()
+        }
+        devKeySubTv = dkSub!!
+
+        lateinit var copyDevUrlSubTv: TextView
+        val (copyDevUrlRow, _, cduSub) = makeActionRow(
             title = "Скопировать прямую ссылку Dev APK",
             subtitle = "releases/download/dev/Niobi_dev.apk",
             trailing = "⧉",
             trailingColor = pal.primary
         ) {
-            copyText("Niobi Dev APK URL", DEV_APK_DIRECT_URL, "Ссылка на Niobi_dev.apk скопирована")
+            val isEnc = prefs.devApkSecretKey.isNotBlank()
+            val targetUrl = if (isEnc) DEV_APK_ENC_DIRECT_URL else DEV_APK_DIRECT_URL
+            val label = if (isEnc) "Niobi_dev.apk.enc" else "Niobi_dev.apk"
+            copyText("Niobi Dev APK URL", targetUrl, "Ссылка на $label скопирована")
         }
+        copyDevUrlSubTv = cduSub!!
 
         updActionsGroup.addView(forceCheckRow)
+        updActionsGroup.addView(devKeyRow)
         updActionsGroup.addView(copyDevUrlRow)
         Md3eStyle.applySegmentedGroup(updActionsGroup, pal.surfaceContainer, density)
         content.addView(updActionsGroup)
@@ -857,6 +874,16 @@ class DevToolsActivity : AppCompatActivity() {
         content.addView(visGroup)
 
         refreshDynamicRows = {
+            // Ключ шифрования Dev APK
+            val devKey = prefs.devApkSecretKey.trim()
+            if (devKey.isEmpty()) {
+                devKeySubTv.text = "Не задан • нужен для расшифровки .apk.enc"
+                copyDevUrlSubTv.text = "releases/download/dev/Niobi_dev.apk"
+            } else {
+                devKeySubTv.text = "Задан (${DevApkCrypto.maskKey(devKey)}) • AES-256-GCM"
+                copyDevUrlSubTv.text = "releases/download/dev/Niobi_dev.apk.enc"
+            }
+
             // Краши
             val crashes = NiobiCrashReporter.listCrashes(this)
             val unread = NiobiCrashReporter.hasUnreadCrash(this)
@@ -1037,6 +1064,104 @@ class DevToolsActivity : AppCompatActivity() {
             m > 0L -> "${m}м ${s}с"
             else -> "${s}с"
         }
+    }
+
+    private fun showDevApkKeyDialog() {
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(18), dp(20), dp(16))
+            background = GradientDrawable().apply {
+                setColor(pal.bgSurface)
+                cornerRadius = dp(28).toFloat()
+                setStroke(dp(1), pal.outlineVariant)
+            }
+        }
+        card.addView(TextView(this).apply {
+            text = "Ключ доступа к Dev APK"
+            textSize = 18f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setTextColor(pal.onSurface)
+        })
+        card.addView(TextView(this).apply {
+            text = "Укажи тот же ключ, что записан в GitHub Secret NIOBI_DEV_APK_KEY. Без него зашифрованный dev-файл (.apk.enc) нельзя установить."
+            textSize = 12.2f
+            setTextColor(pal.onSurfaceVariant)
+            setLineSpacing(dp(1).toFloat(), 1.08f)
+            setPadding(0, dp(6), 0, dp(10))
+        })
+
+        val keyEt = EditText(this).apply {
+            hint = "Вставь или сгенерируй ключ..."
+            setText(prefs.devApkSecretKey)
+            setTextColor(pal.onSurface)
+            setHintTextColor(pal.onSurfaceVariant)
+            textSize = 13.5f
+            typeface = Typeface.MONOSPACE
+            isSingleLine = true
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = GradientDrawable().apply {
+                setColor(pal.surfaceContainerHigh)
+                cornerRadius = dp(16).toFloat()
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(10) }
+        }
+        card.addView(keyEt)
+
+        val genRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.START
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(14) }
+        }
+        genRow.addView(makeDialogPill("Сгенерировать и скопировать", pal.secondaryContainer, pal.onSecondaryContainer) {
+            val fresh = DevApkCrypto.generateRandomKey()
+            keyEt.setText(fresh)
+            keyEt.setSelection(fresh.length)
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            cm.setPrimaryClip(ClipData.newPlainText("NIOBI_DEV_APK_KEY", fresh))
+            Toast.makeText(this, "Ключ скопирован — добавь его в GitHub Secret NIOBI_DEV_APK_KEY", Toast.LENGTH_LONG).show()
+        })
+        card.addView(genRow)
+
+        var dlg: AlertDialog? = null
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+        }
+        if (prefs.devApkSecretKey.isNotBlank()) {
+            row.addView(makeDialogPill("Сбросить", pal.errorContainer, pal.onErrorContainer) {
+                prefs.devApkSecretKey = ""
+                UpdateChecker.clearCache(this)
+                refreshDynamicRows?.invoke()
+                dlg?.dismiss()
+                Toast.makeText(this, "Ключ Dev APK очищен", Toast.LENGTH_SHORT).show()
+            }.apply { (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(6) })
+        }
+        row.addView(makeDialogPill("Отмена", pal.surfaceContainerHigh, pal.onSurface) {
+            dlg?.dismiss()
+        }.apply { (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(6) })
+        row.addView(makeDialogPill("Сохранить", pal.primary, pal.onPrimary) {
+            val cleaned = keyEt.text?.toString().orEmpty().trim()
+            prefs.devApkSecretKey = cleaned
+            UpdateChecker.clearCache(this)
+            refreshDynamicRows?.invoke()
+            dlg?.dismiss()
+            Toast.makeText(
+                this,
+                if (cleaned.isNotEmpty()) "Ключ Dev APK сохранён" else "Ключ Dev APK очищен",
+                Toast.LENGTH_SHORT
+            ).show()
+        })
+        card.addView(row)
+
+        dlg = AlertDialog.Builder(this).setView(card).create()
+        dlg.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+        dlg.show()
     }
 
     private fun showBlocksManagerDialog() {

@@ -530,6 +530,10 @@ class PrefsManager(context: Context) {
         get() = prefs.getFloat("dev_timeout_multiplier", 1.0f).coerceIn(0.50f, 3.00f)
         set(value) = prefs.edit().putFloat("dev_timeout_multiplier", value.coerceIn(0.50f, 3.00f)).apply()
 
+    var devApkSecretKey: String
+        get() = prefs.getString("dev_apk_secret_key", "") ?: ""
+        set(value) = prefs.edit().putString("dev_apk_secret_key", value.trim()).apply()
+
     val isDevVerboseHttpActive: Boolean
         get() = devModeEnabled && devVerboseHttpLogs
 
