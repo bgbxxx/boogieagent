@@ -143,7 +143,12 @@ class GeminiApiClient(private val prefs: PrefsManager) {
         lastStepFeedback: String = ""
     ): Result<List<AgentAction>> = withContext(Dispatchers.IO) {
         cancelRequested = false
-        val providers = prefs.getProviderCandidateOrder()
+        val allProviders = prefs.getProviderCandidateOrder()
+        val providers = if (prefs.isDevStrictModelActive && allProviders.isNotEmpty()) {
+            allProviders.filter { it == prefs.activeProvider }.ifEmpty { allProviders.take(1) }
+        } else {
+            allProviders
+        }
         if (providers.isEmpty()) {
             return@withContext Result.failure(Exception("Не добавлен ни один API-ключ! Открой Настройки и добавь ключ."))
         }

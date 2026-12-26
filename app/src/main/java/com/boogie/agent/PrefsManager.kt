@@ -518,6 +518,27 @@ class PrefsManager(context: Context) {
             prefs.edit().putString("update_channel", clean).apply()
         }
 
+    var devVerboseHttpLogs: Boolean
+        get() = prefs.getBoolean("dev_verbose_http_logs", false)
+        set(value) = prefs.edit().putBoolean("dev_verbose_http_logs", value).apply()
+
+    var devStrictModelMode: Boolean
+        get() = prefs.getBoolean("dev_strict_model_mode", false)
+        set(value) = prefs.edit().putBoolean("dev_strict_model_mode", value).apply()
+
+    var devTimeoutMultiplier: Float
+        get() = prefs.getFloat("dev_timeout_multiplier", 1.0f).coerceIn(0.50f, 3.00f)
+        set(value) = prefs.edit().putFloat("dev_timeout_multiplier", value.coerceIn(0.50f, 3.00f)).apply()
+
+    val isDevVerboseHttpActive: Boolean
+        get() = devModeEnabled && devVerboseHttpLogs
+
+    val isDevStrictModelActive: Boolean
+        get() = devModeEnabled && devStrictModelMode
+
+    val effectiveTimeoutMultiplier: Float
+        get() = if (devModeEnabled) devTimeoutMultiplier else 1.0f
+
     fun resetAssistCometSettings() {
         prefs.edit()
             .putBoolean("assist_comet_clockwise", true)

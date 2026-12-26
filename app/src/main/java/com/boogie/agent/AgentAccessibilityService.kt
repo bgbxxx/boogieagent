@@ -2580,6 +2580,72 @@ class AgentAccessibilityService : AccessibilityService() {
         } catch (_: Exception) { emptyList() }
     }
 
+    suspend fun captureDebugSnapshot(): AgentDebugSnapshot? {
+        val nowMs = System.currentTimeMillis()
+        var pkgName = ""
+        var nodeCount = 0
+        val nodesArr = org.json.JSONArray()
+        try {
+            val activeRoot = rootInActiveWindow
+            pkgName = activeRoot?.packageName?.toString().orEmpty()
+            val rect = android.graphics.Rect()
+            fun walk(node: android.view.accessibility.AccessibilityNodeInfo?, depth: Int) {
+                if (node == null || nodeCount >= 220 || depth > 28) return
+                if (!node.isVisibleToUser) return
+                node.getBoundsInScreen(rect)
+                val txt = node.text?.toString()?.trim().orEmpty()
+                val desc = node.contentDescription?.toString()?.trim().orEmpty()
+                val resId = node.viewIdResourceName?.substringAfterLast('/')?.trim().orEmpty()
+                val interesting = txt.isNotEmpty() || desc.isNotEmpty() || node.isClickable || node.isEditable || node.isScrollable || resId.isNotEmpty()
+                if (interesting && rect.width() > 0 && rect.height() > 0) {
+                    nodeCount++
+                    nodesArr.put(org.json.JSONObject().apply {
+                        put("i", nodeCount)
+                        put("cls", node.className?.toString()?.substringAfterLast('.').orEmpty())
+                        if (txt.isNotEmpty()) put("t", txt.take(120))
+                        if (desc.isNotEmpty()) put("d", desc.take(120))
+                        if (resId.isNotEmpty()) put("id", resId.take(60))
+                        put("b", "${rect.left},${rect.top},${rect.right},${rect.bottom}")
+                        if (node.isClickable) put("click", true)
+                        if (node.isEditable) put("edit", true)
+                        if (node.isScrollable) put("scroll", true)
+                    })
+                }
+                val cnt = node.childCount
+                for (i in 0 until cnt) {
+                    if (nodeCount >= 220) break
+                    walk(node.getChild(i), depth + 1)
+                }
+            }
+            walk(activeRoot, 0)
+        } catch (_: Exception) {}
+
+        val dumpObj = org.json.JSONObject().apply {
+            put("pkg", pkgName)
+            put("nodes", nodeCount)
+            put("items", nodesArr)
+        }
+        val uiJson = try { dumpObj.toString(2) } catch (_: Exception) { dumpObj.toString() }
+
+        var gridB64: String? = null
+        try {
+            val rawBmp = captureRawScreenshot()
+            if (rawBmp != null) {
+                val rendered = ScreenVisionHelper.renderAnnotatedScreenshot(rawBmp, null)
+                gridB64 = rendered.base64
+                if (!rawBmp.isRecycled) rawBmp.recycle()
+            }
+        } catch (_: Exception) {}
+
+        return AgentDebugSnapshot(
+            packageName = pkgName,
+            capturedAtMs = nowMs,
+            nodeCount = nodeCount,
+            uiDumpJson = uiJson,
+            screenshotBase64 = gridB64
+        )
+    }
+
     suspend fun captureRawScreenshot(): Bitmap? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
         return try {

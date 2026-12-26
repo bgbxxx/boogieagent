@@ -45,6 +45,8 @@ object AssistContextHolder {
         latest = ctx
     }
 
+    fun peekLatest(): AssistScreenContext? = latest
+
     fun getFresh(maxAgeMs: Long = 60_000L): AssistScreenContext? {
         val c = latest ?: return null
         if (System.currentTimeMillis() - c.capturedAtMs > maxAgeMs) return null
@@ -81,6 +83,11 @@ object AssistScreenshotHolder {
         latestBitmap = bmp
         capturedAtMs = System.currentTimeMillis()
         onScreenshotArrived?.invoke(bmp)
+    }
+
+    fun peekInfo(): Pair<Bitmap?, Long> {
+        val b = latestBitmap?.takeIf { !it.isRecycled }
+        return b to capturedAtMs
     }
 
     fun getFresh(maxAgeMs: Long = 20_000L): Bitmap? {

@@ -60,6 +60,17 @@ object MultiProviderAdapter {
         } catch (_: Exception) {}
     }
 
+    private fun scaledClient(base: OkHttpClient, prefs: PrefsManager): OkHttpClient {
+        val mul = prefs.effectiveTimeoutMultiplier
+        if (kotlin.math.abs(mul - 1.0f) <= 0.02f) return base
+        return base.newBuilder()
+            .connectTimeout((base.connectTimeoutMillis * mul).toLong().coerceIn(3_000L, 60_000L), TimeUnit.MILLISECONDS)
+            .readTimeout((base.readTimeoutMillis * mul).toLong().coerceIn(6_000L, 180_000L), TimeUnit.MILLISECONDS)
+            .writeTimeout((base.writeTimeoutMillis * mul).toLong().coerceIn(6_000L, 180_000L), TimeUnit.MILLISECONDS)
+            .callTimeout((base.callTimeoutMillis * mul).toLong().coerceIn(10_000L, 300_000L), TimeUnit.MILLISECONDS)
+            .build()
+    }
+
     internal fun providerScopeKey(provider: AiProvider, baseUrl: String): String {
         return if (provider == AiProvider.CUSTOM) "custom|${baseUrl.lowercase()}" else provider.id
     }
@@ -86,6 +97,9 @@ object MultiProviderAdapter {
         customEndpoint: CustomEndpoint? = null
     ): List<String> {
         val primary = customEndpoint?.defaultModel?.trim()?.ifEmpty { provider.defaultModel } ?: prefs.getProviderModel(provider)
+        if (prefs.isDevStrictModelActive) {
+            return listOf(primary)
+        }
         val scanned = (customEndpoint?.scannedModels ?: prefs.getScannedModelsList(provider)).filter { !isNonChatModel(it) }
         val rawBase = if ((provider == AiProvider.CUSTOM || customEndpoint != null) && scanned.isNotEmpty()) {
             if (prefs.modelSelectionMode == "auto") scanned else (listOf(primary) + scanned).distinct()
@@ -274,7 +288,7 @@ object MultiProviderAdapter {
                 }
 
                 val startMs = System.currentTimeMillis()
-                val call = chatClient.newCall(reqBuilder.build())
+                val call = scaledClient(chatClient, prefs).newCall(reqBuilder.build())
                 val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
                     if (cause != null) call.cancel()
                 }
@@ -286,6 +300,13 @@ object MultiProviderAdapter {
                             val errBody = body?.string().orEmpty()
                             val snippet = summarizeErr(errBody)
                             log("[CHAT-API] <- HTTP $code (${System.currentTimeMillis() - startMs}ms) ; $provLabel/$model ; $snippet")
+                            if (prefs.isDevVerboseHttpActive && errBody.isNotBlank()) {
+                                NiobiEventBus.emit(
+                                    NiobiLogTag.API,
+                                    "[VERBOSE] HTTP $code $provLabel/$model (${errBody.length}ch)",
+                                    errBody.take(1500)
+                                )
+                            }
                             lastErr = "HTTP $code ($provLabel/$model): $snippet"
                             val low = errBody.lowercase()
                             if (code == 403 && (low.contains("<html") || low.contains("<!doctype html") || low.contains("unsupported_country") || low.contains("country"))) {
@@ -646,7 +667,7 @@ object MultiProviderAdapter {
                     )
 
                     var shouldRetryJson = false
-                    val call = agentClient.newCall(reqBuilder.build())
+                    val call = scaledClient(agentClient, prefs).newCall(reqBuilder.build())
                     val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
                         if (cause != null) call.cancel()
                     }
@@ -654,6 +675,13 @@ object MultiProviderAdapter {
                         call.execute().use { resp ->
                             val durMs = System.currentTimeMillis() - reqStartMs
                             val bodyStr = resp.body?.string().orEmpty()
+                            if (prefs.isDevVerboseHttpActive) {
+                                NiobiEventBus.emit(
+                                    NiobiLogTag.API,
+                                    "[VERBOSE-AGENT] HTTP ${resp.code} (${durMs}ms) $provLabel/$model (${bodyStr.length}ch)",
+                                    bodyStr.take(1500)
+                                )
+                            }
                             val low = bodyStr.lowercase()
                             if (resp.code == 403 && (low.contains("<html") || low.contains("<!doctype html") || low.contains("unsupported_country") || low.contains("country"))) {
                                 AgentState.addDetailedOnly("[API] $provLabel HTTP 403 (геоблок/VPN) — пропускаю провайдер")

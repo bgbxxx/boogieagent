@@ -88,7 +88,7 @@ object AssistBackgroundManager {
         return null
     }
 
-    fun runPreview(context: Context): Boolean {
+    fun runPreview(context: Context, simulateError: Boolean = false): Boolean {
         val appCtx = context.applicationContext
         val canOverlay = Settings.canDrawOverlays(appCtx)
         val hasA11y = AgentAccessibilityService.instance != null
@@ -101,7 +101,7 @@ object AssistBackgroundManager {
             showOrResumeCometOverlayOnMain(appCtx, cfg, forceRestart = true)
             val finishTask = Runnable {
                 previewFinishRunnable = null
-                cometView?.triggerAnswerArrived(isError = false)
+                cometView?.triggerAnswerArrived(isError = simulateError)
             }
             previewFinishRunnable = finishTask
             mainHandler.postDelayed(finishTask, 2600L)

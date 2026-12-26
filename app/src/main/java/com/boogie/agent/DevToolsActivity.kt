@@ -4,7 +4,9 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.graphics.BitmapFactory
 import android.graphics.Color
+import android.graphics.Outline
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
@@ -14,14 +16,17 @@ import android.provider.Settings
 import android.text.Editable
 import android.text.TextUtils
 import android.text.TextWatcher
+import android.util.Base64
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewOutlineProvider
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.OvershootInterpolator
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -32,12 +37,21 @@ import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.Locale
 
 class DevToolsActivity : AppCompatActivity() {
 
     private companion object {
         const val DEV_APK_DIRECT_URL = "https://github.com/bgbxxx/boogieagent/releases/download/dev/Niobi_dev.apk"
     }
+
+    private data class ActiveBlockEntry(
+        val id: String,
+        val title: String,
+        val kind: String,
+        val remainingSec: Long,
+        val onRemove: () -> Unit
+    )
 
     private lateinit var prefs: PrefsManager
     private lateinit var pal: ExpressivePalette
@@ -100,7 +114,7 @@ class DevToolsActivity : AppCompatActivity() {
             letterSpacing = -0.02f
         })
         titleCol.addView(TextView(this).apply {
-            text = "Niobi Dev • каналы, краши, отчёты и prefs"
+            text = "Niobi Dev • каналы, API, агент и диагностика"
             textSize = 12f
             setTextColor(pal.primary)
         })
@@ -337,7 +351,218 @@ class DevToolsActivity : AppCompatActivity() {
         Md3eStyle.applySegmentedGroup(updActionsGroup, pal.surfaceContainer, density)
         content.addView(updActionsGroup)
 
-        // 2. Краши и сводный Debug-отчёт (Шаг 2)
+        // 2. Отладка API и роутинга (Шаг 3)
+        content.addView(Md3eStyle.makeSectionHeader(this, "API и роутинг", pal))
+        val apiDebugGroup = makeSegmentGroup()
+
+        val verboseSwitch = Md3eSwitchRow(
+            this, pal,
+            "Verbose HTTP/SSE логи",
+            prefs.devVerboseHttpLogs,
+            subtitle = "Пишет в EventBus сырые ошибки JSON, promptFeedback и finishReason"
+        ).apply {
+            setOnCheckedChangeListener { _, checked ->
+                prefs.devVerboseHttpLogs = checked
+                NiobiEventBus.emit(NiobiLogTag.UI, "Dev: Verbose HTTP/SSE -> ${if (checked) "on" else "off"}")
+            }
+        }
+
+        val strictModelSwitch = Md3eSwitchRow(
+            this, pal,
+            "Strict Model (без фолбэков)",
+            prefs.devStrictModelMode,
+            subtitle = "Жёстко фиксирует активного провайдера и модель — без переходов на резерв"
+        ).apply {
+            setOnCheckedChangeListener { _, checked ->
+                prefs.devStrictModelMode = checked
+                NiobiEventBus.emit(NiobiLogTag.UI, "Dev: Strict Model -> ${if (checked) "on" else "off"}")
+            }
+        }
+
+        val timeoutMulRow = Md3eSliderRow(
+            ctx = this,
+            pal = pal,
+            title = "Множитель таймаутов OkHttp",
+            minValue = 0.50f,
+            maxValue = 3.00f,
+            step = 0.25f,
+            initialValue = prefs.devTimeoutMultiplier,
+            formatValue = { v -> String.format(Locale.US, "%.2fx", v) },
+            subtitle = "Масштабирует connect/read/call таймауты на лету под медленный VPN"
+        ).apply {
+            setOnSliderChanged { v, _ ->
+                prefs.devTimeoutMultiplier = v
+            }
+        }
+
+        lateinit var blocksSubTv: TextView
+        lateinit var blocksBadgeTv: TextView
+        val blocksManagerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            isClickable = true
+            isFocusable = true
+            minimumHeight = dp(56)
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+            Md3eStyle.applySpringPress(this, 0.985f)
+            setOnClickListener { showBlocksManagerDialog() }
+        }
+        val blocksCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(10)
+            }
+        }
+        blocksCol.addView(TextView(this).apply {
+            text = "Менеджер банов и кулдаунов"
+            textSize = 14.2f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setTextColor(pal.onSurface)
+        })
+        blocksSubTv = TextView(this).apply {
+            text = "Активных блокировок нет"
+            textSize = 12f
+            setTextColor(pal.onSurfaceVariant)
+            setPadding(0, dp(2), 0, 0)
+        }
+        blocksCol.addView(blocksSubTv)
+        blocksManagerRow.addView(blocksCol)
+        blocksBadgeTv = TextView(this).apply {
+            text = "0"
+            textSize = 11f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setPadding(dp(9), dp(3), dp(9), dp(3))
+            background = GradientDrawable().apply {
+                setColor(pal.surfaceContainerHigh)
+                cornerRadius = dp(11).toFloat()
+            }
+            setTextColor(pal.onSurfaceVariant)
+        }
+        blocksManagerRow.addView(blocksBadgeTv)
+
+        apiDebugGroup.addView(verboseSwitch)
+        apiDebugGroup.addView(strictModelSwitch)
+        apiDebugGroup.addView(timeoutMulRow)
+        apiDebugGroup.addView(blocksManagerRow)
+        Md3eStyle.applySegmentedGroup(apiDebugGroup, pal.surfaceContainer, density)
+        content.addView(apiDebugGroup)
+
+        // 3. UI-агент и оверлеи (Шаг 3)
+        content.addView(Md3eStyle.makeSectionHeader(this, "UI-агент и оверлеи", pal))
+        val agentDebugGroup = makeSegmentGroup()
+
+        val (delayedSnapRow, _, _) = makeActionRow(
+            title = "Отложенный снимок экрана агента (3 сек)",
+            subtitle = "Сверни Niobi в нужное приложение — служба снимет UI-дамп JSON и кадр с сеткой",
+            trailing = "⏱",
+            trailingColor = pal.primary
+        ) {
+            val ok = AgentDebugSnapshotHolder.scheduleDelayedCapture(this, delaySec = 3) {
+                if (!isFinishing && !isDestroyed) {
+                    refreshDynamicRows?.invoke()
+                }
+            }
+            if (ok) {
+                Toast.makeText(this, "Сверни Niobi — снимок через 3 сек…", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(this, "Сначала включи Спец. возможности для Niobi", Toast.LENGTH_LONG).show()
+            }
+        }
+
+        lateinit var lastSnapSubTv: TextView
+        val (lastSnapRow, _, lsSub) = makeActionRow(
+            title = "Последний снимок агента",
+            subtitle = "Снимок ещё не делался",
+            trailing = "›"
+        ) {
+            showAgentSnapshotDialog()
+        }
+        lastSnapSubTv = lsSub!!
+
+        lateinit var assistCtxSubTv: TextView
+        val (assistCtxRow, _, acSub) = makeActionRow(
+            title = "Инспектор AssistContextHolder",
+            subtitle = "Последний захваченный экран жеста помощника",
+            trailing = "›"
+        ) {
+            showAssistContextDialog()
+        }
+        assistCtxSubTv = acSub!!
+
+        val cometTestTile = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+        cometTestTile.addView(TextView(this).apply {
+            text = "Тест-триггеры фоновой кометы"
+            textSize = 14f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setTextColor(pal.onSurface)
+        })
+        cometTestTile.addView(TextView(this).apply {
+            text = "Проверяет замыкание обводки и двойную вспышку в обоих состояниях"
+            textSize = 11.8f
+            setTextColor(pal.onSurfaceVariant)
+            setPadding(0, dp(2), 0, dp(10))
+        })
+        val cometBtnsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val cometOkBtn = TextView(this).apply {
+            text = "Комета: ответ"
+            textSize = 12.8f
+            isSingleLine = true
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setTextColor(pal.onPrimary)
+            gravity = Gravity.CENTER
+            setPadding(dp(10), dp(11), dp(10), dp(11))
+            background = Md3eStyle.connectedHorizontalDrawable(pal.primary, 0, 2, density)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(3) }
+            applySpringTouch(this)
+            setOnClickListener {
+                if (!AssistBackgroundManager.runPreview(this@DevToolsActivity, simulateError = false)) {
+                    Toast.makeText(this@DevToolsActivity, "Выдай право «Поверх других окон» или Спец. возможности", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+        val cometErrBtn = TextView(this).apply {
+            text = "Комета: ошибка"
+            textSize = 12.8f
+            isSingleLine = true
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setTextColor(pal.onErrorContainer)
+            gravity = Gravity.CENTER
+            setPadding(dp(10), dp(11), dp(10), dp(11))
+            background = Md3eStyle.connectedHorizontalDrawable(pal.errorContainer, 1, 2, density)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            applySpringTouch(this)
+            setOnClickListener {
+                if (!AssistBackgroundManager.runPreview(this@DevToolsActivity, simulateError = true)) {
+                    Toast.makeText(this@DevToolsActivity, "Выдай право «Поверх других окон» или Спец. возможности", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+        cometBtnsRow.addView(cometOkBtn)
+        cometBtnsRow.addView(cometErrBtn)
+        cometTestTile.addView(cometBtnsRow)
+
+        agentDebugGroup.addView(delayedSnapRow)
+        agentDebugGroup.addView(lastSnapRow)
+        agentDebugGroup.addView(assistCtxRow)
+        agentDebugGroup.addView(cometTestTile)
+        Md3eStyle.applySegmentedGroup(agentDebugGroup, pal.surfaceContainer, density)
+        content.addView(agentDebugGroup)
+
+        // 4. Краши и сводный Debug-отчёт (визуально выровненная тройка кнопок)
         content.addView(Md3eStyle.makeSectionHeader(this, "Краши и Debug-отчёт", pal))
         val crashGroup = makeSegmentGroup()
         lateinit var crashSubTv: TextView
@@ -417,38 +642,44 @@ class DevToolsActivity : AppCompatActivity() {
             gravity = Gravity.CENTER_VERTICAL
         }
         val exportReportBtn = TextView(this).apply {
-            text = "Экспорт .txt"
+            text = "Экспорт"
             textSize = 12.8f
+            isSingleLine = true
+            ellipsize = TextUtils.TruncateAt.END
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             setTextColor(pal.onPrimary)
             gravity = Gravity.CENTER
-            setPadding(dp(10), dp(10), dp(10), dp(10))
+            setPadding(dp(8), dp(11), dp(8), dp(11))
             background = Md3eStyle.connectedHorizontalDrawable(pal.primary, 0, 3, density)
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.1f).apply { marginEnd = dp(3) }
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(3) }
             applySpringTouch(this)
             setOnClickListener { exportDebugReport(shareAfter = false) }
         }
         val shareReportBtn = TextView(this).apply {
             text = "Поделиться"
             textSize = 12.8f
+            isSingleLine = true
+            ellipsize = TextUtils.TruncateAt.END
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             setTextColor(pal.onSecondaryContainer)
             gravity = Gravity.CENTER
-            setPadding(dp(10), dp(10), dp(10), dp(10))
+            setPadding(dp(8), dp(11), dp(8), dp(11))
             background = Md3eStyle.connectedHorizontalDrawable(pal.secondaryContainer, 1, 3, density)
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f).apply { marginEnd = dp(3) }
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(3) }
             applySpringTouch(this)
             setOnClickListener { exportDebugReport(shareAfter = true) }
         }
         val copyReportBtn = TextView(this).apply {
             text = "Копия"
             textSize = 12.8f
+            isSingleLine = true
+            ellipsize = TextUtils.TruncateAt.END
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            setTextColor(pal.onSurface)
+            setTextColor(pal.onSecondaryContainer)
             gravity = Gravity.CENTER
-            setPadding(dp(10), dp(10), dp(10), dp(10))
-            background = Md3eStyle.connectedHorizontalDrawable(pal.surfaceContainerHigh, 2, 3, density)
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.8f)
+            setPadding(dp(8), dp(11), dp(8), dp(11))
+            background = Md3eStyle.connectedHorizontalDrawable(pal.secondaryContainer, 2, 3, density)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             applySpringTouch(this)
             setOnClickListener {
                 lifecycleScope.launch {
@@ -479,7 +710,7 @@ class DevToolsActivity : AppCompatActivity() {
         Md3eStyle.applySegmentedGroup(crashGroup, pal.surfaceContainer, density)
         content.addView(crashGroup)
 
-        // 3. SharedPreferences и точечный сброс флагов (Шаг 2)
+        // 5. SharedPreferences и точечный сброс флагов
         content.addView(Md3eStyle.makeSectionHeader(this, "SharedPreferences и сбросы", pal))
         val prefsGroup = makeSegmentGroup()
         lateinit var prefsViewerSubTv: TextView
@@ -540,32 +771,15 @@ class DevToolsActivity : AppCompatActivity() {
             refreshDynamicRows?.invoke()
         }
 
-        val (clearBlocksRow, _, _) = makeActionRow(
-            title = "Сбросить все кулдауны и баны моделей",
-            subtitle = "Снимает 429/503 и персистентные 404/limit:0 блокировки",
-            trailing = "↻",
-            trailingColor = pal.primary
-        ) {
-            GeminiApiClient.overloadedUntilMs.clear()
-            GeminiApiClient.clearPersistentModelBlocks()
-            GeminiApiClient.keyRateLimitedUntilMs.clear()
-            GeminiApiClient.providerBlockedUntilMs.clear()
-            MultiProviderAdapter.visionDisabledKeys.clear()
-            NiobiEventBus.emit(NiobiLogTag.UI, "Dev: сброшены все кулдауны и блокировки моделей")
-            Toast.makeText(this, "Все кулдауны и баны сброшены", Toast.LENGTH_SHORT).show()
-            refreshDynamicRows?.invoke()
-        }
-
         prefsGroup.addView(prefsViewerRow)
         prefsGroup.addView(resetOnboardingRow)
         prefsGroup.addView(resetScannedModelsRow)
         prefsGroup.addView(resetSystemIndexRow)
         prefsGroup.addView(clearUpdCacheRow)
-        prefsGroup.addView(clearBlocksRow)
         Md3eStyle.applySegmentedGroup(prefsGroup, pal.surfaceContainer, density)
         content.addView(prefsGroup)
 
-        // 4. Паспорт сборки
+        // 6. Паспорт сборки
         content.addView(Md3eStyle.makeSectionHeader(this, "Паспорт сборки", pal))
         val certSha256 = NiobiCrashReporter.computeSigningSha256(this)
         val certShort = if (certSha256.length > 18) "${certSha256.take(16)}…${certSha256.takeLast(6)}" else certSha256
@@ -573,7 +787,6 @@ class DevToolsActivity : AppCompatActivity() {
         val overlayOk = Settings.canDrawOverlays(this)
         val notifOk = isNotificationListenerEnabled()
         val servicesSummary = "A11y:${if (a11yOk) "✓" else "✕"} • Оверлей:${if (overlayOk) "✓" else "✕"} • Увед:${if (notifOk) "✓" else "✕"}"
-        val activeProvModel = "${prefs.getActiveProviderDisplayLabel()} • ${prefs.getProviderModel(prefs.activeProvider)}"
         val totalKeys = prefs.getTotalConfiguredKeysCount()
 
         val passportGroup = makeSegmentGroup()
@@ -585,7 +798,7 @@ class DevToolsActivity : AppCompatActivity() {
         passportGroup.addView(makeKeyValRow("Устройство", "${Build.MANUFACTURER} ${Build.MODEL}"))
         passportGroup.addView(makeKeyValRow("Система / ROM", "Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT}) • ${RomAdapter.current.fullDescription}"))
         passportGroup.addView(makeKeyValRow("Индекс и окно", "${if (prefs.isSystemScanned) "Просканирован" else "Не сканирован"} • ${WindowMode.fromId(prefs.windowModeId).shortLabel}"))
-        passportGroup.addView(makeKeyValRow("ИИ и ключи", "$activeProvModel ($totalKeys кл.)"))
+        passportGroup.addView(makeKeyValRow("API-ключи", "$totalKeys шт."))
         passportGroup.addView(makeKeyValRow("Службы", servicesSummary))
         Md3eStyle.applySegmentedGroup(passportGroup, pal.surfaceContainer, density)
         content.addView(passportGroup)
@@ -617,7 +830,7 @@ class DevToolsActivity : AppCompatActivity() {
                     appendLine("os: Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})")
                     appendLine("rom: ${RomAdapter.current.fullDescription}")
                     appendLine("windowMode: ${prefs.windowModeId} | scanned=${prefs.isSystemScanned}")
-                    appendLine("provider: $activeProvModel | keys=$totalKeys")
+                    appendLine("apiKeysTotal: $totalKeys")
                     append("services: $servicesSummary")
                 }
                 copyText("Niobi Build Passport", report, "Паспорт сборки скопирован")
@@ -625,14 +838,14 @@ class DevToolsActivity : AppCompatActivity() {
         }
         content.addView(copyPassportBtn)
 
-        // 5. Видимость раздела разработчика
+        // 7. Видимость раздела разработчика
         content.addView(Md3eStyle.makeSectionHeader(this, "Режим разработчика", pal))
         val visGroup = makeSegmentGroup()
         val showDevSwitch = Md3eSwitchRow(
             this, pal,
             "Показывать раздел в Настройках",
             prefs.devModeEnabled,
-            subtitle = "При выключении раздел скроется, а обновления вернутся на latest. Вернуть можно комбинацией в пасхалке."
+            subtitle = "При выключении раздел скроется, а обновления и dev-флаги вернутся к стандарту. Вернуть можно комбо в пасхалке."
         ).apply {
             setOnCheckedChangeListener { _, checked ->
                 prefs.devModeEnabled = checked
@@ -644,6 +857,7 @@ class DevToolsActivity : AppCompatActivity() {
         content.addView(visGroup)
 
         refreshDynamicRows = {
+            // Краши
             val crashes = NiobiCrashReporter.listCrashes(this)
             val unread = NiobiCrashReporter.hasUnreadCrash(this)
             if (crashes.isEmpty()) {
@@ -658,6 +872,45 @@ class DevToolsActivity : AppCompatActivity() {
                 crashBadgeTv.setTextColor(if (unread) Md3eBadges.BAD_FG else pal.onSecondaryContainer)
             }
 
+            // Активные баны / кулдауны
+            val blocks = collectActiveBlocks()
+            if (blocks.isEmpty()) {
+                blocksSubTv.text = "Все модели и ключи чистые"
+                blocksBadgeTv.text = "0"
+                (blocksBadgeTv.background as? GradientDrawable)?.setColor(pal.surfaceContainerHigh)
+                blocksBadgeTv.setTextColor(pal.onSurfaceVariant)
+            } else {
+                blocksSubTv.text = "Активных банов/кулдаунов: ${blocks.size} • тап для точечного снятия"
+                blocksBadgeTv.text = blocks.size.toString()
+                (blocksBadgeTv.background as? GradientDrawable)?.setColor(Md3eBadges.BUSY_BG)
+                blocksBadgeTv.setTextColor(Md3eBadges.BUSY_FG)
+            }
+
+            // Последний снимок агента
+            val snap = AgentDebugSnapshotHolder.latest
+            lastSnapSubTv.text = if (snap == null) {
+                "Снимок ещё не делался"
+            } else {
+                val kb = String.format(Locale.US, "%.1f", snap.uiDumpJson.length / 1024.0)
+                val imgTag = if (snap.screenshotBase64 != null) " + сетка" else ""
+                "${snap.packageName.ifBlank { "экран" }} • ${snap.nodeCount} нод • ${kb} КБ$imgTag • ${NiobiEventBus.formatTime(snap.capturedAtMs)}"
+            }
+
+            // AssistContextHolder
+            val aCtx = AssistContextHolder.peekLatest()
+            val (aBmp, aBmpTs) = AssistScreenshotHolder.peekInfo()
+            assistCtxSubTv.text = if (aCtx == null && aBmp == null) {
+                "Пусто — вызови помощника жестом"
+            } else {
+                val pkgPart = aCtx?.packageName?.ifBlank { "неизвестно" } ?: "нет текста"
+                val txtLen = aCtx?.screenText?.length ?: 0
+                val imgPart = if (aBmp != null) " • фото ${aBmp.width}×${aBmp.height}" else ""
+                val tsMs = aCtx?.capturedAtMs ?: aBmpTs
+                val ageSec = if (tsMs > 0L) ((System.currentTimeMillis() - tsMs) / 1000L).coerceAtLeast(0L) else 0L
+                "$pkgPart • ${txtLen} симв.$imgPart • ${ageSec}с назад"
+            }
+
+            // SharedPreferences
             val prefNames = NiobiCrashReporter.listSharedPrefsNames(this)
             val totalPrefKeys = prefNames.sumOf { NiobiCrashReporter.readPrefsEntries(this, it).size }
             prefsViewerSubTv.text = "Файлов: ${prefNames.size} • ключей: $totalPrefKeys (секреты скрыты)"
@@ -710,12 +963,468 @@ class DevToolsActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        GeminiApiClient.attachBlockCache(this)
         refreshDynamicRows?.invoke()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         saveScrollState?.invoke(outState)
+    }
+
+    override fun onDestroy() {
+        AssistBackgroundManager.stopPreviewIfRunning()
+        super.onDestroy()
+    }
+
+    private fun collectActiveBlocks(): List<ActiveBlockEntry> {
+        val now = System.currentTimeMillis()
+        val out = mutableListOf<ActiveBlockEntry>()
+
+        GeminiApiClient.modelBlockedUntilMs.forEach { (k, until) ->
+            val rem = (until - now) / 1000L
+            if (rem > 0L) {
+                out.add(ActiveBlockEntry("blk:$k", k.replace("|", " / "), "404 / limit:0", rem) {
+                    GeminiApiClient.unblockModel(k)
+                    GeminiApiClient.overloadedUntilMs.remove(k.substringAfter('|', k))
+                })
+            }
+        }
+        GeminiApiClient.overloadedUntilMs.forEach { (k, until) ->
+            val rem = (until - now) / 1000L
+            if (rem > 0L) {
+                out.add(ActiveBlockEntry("ovl:$k", k.replace("|", " / "), "429 / 503", rem) {
+                    GeminiApiClient.overloadedUntilMs.remove(k)
+                })
+            }
+        }
+        GeminiApiClient.providerBlockedUntilMs.forEach { (k, until) ->
+            val rem = (until - now) / 1000L
+            if (rem > 0L) {
+                out.add(ActiveBlockEntry("prv:$k", k, "Провайдер", rem) {
+                    GeminiApiClient.providerBlockedUntilMs.remove(k)
+                })
+            }
+        }
+        GeminiApiClient.keyRateLimitedUntilMs.forEach { (k, until) ->
+            val rem = (until - now) / 1000L
+            if (rem > 0L) {
+                val modelPart = k.substringBefore('|')
+                val keyPart = k.substringAfter('|', "")
+                val masked = if (keyPart.length >= 8) "${keyPart.take(4)}…${keyPart.takeLast(4)}" else "ключ"
+                out.add(ActiveBlockEntry("key:$k", "$modelPart ($masked)", "Ключ 429", rem) {
+                    GeminiApiClient.keyRateLimitedUntilMs.remove(k)
+                })
+            }
+        }
+        MultiProviderAdapter.visionDisabledKeys.forEach { (k, until) ->
+            val rem = (until - now) / 1000L
+            if (rem > 0L) {
+                out.add(ActiveBlockEntry("vis:$k", k.take(28), "Без фото", rem) {
+                    MultiProviderAdapter.visionDisabledKeys.remove(k)
+                })
+            }
+        }
+        return out.sortedByDescending { it.remainingSec }
+    }
+
+    private fun formatRemaining(sec: Long): String {
+        val h = sec / 3600L
+        val m = (sec % 3600L) / 60L
+        val s = sec % 60L
+        return when {
+            h > 0L -> "${h}ч ${m}м"
+            m > 0L -> "${m}м ${s}с"
+            else -> "${s}с"
+        }
+    }
+
+    private fun showBlocksManagerDialog() {
+        val density = resources.displayMetrics.density
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(18), dp(18), dp(16))
+            background = GradientDrawable().apply {
+                setColor(pal.bgSurface)
+                cornerRadius = dp(28).toFloat()
+                setStroke(dp(1), pal.outlineVariant)
+            }
+        }
+        card.addView(TextView(this).apply {
+            text = "Баны и кулдауны моделей"
+            textSize = 18f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setTextColor(pal.onSurface)
+        })
+        val subTv = TextView(this).apply {
+            text = "Нажми на любую запись, чтобы снять блокировку точечно"
+            textSize = 12f
+            setTextColor(pal.onSurfaceVariant)
+            setPadding(0, dp(3), 0, dp(10))
+        }
+        card.addView(subTv)
+
+        val sv = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                (resources.displayMetrics.heightPixels * 0.44f).toInt()
+            ).apply { bottomMargin = dp(12) }
+        }
+        val listCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        sv.addView(listCol)
+        card.addView(sv)
+
+        lateinit var renderBlocks: () -> Unit
+        renderBlocks = {
+            listCol.removeAllViews()
+            val items = collectActiveBlocks()
+            if (items.isEmpty()) {
+                listCol.addView(TextView(this).apply {
+                    text = "Все модели и ключи чистые — активных банов нет."
+                    textSize = 13f
+                    gravity = Gravity.CENTER
+                    setTextColor(pal.onSurfaceVariant)
+                    setPadding(dp(12), dp(26), dp(12), dp(26))
+                })
+            } else {
+                val total = items.size
+                items.forEachIndexed { idx, entry ->
+                    val row = LinearLayout(this).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        setPadding(dp(12), dp(9), dp(12), dp(9))
+                        background = Md3eStyle.segmentedDrawable(
+                            bgColor = pal.surfaceContainer,
+                            index = idx,
+                            count = total,
+                            density = density,
+                            outerDp = 16f,
+                            innerDp = 5f
+                        )
+                        layoutParams = LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT
+                        ).apply { bottomMargin = if (idx < total - 1) dp(3) else 0 }
+                        Md3eStyle.applySpringPress(this, 0.98f)
+                        setOnClickListener {
+                            entry.onRemove()
+                            NiobiEventBus.emit(NiobiLogTag.UI, "Dev: снят блок ${entry.title} (${entry.kind})")
+                            Toast.makeText(this@DevToolsActivity, "Снято: ${entry.title}", Toast.LENGTH_SHORT).show()
+                            renderBlocks()
+                            refreshDynamicRows?.invoke()
+                        }
+                    }
+                    val col = LinearLayout(this).apply {
+                        orientation = LinearLayout.VERTICAL
+                        layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                            marginEnd = dp(8)
+                        }
+                    }
+                    col.addView(TextView(this).apply {
+                        text = entry.title
+                        textSize = 12.5f
+                        typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                        setTextColor(pal.onSurface)
+                        maxLines = 1
+                        ellipsize = TextUtils.TruncateAt.MIDDLE
+                    })
+                    col.addView(TextView(this).apply {
+                        text = "${entry.kind} • осталось ${formatRemaining(entry.remainingSec)}"
+                        textSize = 11f
+                        setTextColor(pal.onSurfaceVariant)
+                    })
+                    row.addView(col)
+                    row.addView(TextView(this).apply {
+                        text = "Снять"
+                        textSize = 11f
+                        typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                        setTextColor(pal.onSecondaryContainer)
+                        setPadding(dp(9), dp(4), dp(9), dp(4))
+                        background = GradientDrawable().apply {
+                            setColor(pal.secondaryContainer)
+                            cornerRadius = dp(10).toFloat()
+                        }
+                    })
+                    listCol.addView(row)
+                }
+            }
+        }
+        renderBlocks()
+
+        var dlg: AlertDialog? = null
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+        }
+        row.addView(makeDialogPill("Сбросить все", pal.errorContainer, pal.onErrorContainer) {
+            GeminiApiClient.overloadedUntilMs.clear()
+            GeminiApiClient.clearPersistentModelBlocks()
+            GeminiApiClient.keyRateLimitedUntilMs.clear()
+            GeminiApiClient.providerBlockedUntilMs.clear()
+            MultiProviderAdapter.visionDisabledKeys.clear()
+            NiobiEventBus.emit(NiobiLogTag.UI, "Dev: сброшены все кулдауны и блокировки моделей")
+            renderBlocks()
+            refreshDynamicRows?.invoke()
+            Toast.makeText(this, "Все баны и кулдауны сброшены", Toast.LENGTH_SHORT).show()
+        }.apply { (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(8) })
+        row.addView(makeDialogPill("Закрыть", pal.surfaceContainerHigh, pal.onSurface) {
+            dlg?.dismiss()
+        })
+        card.addView(row)
+
+        dlg = AlertDialog.Builder(this).setView(card).create()
+        dlg.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+        dlg.show()
+    }
+
+    private fun showAgentSnapshotDialog() {
+        val snap = AgentDebugSnapshotHolder.latest
+        if (snap == null) {
+            Toast.makeText(this, "Сначала сделай отложенный снимок (3 сек)", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(18), dp(18), dp(16))
+            background = GradientDrawable().apply {
+                setColor(pal.bgSurface)
+                cornerRadius = dp(28).toFloat()
+                setStroke(dp(1), pal.outlineVariant)
+            }
+        }
+        card.addView(TextView(this).apply {
+            text = "Снимок экрана агента"
+            textSize = 18f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setTextColor(pal.onSurface)
+        })
+        card.addView(TextView(this).apply {
+            text = "${snap.packageName.ifBlank { "unknown" }} • нод: ${snap.nodeCount} • ${snap.uiDumpJson.length} симв. • ${NiobiEventBus.formatTime(snap.capturedAtMs)}"
+            textSize = 11.8f
+            setTextColor(pal.onSurfaceVariant)
+            setPadding(0, dp(3), 0, dp(10))
+        })
+
+        val b64 = snap.screenshotBase64
+        if (!b64.isNullOrBlank()) {
+            val img = ImageView(this).apply {
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    dp(160)
+                ).apply { bottomMargin = dp(10) }
+                outlineProvider = object : ViewOutlineProvider() {
+                    override fun getOutline(view: View, outline: Outline) {
+                        outline.setRoundRect(0, 0, view.width, view.height, dp(14).toFloat())
+                    }
+                }
+                clipToOutline = true
+                Md3eStyle.applySpringPress(this, 0.97f)
+                setOnClickListener { showZoomBase64Dialog("Кадр зрения с сеткой", b64) }
+            }
+            loadBase64ImageAsync(img, b64)
+            card.addView(img)
+        }
+
+        val sv = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false
+            background = GradientDrawable().apply {
+                setColor(pal.surfaceContainer)
+                cornerRadius = dp(18).toFloat()
+            }
+            setPadding(dp(11), dp(9), dp(11), dp(9))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                (resources.displayMetrics.heightPixels * 0.34f).toInt()
+            ).apply { bottomMargin = dp(12) }
+        }
+        sv.addView(TextView(this).apply {
+            text = snap.uiDumpJson.take(12000)
+            textSize = 10.8f
+            typeface = Typeface.MONOSPACE
+            setTextColor(pal.onSurface)
+            setTextIsSelectable(true)
+        })
+        card.addView(sv)
+
+        var dlg: AlertDialog? = null
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+        }
+        row.addView(makeDialogPill("Копия JSON", pal.primary, pal.onPrimary) {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            cm.setPrimaryClip(ClipData.newPlainText("Niobi UI Dump", snap.uiDumpJson))
+            Toast.makeText(this, "UI-дамп скопирован (${snap.uiDumpJson.length} симв.)", Toast.LENGTH_SHORT).show()
+        }.apply { (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(8) })
+        row.addView(makeDialogPill("Закрыть", pal.surfaceContainerHigh, pal.onSurface) {
+            dlg?.dismiss()
+        })
+        card.addView(row)
+
+        dlg = AlertDialog.Builder(this).setView(card).create()
+        dlg.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+        dlg.show()
+    }
+
+    private fun showAssistContextDialog() {
+        val ctx = AssistContextHolder.peekLatest()
+        val (bmp, bmpTs) = AssistScreenshotHolder.peekInfo()
+        if (ctx == null && bmp == null) {
+            Toast.makeText(this, "AssistContextHolder пуст — вызови помощника жестом", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(18), dp(18), dp(16))
+            background = GradientDrawable().apply {
+                setColor(pal.bgSurface)
+                cornerRadius = dp(28).toFloat()
+                setStroke(dp(1), pal.outlineVariant)
+            }
+        }
+        card.addView(TextView(this).apply {
+            text = "AssistContextHolder"
+            textSize = 18f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setTextColor(pal.onSurface)
+        })
+
+        val summary = buildString {
+            if (ctx != null) {
+                val age = ((System.currentTimeMillis() - ctx.capturedAtMs) / 1000L).coerceAtLeast(0L)
+                appendLine("Пакет: ${ctx.packageName.ifBlank { "—" }} (${ctx.activityName.ifBlank { "—" }})")
+                if (ctx.webUrl.isNotBlank()) appendLine("URL: ${ctx.webUrl}")
+                appendLine("Возраст: ${age}с | HomeScreen=${ctx.isHomeScreen} | Текст=${ctx.screenText.length} симв.")
+            }
+            if (bmp != null) {
+                val bAge = ((System.currentTimeMillis() - bmpTs) / 1000L).coerceAtLeast(0L)
+                append("Скриншот: ${bmp.width}×${bmp.height} (${bAge}с назад)")
+            } else {
+                append("Скриншот: отсутствует")
+            }
+        }.trim()
+        card.addView(TextView(this).apply {
+            text = summary
+            textSize = 11.8f
+            setTextColor(pal.onSurfaceVariant)
+            setPadding(0, dp(4), 0, dp(10))
+        })
+
+        if (bmp != null && !bmp.isRecycled) {
+            card.addView(ImageView(this).apply {
+                setImageBitmap(bmp)
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    dp(140)
+                ).apply { bottomMargin = dp(10) }
+                outlineProvider = object : ViewOutlineProvider() {
+                    override fun getOutline(view: View, outline: Outline) {
+                        outline.setRoundRect(0, 0, view.width, view.height, dp(14).toFloat())
+                    }
+                }
+                clipToOutline = true
+            })
+        }
+
+        val fullPrompt = ctx?.formatForPrompt().orEmpty().ifBlank { "(текст экрана не захвачен)" }
+        val sv = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false
+            background = GradientDrawable().apply {
+                setColor(pal.surfaceContainer)
+                cornerRadius = dp(18).toFloat()
+            }
+            setPadding(dp(11), dp(9), dp(11), dp(9))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                (resources.displayMetrics.heightPixels * 0.30f).toInt()
+            ).apply { bottomMargin = dp(12) }
+        }
+        sv.addView(TextView(this).apply {
+            text = fullPrompt
+            textSize = 11.5f
+            typeface = Typeface.MONOSPACE
+            setTextColor(pal.onSurface)
+            setTextIsSelectable(true)
+        })
+        card.addView(sv)
+
+        var dlg: AlertDialog? = null
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+        }
+        row.addView(makeDialogPill("Копия", pal.primary, pal.onPrimary) {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            cm.setPrimaryClip(ClipData.newPlainText("Assist Context", "$summary\n\n$fullPrompt"))
+            Toast.makeText(this, "Контекст скопирован", Toast.LENGTH_SHORT).show()
+        }.apply { (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(8) })
+        row.addView(makeDialogPill("Закрыть", pal.surfaceContainerHigh, pal.onSurface) {
+            dlg?.dismiss()
+        })
+        card.addView(row)
+
+        dlg = AlertDialog.Builder(this).setView(card).create()
+        dlg.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+        dlg.show()
+    }
+
+    private fun showZoomBase64Dialog(title: String, b64: String) {
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(16), dp(16), dp(14))
+            background = GradientDrawable().apply {
+                setColor(pal.bgSurface)
+                cornerRadius = dp(26).toFloat()
+                setStroke(dp(1), pal.outlineVariant)
+            }
+        }
+        card.addView(TextView(this).apply {
+            text = title
+            textSize = 15f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setTextColor(pal.onSurface)
+            setPadding(0, 0, 0, dp(10))
+        })
+        val img = ImageView(this).apply {
+            adjustViewBounds = true
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                (resources.displayMetrics.heightPixels * 0.62f).toInt()
+            )
+        }
+        loadBase64ImageAsync(img, b64)
+        card.addView(img)
+        var dlg: AlertDialog? = null
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+            setPadding(0, dp(12), 0, 0)
+        }
+        row.addView(makeDialogPill("Закрыть", pal.surfaceContainerHigh, pal.onSurface) { dlg?.dismiss() })
+        card.addView(row)
+        dlg = AlertDialog.Builder(this).setView(card).create()
+        dlg.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+        dlg.show()
+    }
+
+    private fun loadBase64ImageAsync(iv: ImageView, b64: String) {
+        lifecycleScope.launch {
+            val bmp = withContext(Dispatchers.IO) {
+                try {
+                    val bytes = Base64.decode(b64, Base64.DEFAULT)
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                } catch (_: Exception) {
+                    null
+                }
+            }
+            if (bmp != null && !isFinishing && !isDestroyed) {
+                iv.setImageBitmap(bmp)
+            }
+        }
     }
 
     private fun exportDebugReport(shareAfter: Boolean) {

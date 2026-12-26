@@ -502,7 +502,26 @@ object GeminiChatClient {
         } else ""
         log("[CHAT-REQ] Вы: ${userPrompt.trim()}$attSummary")
 
-        val providers = prefs.getProviderCandidateOrder()
+        val rawProviders = prefs.getProviderCandidateOrder()
+        val strictMode = prefs.isDevStrictModelActive
+        val verboseHttp = prefs.isDevVerboseHttpActive
+        val timeoutMul = prefs.effectiveTimeoutMultiplier
+        val effClient = if (kotlin.math.abs(timeoutMul - 1.0f) > 0.02f) {
+            client.newBuilder()
+                .connectTimeout((client.connectTimeoutMillis * timeoutMul).toLong().coerceIn(3_000L, 60_000L), TimeUnit.MILLISECONDS)
+                .readTimeout((client.readTimeoutMillis * timeoutMul).toLong().coerceIn(6_000L, 180_000L), TimeUnit.MILLISECONDS)
+                .writeTimeout((client.writeTimeoutMillis * timeoutMul).toLong().coerceIn(6_000L, 180_000L), TimeUnit.MILLISECONDS)
+                .callTimeout((client.callTimeoutMillis * timeoutMul).toLong().coerceIn(10_000L, 300_000L), TimeUnit.MILLISECONDS)
+                .build()
+        } else {
+            client
+        }
+        val providers = if (strictMode && rawProviders.isNotEmpty()) {
+            log("[DEV-STRICT] Фиксация провайдера и модели (фолбэки отключены)")
+            rawProviders.filter { it == prefs.activeProvider }.ifEmpty { rawProviders.take(1) }
+        } else {
+            rawProviders
+        }
         if (providers.isEmpty()) {
             val err = "Не заданы API-ключи. Открой Настройки (или импортируй бэкап) и добавь ключ для Gemini, Groq, DeepSeek, OpenAI или Claude."
             log("[CHAT-ERR] Список API-ключей пуст")
@@ -937,7 +956,9 @@ object GeminiChatClient {
                 (SELF_TOPIC_REGEX.containsMatchIn(pTrim) && !WEB_HINT_REGEX.containsMatchIn(pTrim))
 
             val effModelsToTry = ArrayList<String>().apply {
-                if (modelsToTry.isNotEmpty()) {
+                if (strictMode) {
+                    add(primaryModel)
+                } else if (modelsToTry.isNotEmpty()) {
                     val nowM = System.currentTimeMillis()
                     val liteTail = ArrayList<String>()
                     for (m in modelsToTry) {
@@ -1005,7 +1026,7 @@ object GeminiChatClient {
                         .post((if (attemptSearch) payloadWithSearch else payloadNoSearch).toRequestBody("application/json; charset=utf-8".toMediaType()))
                         .build()
 
-                    val call = client.newCall(req)
+                    val call = effClient.newCall(req)
                     val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
                         if (cause != null) call.cancel()
                     }
@@ -1018,6 +1039,13 @@ object GeminiChatClient {
                                 val errBody = body?.string().orEmpty()
                                 val errSnippet = summarizeApiError(errBody)
                                 log("[CHAT-API] <- HTTP $code (${System.currentTimeMillis() - startMs}ms) ; $effModel ; $errSnippet")
+                                if (verboseHttp && errBody.isNotBlank()) {
+                                    NiobiEventBus.emit(
+                                        NiobiLogTag.API,
+                                        "[VERBOSE] HTTP $code $effModel (${errBody.length}ch)",
+                                        errBody.take(1500)
+                                    )
+                                }
                                 if ((code == 400 || code == 403) &&
                                     (errBody.contains("User location is not supported", ignoreCase = true) ||
                                      (errBody.contains("FAILED_PRECONDITION", ignoreCase = true) && errBody.contains("location", ignoreCase = true)))) {
@@ -1113,6 +1141,7 @@ object GeminiChatClient {
                             var gotSse = false
                             var lastFinishReason = ""
                             var safetyBlockReason = ""
+                            var lastVerboseMeta = ""
                             var streamBroken = false
                             val reader = BufferedReader(InputStreamReader(body.byteStream(), Charsets.UTF_8))
 
@@ -1128,6 +1157,9 @@ object GeminiChatClient {
                                     if (br.isNotEmpty()) safetyBlockReason = br
                                     val fr = extractFinishReasonFromChunk(dataStr)
                                     if (fr.isNotEmpty()) lastFinishReason = fr
+                                    if (verboseHttp && (br.isNotEmpty() || fr.isNotEmpty() || dataStr.contains("promptFeedback") || dataStr.contains("usageMetadata"))) {
+                                        lastVerboseMeta = dataStr
+                                    }
                                     val chunkText = extractTextFromChunk(dataStr)
                                     if (chunkText.isNotEmpty()) {
                                         acc.append(chunkText)
@@ -1212,7 +1244,7 @@ object GeminiChatClient {
                                     .url(url)
                                     .post(contPayload.toRequestBody("application/json; charset=utf-8".toMediaType()))
                                     .build()
-                                val contCall = client.newCall(contReq)
+                                val contCall = effClient.newCall(contReq)
                                 val contCancel = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
                                     if (cause != null) contCall.cancel()
                                 }
@@ -1270,6 +1302,14 @@ object GeminiChatClient {
                                 withContext(Dispatchers.Main) { onDelta(snapFinal) }
                             }
 
+                            if (verboseHttp) {
+                                val metaDetail = lastVerboseMeta.ifBlank { rawFallback.toString() }.take(1500)
+                                NiobiEventBus.emit(
+                                    NiobiLogTag.API,
+                                    "[VERBOSE] SSE $effModel len=${combinedRaw.length} finish=${lastFinishReason.ifEmpty { "NONE" }} block=${safetyBlockReason.ifEmpty { "NONE" }}",
+                                    metaDetail
+                                )
+                            }
                             val rawFinal = combinedRaw
                             if (rawFinal.isNotEmpty()) {
                                 modelOverloadedUntilMs.remove(model)
