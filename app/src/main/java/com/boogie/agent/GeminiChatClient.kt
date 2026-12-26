@@ -1260,15 +1260,24 @@ object GeminiChatClient {
                                 }
                             }
 
-                            if (acc.isNotEmpty() && lastFinishReason.isEmpty() && !streamBroken) {
-                                log("[CHAT-WARN] SSE EOF без finishReason ($effModel, ${acc.length} симв., gotSse=$gotSse)")
+                            if (acc.isNotEmpty() && lastFinishReason.isEmpty() && safetyBlockReason.isEmpty() && !streamBroken) {
+                                val trimmedAcc = acc.toString().trimEnd()
+                                if (gotSse && !trimmedAcc.endsWith("]]")) {
+                                    streamBroken = true
+                                    log("[CHAT-WARN] SSE EOF без finishReason ($effModel, ${acc.length} симв., gotSse=true) — включаю автодописывание")
+                                } else {
+                                    log("[CHAT-WARN] SSE EOF без finishReason ($effModel, ${acc.length} симв., gotSse=$gotSse)")
+                                }
                             }
+                            var nextJoinNeedsSpace = acc.isNotEmpty() && acc.last() == ' '
                             var combinedRaw = acc.toString().trim()
                             var contAttempt = 0
                             while (isActive && combinedRaw.isNotEmpty() && contAttempt < 4 && looksTruncatedReply(combinedRaw, lastFinishReason, streamBroken)) {
+                                val wasBroken = streamBroken
                                 streamBroken = false
                                 contAttempt++
-                                log("[CHAT-CONT] $effModel оборвал ответ (finishReason=${lastFinishReason.ifEmpty { "TRUNCATED" }}, ${combinedRaw.length} симв.) — дописываю часть ${contAttempt + 1}/5...")
+                                val reasonTag = lastFinishReason.ifEmpty { if (wasBroken) "SSE_EOF" else "TRUNCATED" }
+                                log("[CHAT-CONT] $effModel оборвал ответ (finishReason=$reasonTag, ${combinedRaw.length} симв.) — дописываю часть ${contAttempt + 1}/5...")
                                 val contContents = JSONArray()
                                 for (i in 0 until contents.length()) {
                                     contContents.put(contents.get(i))
@@ -1314,6 +1323,7 @@ object GeminiChatClient {
                                     if (cause != null) contCall.cancel()
                                 }
                                 var nextFinish = ""
+                                var nextBroken = false
                                 val partAcc = StringBuilder()
                                 try {
                                     contCall.execute().use { cResp ->
@@ -1322,23 +1332,37 @@ object GeminiChatClient {
                                             var cGotSse = false
                                             val cRawFb = StringBuilder()
                                             val cReader = BufferedReader(InputStreamReader(cBody.byteStream(), Charsets.UTF_8))
-                                            while (isActive) {
-                                                val cLine = cReader.readLine() ?: break
-                                                if (cLine.startsWith("data:")) {
-                                                    val cData = cLine.removePrefix("data:").trim()
-                                                    if (cData.isEmpty() || cData == "[DONE]") continue
-                                                    cGotSse = true
-                                                    val fr = extractFinishReasonFromChunk(cData)
-                                                    if (fr.isNotEmpty()) nextFinish = fr
-                                                    val cChunk = extractTextFromChunk(cData)
-                                                    if (cChunk.isNotEmpty()) {
-                                                        partAcc.append(cChunk)
-                                                        val mergedLive = mergeContinuationChunk(combinedRaw, partAcc.toString())
-                                                        val snap = sanitizeStreamingReply(mergedLive)
-                                                        withContext(Dispatchers.Main) { onDelta(snap) }
+                                            try {
+                                                while (isActive) {
+                                                    val cLine = cReader.readLine() ?: break
+                                                    if (cLine.startsWith("data:")) {
+                                                        val cData = cLine.removePrefix("data:").trim()
+                                                        if (cData.isEmpty() || cData == "[DONE]") continue
+                                                        cGotSse = true
+                                                        val fr = extractFinishReasonFromChunk(cData)
+                                                        if (fr.isNotEmpty()) nextFinish = fr
+                                                        val cChunk = extractTextFromChunk(cData)
+                                                        if (cChunk.isNotEmpty()) {
+                                                            partAcc.append(cChunk)
+                                                            val mergedLive = mergeContinuationChunk(combinedRaw, partAcc.toString(), nextJoinNeedsSpace)
+                                                            val snap = sanitizeStreamingReply(mergedLive)
+                                                            withContext(Dispatchers.Main) { onDelta(snap) }
+                                                        }
+                                                    } else if (!cGotSse) {
+                                                        cRawFb.append(cLine)
                                                     }
-                                                } else if (!cGotSse) {
-                                                    cRawFb.append(cLine)
+                                                }
+                                            } catch (cReadEx: Exception) {
+                                                if (cReadEx is CancellationException || !isActive) throw CancellationException("Chat canceled")
+                                                if (isTlsOrStreamResetError(cReadEx)) {
+                                                    try { client.connectionPool.evictAll() } catch (_: Exception) {}
+                                                    forceHttp1UntilMs = System.currentTimeMillis() + HTTP1_FALLBACK_COOLDOWN_MS
+                                                }
+                                                if (partAcc.isNotEmpty()) {
+                                                    nextBroken = true
+                                                    log("[CHAT-CONT] Обрыв дописывания (${cReadEx.javaClass.simpleName}) после +${partAcc.length} симв.")
+                                                } else {
+                                                    throw cReadEx
                                                 }
                                             }
                                             if (!cGotSse && cRawFb.isNotEmpty()) {
@@ -1347,22 +1371,30 @@ object GeminiChatClient {
                                                 if (fr.isNotEmpty()) nextFinish = fr
                                                 partAcc.append(extractTextFromChunk(fbStr))
                                             }
+                                            if (cGotSse && partAcc.isNotEmpty() && nextFinish.isEmpty() && !partAcc.toString().trimEnd().endsWith("]]")) {
+                                                nextBroken = true
+                                            }
+                                        } else {
+                                            log("[CHAT-CONT] HTTP ${cResp.code} при дописывании $effModel — останавливаю дописывание")
                                         }
                                     }
                                 } catch (ce: CancellationException) {
                                     throw ce
-                                } catch (_: Exception) {
+                                } catch (cEx: Exception) {
+                                    log("[CHAT-CONT] Ошибка дописывания (${cEx.javaClass.simpleName}: ${cEx.message?.take(100)})")
                                     break
                                 } finally {
                                     contCancel?.dispose()
                                 }
-                                val addedRaw = partAcc.toString().trim()
-                                if (addedRaw.isEmpty()) break
-                                val nextCombined = mergeContinuationChunk(combinedRaw, addedRaw)
+                                val addedRaw = partAcc.toString().trimEnd()
+                                if (addedRaw.isBlank()) break
+                                val nextCombined = mergeContinuationChunk(combinedRaw, addedRaw, nextJoinNeedsSpace)
                                 if (nextCombined.length <= combinedRaw.length + 2) break
+                                nextJoinNeedsSpace = partAcc.isNotEmpty() && partAcc.last() == ' '
                                 combinedRaw = nextCombined
                                 lastFinishReason = nextFinish
-                                log("[CHAT-CONT] +${addedRaw.length} симв. (всего=${combinedRaw.length}, finish=${nextFinish.ifEmpty { "EMPTY" }})")
+                                streamBroken = nextBroken
+                                log("[CHAT-CONT] +${addedRaw.trim().length} симв. (всего=${combinedRaw.length}, finish=${nextFinish.ifEmpty { if (nextBroken) "SSE_EOF" else "EMPTY" }})")
                                 val snapFinal = sanitizeStreamingReply(combinedRaw)
                                 withContext(Dispatchers.Main) { onDelta(snapFinal) }
                             }
@@ -1675,7 +1707,7 @@ object GeminiChatClient {
         if (fr == "MAX_TOKENS" || fr == "LENGTH") return true
         val t = text.trimEnd()
         if (t.isEmpty()) return false
-        if (streamBroken && t.length >= 30) return true
+        if (streamBroken && !t.endsWith("]]")) return true
         if (t.length >= 20 && FENCE_LINE_REGEX.findAll(t).count() % 2 == 1) return true
 
         val last = t.last()
@@ -1710,22 +1742,34 @@ object GeminiChatClient {
         return false
     }
 
-    private fun mergeContinuationChunk(existing: String, addition: String): String {
-        val add = addition.trimStart('\r', '\n')
-        if (add.isEmpty()) return existing
-        if (existing.isEmpty()) return add
+    private fun mergeContinuationChunk(
+        existing: String,
+        addition: String,
+        forceSpaceIfNoOverlap: Boolean = false
+    ): String {
+        val addRaw = addition.trimEnd()
+        if (addRaw.isBlank()) return existing
+        if (existing.isEmpty()) return addRaw.trimStart()
+        val addTrimmed = addRaw.trimStart(' ', '\t', '\r', '\n')
+        val leadingWs = addRaw.substring(0, addRaw.length - addTrimmed.length)
         val tailWindow = existing.takeLast(minOf(160, existing.length))
-        val maxOverlap = minOf(tailWindow.length, add.length)
+        val maxOverlap = minOf(tailWindow.length, addTrimmed.length)
         var overlapLen = 0
         for (len in maxOverlap downTo 4) {
-            if (tailWindow.endsWith(add.substring(0, len))) {
+            if (tailWindow.endsWith(addTrimmed.substring(0, len))) {
                 overlapLen = len
                 break
             }
         }
-        val cleanAdd = if (overlapLen > 0) add.substring(overlapLen) else add
+        val cleanAdd = if (overlapLen > 0) addTrimmed.substring(overlapLen) else addTrimmed
         if (cleanAdd.isEmpty()) return existing
-        val needSpace = existing.last() in ".,:;!?" && cleanAdd.first().isLetterOrDigit() && overlapLen == 0
+        if (overlapLen == 0 && leadingWs.isNotEmpty()) {
+            val sep = if (leadingWs.contains('\n')) "\n" else " "
+            return "$existing$sep$cleanAdd"
+        }
+        val needSpace = overlapLen == 0 &&
+            cleanAdd.first().isLetterOrDigit() &&
+            (forceSpaceIfNoOverlap || existing.last() in ".,:;!?")
         return if (needSpace) "$existing $cleanAdd" else "$existing$cleanAdd"
     }
 
