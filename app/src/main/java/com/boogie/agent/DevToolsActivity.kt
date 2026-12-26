@@ -37,8 +37,6 @@ class DevToolsActivity : AppCompatActivity() {
 
     private companion object {
         const val DEV_APK_DIRECT_URL = "https://github.com/bgbxxx/boogieagent/releases/download/dev/Niobi_dev.apk"
-        const val SHIZUKU_INSTALL_CMD =
-            "curl -L -o /data/local/tmp/niobi.apk $DEV_APK_DIRECT_URL && pm install -r /data/local/tmp/niobi.apk && rm -f /data/local/tmp/niobi.apk"
     }
 
     private lateinit var prefs: PrefsManager
@@ -334,18 +332,8 @@ class DevToolsActivity : AppCompatActivity() {
             copyText("Niobi Dev APK URL", DEV_APK_DIRECT_URL, "Ссылка на Niobi_dev.apk скопирована")
         }
 
-        val (copyShizukuCmdRow, _, _) = makeActionRow(
-            title = "Команда установки через aShell / Shizuku",
-            subtitle = "Скачивает Niobi_dev.apk и ставит через pm install -r без Play Защиты",
-            trailing = "⧉",
-            trailingColor = pal.primary
-        ) {
-            copyText("Niobi Shizuku Install", SHIZUKU_INSTALL_CMD, "Команда для aShell скопирована")
-        }
-
         updActionsGroup.addView(forceCheckRow)
         updActionsGroup.addView(copyDevUrlRow)
-        updActionsGroup.addView(copyShizukuCmdRow)
         Md3eStyle.applySegmentedGroup(updActionsGroup, pal.surfaceContainer, density)
         content.addView(updActionsGroup)
 
