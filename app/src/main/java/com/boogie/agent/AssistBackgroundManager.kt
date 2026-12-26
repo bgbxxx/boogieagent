@@ -1,6 +1,9 @@
 package com.boogie.agent
 
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -21,6 +24,7 @@ import android.view.Gravity
 import android.view.RoundedCorner
 import android.view.View
 import android.view.WindowManager
+import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -75,9 +79,13 @@ object AssistBackgroundManager {
     @Volatile private var pendingSessionId: String? = null
     @Volatile private var hasUnreadReply: Boolean = false
     @Volatile private var unreadCompletedAtMs: Long = 0L
+    @Volatile private var appContextRef: Context? = null
+    @Volatile private var pendingCometErrorResult: Boolean? = null
 
     private var streamWatchJob: Job? = null
     private var previewFinishRunnable: Runnable? = null
+    private var deferredUnlockRunnable: Runnable? = null
+    private var unlockReceiver: BroadcastReceiver? = null
     private var hostWindowManager: WindowManager? = null
     private var cometView: EdgeCometBorderView? = null
 
@@ -126,6 +134,7 @@ object AssistBackgroundManager {
 
     fun enterBackgroundWaiting(context: Context, sessionId: String) {
         val appCtx = context.applicationContext
+        appContextRef = appCtx
         val prefs = PrefsManager(appCtx)
         val cometOn = prefs.assistCometEnabled
         val cfg = CometConfig.fromPrefs(prefs)
@@ -133,10 +142,12 @@ object AssistBackgroundManager {
         pendingSessionId = sessionId
         hasUnreadReply = false
         unreadCompletedAtMs = 0L
+        pendingCometErrorResult = null
         streamWatchJob?.cancel()
 
         NiobiEventBus.emit(NiobiLogTag.UI, "Помощник свернут в фон — жду ответ")
         if (cometOn) {
+            ensureScreenReceiverRegistered(appCtx)
             showOrResumeCometOverlay(appCtx, cfg)
         }
 
@@ -144,7 +155,7 @@ object AssistBackgroundManager {
         if (flow == null) {
             hasUnreadReply = true
             unreadCompletedAtMs = System.currentTimeMillis()
-            if (cometOn) triggerCometComplete(isError = false)
+            if (cometOn) triggerCometComplete(appCtx, isError = false)
             return
         }
         val cur = flow.value
@@ -155,7 +166,7 @@ object AssistBackgroundManager {
                 hasUnreadReply = true
                 unreadCompletedAtMs = System.currentTimeMillis()
                 val isErr = cur.status == HubStreamStatus.FAILED || cur.result?.isError == true
-                if (cometOn) triggerCometComplete(isError = isErr)
+                if (cometOn) triggerCometComplete(appCtx, isError = isErr)
             }
             return
         }
@@ -172,7 +183,7 @@ object AssistBackgroundManager {
                         NiobiLogTag.UI,
                         if (isErr) "Фоновый ответ (ошибка) готов" else "Фоновый ответ готов — замыкаю обводку"
                     )
-                    if (cometOn) triggerCometComplete(isError = isErr)
+                    if (cometOn) triggerCometComplete(appCtx, isError = isErr)
                 }
                 HubStreamStatus.CANCELED -> {
                     clearPendingIfMatches(sessionId)
@@ -185,6 +196,8 @@ object AssistBackgroundManager {
     fun onOverlayOpened(sessionId: String) {
         streamWatchJob?.cancel()
         streamWatchJob = null
+        pendingCometErrorResult = null
+        appContextRef?.let { ChatNotificationManager.cancelForSession(it, sessionId) }
         dismissCometOverlay(immediate = false)
         if (pendingSessionId == sessionId && !ChatStreamHub.isRunning(sessionId)) {
             pendingSessionId = null
@@ -195,6 +208,7 @@ object AssistBackgroundManager {
 
     fun markSessionViewed(sessionId: String) {
         if (sessionId.isBlank()) return
+        appContextRef?.let { ChatNotificationManager.cancelForSession(it, sessionId) }
         clearPendingIfMatches(sessionId)
     }
 
@@ -203,9 +217,109 @@ object AssistBackgroundManager {
         pendingSessionId = null
         hasUnreadReply = false
         unreadCompletedAtMs = 0L
+        pendingCometErrorResult = null
         streamWatchJob?.cancel()
         streamWatchJob = null
         dismissCometOverlay(immediate = false)
+    }
+
+    private fun ensureScreenReceiverRegistered(appCtx: Context) {
+        mainHandler.post {
+            if (unlockReceiver != null) return@post
+            val receiver = object : BroadcastReceiver() {
+                override fun onReceive(ctx: Context?, intent: Intent?) {
+                    when (intent?.action) {
+                        Intent.ACTION_SCREEN_OFF -> {
+                            deferredUnlockRunnable?.let { mainHandler.removeCallbacks(it) }
+                            deferredUnlockRunnable = null
+                            cometView?.pauseForScreenOff()
+                        }
+                        Intent.ACTION_USER_PRESENT -> {
+                            onDeviceUnlockedOnMain(appCtx)
+                        }
+                        Intent.ACTION_SCREEN_ON -> {
+                            if (!ChatNotificationManager.isDeviceLockedOrScreenOff(appCtx)) {
+                                onDeviceUnlockedOnMain(appCtx)
+                            }
+                        }
+                    }
+                }
+            }
+            val filter = IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_USER_PRESENT)
+            }
+            try {
+                ContextCompat.registerReceiver(appCtx, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+                unlockReceiver = receiver
+            } catch (_: Exception) {
+                unlockReceiver = null
+            }
+        }
+    }
+
+    private fun unregisterScreenReceiverOnMain() {
+        deferredUnlockRunnable?.let { mainHandler.removeCallbacks(it) }
+        deferredUnlockRunnable = null
+        val r = unlockReceiver ?: return
+        unlockReceiver = null
+        try {
+            appContextRef?.unregisterReceiver(r)
+        } catch (_: Exception) {}
+    }
+
+    private fun onDeviceUnlockedOnMain(appCtx: Context) {
+        deferredUnlockRunnable?.let { mainHandler.removeCallbacks(it) }
+        val task = Runnable {
+            deferredUnlockRunnable = null
+            if (ChatNotificationManager.isDeviceLockedOrScreenOff(appCtx)) return@Runnable
+
+            val deferredErr = pendingCometErrorResult
+            if (deferredErr != null) {
+                pendingCometErrorResult = null
+                val sid = pendingSessionId
+                if (sid == null) {
+                    unregisterScreenReceiverOnMain()
+                    return@Runnable
+                }
+                val prefs = PrefsManager(appCtx)
+                if (!prefs.assistCometEnabled) {
+                    unregisterScreenReceiverOnMain()
+                    return@Runnable
+                }
+                val existing = cometView
+                if (existing != null && existing.isAttachedToWindow) {
+                    existing.resumeAfterUnlock()
+                    existing.triggerAnswerArrived(deferredErr)
+                } else {
+                    val cfg = CometConfig.fromPrefs(prefs)
+                    showOrResumeCometOverlayOnMain(appCtx, cfg, forceRestart = true)
+                    cometView?.triggerAnswerArrived(deferredErr)
+                }
+                return@Runnable
+            }
+
+            val sid = pendingSessionId
+            if (sid != null && ChatStreamHub.isRunning(sid)) {
+                val existing = cometView
+                if (existing != null && existing.isAttachedToWindow) {
+                    existing.resumeAfterUnlock()
+                } else {
+                    val prefs = PrefsManager(appCtx)
+                    if (prefs.assistCometEnabled) {
+                        showOrResumeCometOverlayOnMain(appCtx, CometConfig.fromPrefs(prefs), forceRestart = false)
+                    }
+                }
+            } else {
+                cometView?.resumeAfterUnlock()
+                if (cometView == null) {
+                    unregisterScreenReceiverOnMain()
+                }
+            }
+        }
+        deferredUnlockRunnable = task
+        mainHandler.postDelayed(task, 180L)
     }
 
     private fun showOrResumeCometOverlay(appCtx: Context, cfg: CometConfig) {
@@ -270,9 +384,21 @@ object AssistBackgroundManager {
         }
     }
 
-    private fun triggerCometComplete(isError: Boolean) {
+    private fun triggerCometComplete(appCtx: Context, isError: Boolean) {
         mainHandler.post {
-            cometView?.triggerAnswerArrived(isError)
+            if (ChatNotificationManager.isDeviceLockedOrScreenOff(appCtx)) {
+                pendingCometErrorResult = isError
+                ensureScreenReceiverRegistered(appCtx)
+                cometView?.pauseForScreenOff()
+                NiobiEventBus.emit(
+                    NiobiLogTag.UI,
+                    "Ответ готов при заблокированном экране — замкну комету после разблокировки"
+                )
+            } else {
+                pendingCometErrorResult = null
+                cometView?.resumeAfterUnlock()
+                cometView?.triggerAnswerArrived(isError)
+            }
         }
     }
 
@@ -280,11 +406,15 @@ object AssistBackgroundManager {
         mainHandler.post {
             previewFinishRunnable?.let { mainHandler.removeCallbacks(it) }
             previewFinishRunnable = null
+            deferredUnlockRunnable?.let { mainHandler.removeCallbacks(it) }
+            deferredUnlockRunnable = null
+            pendingCometErrorResult = null
             if (immediate) {
                 removeCometImmediateOnMain()
             } else {
                 val v = cometView
                 if (v != null && v.isAttachedToWindow) {
+                    v.resumeAfterUnlock()
                     v.fadeOutAndFinish()
                 } else {
                     removeCometImmediateOnMain()
@@ -305,6 +435,11 @@ object AssistBackgroundManager {
             } catch (_: Exception) {
                 try { wm?.removeView(v) } catch (_: Exception) {}
             }
+        }
+        val sid = pendingSessionId
+        val keepListening = pendingCometErrorResult != null || (sid != null && ChatStreamHub.isRunning(sid))
+        if (!keepListening) {
+            unregisterScreenReceiverOnMain()
         }
     }
 
@@ -373,10 +508,24 @@ object AssistBackgroundManager {
         private var highlightColor = Md3eStyle.blendColors(pal.primary, Color.WHITE, 0.48f)
 
         private var running = false
+        private var pausedForLock = false
         private var lastFrameNs = 0L
         private val tickRunnable = Runnable { stepFrame() }
 
         fun isOrbitingActive(): Boolean = phase == Phase.ORBITING && !isFadingOut
+
+        fun pauseForScreenOff() {
+            pausedForLock = true
+            stopAnimation()
+        }
+
+        fun resumeAfterUnlock() {
+            if (!pausedForLock) return
+            pausedForLock = false
+            if (phase != Phase.DONE && isAttachedToWindow) {
+                startLoop()
+            }
+        }
 
         fun updateConfig(next: CometConfig) {
             cfg = next
@@ -459,7 +608,7 @@ object AssistBackgroundManager {
         }
 
         private fun startLoop() {
-            if (running) return
+            if (running || pausedForLock) return
             running = true
             lastFrameNs = SystemClock.elapsedRealtimeNanos()
             postOnAnimation(tickRunnable)
@@ -474,7 +623,7 @@ object AssistBackgroundManager {
             super.onAttachedToWindow()
             requestApplyInsets()
             if (width > 0 && height > 0) rebuildPerimeter(width, height)
-            if (phase != Phase.DONE) startLoop()
+            if (phase != Phase.DONE && !pausedForLock) startLoop()
         }
 
         override fun onApplyWindowInsets(insets: android.view.WindowInsets): android.view.WindowInsets {

@@ -147,6 +147,13 @@ object ChatStreamHub {
                     savedMessageId = savedMsg?.id.orEmpty(),
                     detailedLogs = res.detailedLogs
                 )
+                ChatNotificationManager.notifyGenerationFinishedIfBackground(
+                    context = ctx,
+                    sessionId = sessionId,
+                    isError = res.isError,
+                    header = header,
+                    replyText = finalReply
+                )
             } catch (_: CancellationException) {
                 val shouldSave = saveOnCancel.remove(sessionId) ?: false
                 NiobiEventBus.emit(NiobiLogTag.UI, "Стрим чата остановлен (savePartial=$shouldSave)")
@@ -228,6 +235,13 @@ object ChatStreamHub {
                     snapshot = errBody,
                     savedMessageId = savedMsg?.id.orEmpty(),
                     detailedLogs = liveLogs
+                )
+                ChatNotificationManager.notifyGenerationFinishedIfBackground(
+                    context = ctx,
+                    sessionId = sessionId,
+                    isError = true,
+                    header = "Ошибка",
+                    replyText = errBody
                 )
             } finally {
                 val currentJob = coroutineContext[Job]

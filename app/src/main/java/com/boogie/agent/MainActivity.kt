@@ -1816,6 +1816,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun renderSession(session: ChatSession) {
         AssistBackgroundManager.markSessionViewed(session.id)
+        ChatNotificationManager.setActiveMainSession(this, session.id)
         NiobiEventBus.emit(NiobiLogTag.UI, "Открыт чат: ${session.title} (${session.messages.size} сообщ.)")
         if (::rightDrawerController.isInitialized) rightDrawerController.onSessionOrStateChanged()
         clearChatViews()

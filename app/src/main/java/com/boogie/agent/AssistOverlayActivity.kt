@@ -183,6 +183,7 @@ class AssistOverlayActivity : AppCompatActivity() {
         handedOffToMain = false
         minimizedToBackground = false
         overlaySessionId = null
+        ChatNotificationManager.clearActiveAssistSession()
         isDismissing = false
         hasEntered = false
         if (isLassoActive) setLassoMode(false)
@@ -213,6 +214,7 @@ class AssistOverlayActivity : AppCompatActivity() {
         minimizedToBackground = false
         overlaySessionId = sessionId
         prefs.lastSessionId = sessionId
+        ChatNotificationManager.setActiveAssistSession(this, sessionId)
         feedList.removeAllViews()
         showFeed()
 
@@ -1166,6 +1168,7 @@ class AssistOverlayActivity : AppCompatActivity() {
         activeReveal?.cancel()
         handedOffToMain = false
         val sid = overlaySessionId ?: ChatHistoryStore.createNewSession(this).id.also { overlaySessionId = it; prefs.lastSessionId = it }
+        ChatNotificationManager.setActiveAssistSession(this, sid)
         val prior = ChatHistoryStore.getSession(this, sid)?.messages?.toList().orEmpty()
         ChatHistoryStore.appendUserMessage(this, sid, prompt, atts)
 
@@ -1356,6 +1359,7 @@ class AssistOverlayActivity : AppCompatActivity() {
         activeReveal?.cancel()
         activeReveal = null
         isOverlayStreaming = false
+        ChatNotificationManager.clearActiveAssistSession(sid)
         if (minimizedToBackground && !sid.isNullOrBlank()) {
             AssistBackgroundManager.enterBackgroundWaiting(applicationContext, sid)
         }
@@ -1386,6 +1390,7 @@ class AssistOverlayActivity : AppCompatActivity() {
         activeChatJob?.cancel()
         activeReveal?.cancel()
         val sid = overlaySessionId
+        ChatNotificationManager.clearActiveAssistSession(sid)
         if (!handedOffToMain && !minimizedToBackground && !sid.isNullOrBlank() && ChatStreamHub.isRunning(sid)) {
             minimizedToBackground = true
             AssistBackgroundManager.enterBackgroundWaiting(applicationContext, sid)
