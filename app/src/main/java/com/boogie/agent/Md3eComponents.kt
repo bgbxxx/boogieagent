@@ -765,7 +765,7 @@ class Md3eConnectedGroup(
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (items.isEmpty()) return false
+        if (!isEnabled || items.isEmpty()) return false
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 val idx = hitIndex(event.x)

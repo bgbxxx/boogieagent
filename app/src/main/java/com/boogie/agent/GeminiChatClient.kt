@@ -375,7 +375,10 @@ object GeminiChatClient {
         GeminiApiClient.attachBlockCache(context)
         val searchProviderKeys = prefs.getSearchKeyCandidates()
         val cleanUserQuestion = userPrompt.substringAfter("Запрос пользователя:", userPrompt).trim().ifEmpty { userPrompt.trim() }
-        val primaryProv = prefs.getProviderCandidateOrder().firstOrNull() ?: prefs.activeProvider
+        val stickyHintProv = if (prefs.isDevStrictModelActive) null else GeminiApiClient.getStickyModel("chat", prefs, requireVision = attachments.any { it.isImage })?.provider
+        val primaryProv = stickyHintProv?.takeIf { it in prefs.getProviderCandidateOrder() }
+            ?: prefs.getProviderCandidateOrder().firstOrNull()
+            ?: prefs.activeProvider
         val routeLogs = StringBuilder()
         val recentForRoute = filterCleanHistory(history, userPrompt).takeLast(4)
         val routePlan = FastChatRouter.route(
@@ -833,7 +836,7 @@ object GeminiChatClient {
                 log("[CHAT-PROVIDER] Автопереключение на провайдер: ${provider.displayName}")
             }
             if (provider == AiProvider.CUSTOM) {
-                val rawEndpoints = prefs.getCustomEndpointsForRouting(isPrimaryProvider = (provIdx == 0))
+                val rawEndpoints = prefs.getCustomEndpointsForRouting(isPrimaryProvider = (provider == prefs.activeProvider))
                 val endpoints = if (chatSticky?.provider == AiProvider.CUSTOM && chatSticky.customEndpointId.isNotEmpty()) {
                     val stickyEp = rawEndpoints.firstOrNull { it.id == chatSticky.customEndpointId }
                     if (stickyEp != null) listOf(stickyEp) + rawEndpoints.filter { it.id != stickyEp.id } else rawEndpoints
@@ -1139,6 +1142,7 @@ object GeminiChatClient {
             var modelZeroLimit = false
             var emptyOkErrors = 0
             var timedOut = false
+            var skippedCoolingKeys = 0
             var modelAllowsSearch = true
             var gotReply: DirectChatResult? = null
 
@@ -1147,6 +1151,7 @@ object GeminiChatClient {
                 val apiKey = keys[keyIdx]
                 val keySlot = "$model|$apiKey"
                 if ((keyRateLimitedUntilMs[keySlot] ?: 0L) > System.currentTimeMillis()) {
+                    skippedCoolingKeys++
                     lastError = "HTTP 429 ($model, ключ #${keyIdx + 1} на кулдауне)"
                     continue
                 }
@@ -1636,6 +1641,9 @@ object GeminiChatClient {
                     delay(250L)
                 }
             }
+                if (skippedCoolingKeys >= keys.size) {
+                    GeminiApiClient.clearStickyModel("chat", AiProvider.GEMINI, "", model)
+                }
                 if (geminiGeoBlocked || geminiDnsError || geminiSafetyBlocked || geminiTransportFailed) break
             }
         }

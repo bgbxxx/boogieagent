@@ -1700,13 +1700,15 @@ class SettingsActivity : AppCompatActivity() {
         for (prov in readyProviders) {
             if (prov == AiProvider.CUSTOM) {
                 for (ep in prefs.getCustomEndpoints().filter { it.isReady() }) {
-                    val models = (ep.scannedModels + listOf(ep.defaultModel)).filter { it.isNotBlank() }.distinct()
+                    val scanned = ep.scannedModels.filter { it.isNotBlank() && !ModelScanner.isNonChatModel(it) }.distinct()
+                    val models = scanned.ifEmpty { listOf(ep.defaultModel).filter { it.isNotBlank() } }
                     for (m in models) {
                         items.add(Triple("${prov.id}|${ep.id}", "${ep.name} • $m", m))
                     }
                 }
             } else {
-                val models = (prefs.getScannedModelsList(prov) + prov.defaultModels).filter { it.isNotBlank() }.distinct()
+                val scanned = prefs.getScannedModelsList(prov).filter { it.isNotBlank() && !ModelScanner.isNonChatModel(it) }.distinct()
+                val models = scanned.ifEmpty { prov.defaultModels.filter { it.isNotBlank() } }
                 for (m in models) {
                     items.add(Triple("${prov.id}|", "${prov.shortName} • $m", m))
                 }
@@ -1716,25 +1718,110 @@ class SettingsActivity : AppCompatActivity() {
             Toast.makeText(this, "Нет доступных моделей для выбора", Toast.LENGTH_SHORT).show()
             return
         }
-        val labels = items.map { it.second }.toTypedArray()
-        AlertDialog.Builder(this)
-            .setTitle("Модель роутера (вручную)")
-            .setItems(labels) { _, idx ->
-                val (key, _, model) = items[idx]
-                val provId = key.substringBefore("|")
-                val epId = key.substringAfter("|", "")
-                prefs.routerSelectionMode = "manual"
-                prefs.routerProviderId = provId
-                prefs.routerCustomEndpointId = epId
-                prefs.routerModel = model
-                onPicked()
-                Toast.makeText(this, "Роутер: $model", Toast.LENGTH_SHORT).show()
+
+        val density = resources.displayMetrics.density
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(18), dp(18), dp(16))
+            background = GradientDrawable().apply {
+                setColor(bgSurface)
+                cornerRadius = dp(28).toFloat()
+                setStroke(dp(1), outlineVariant)
             }
-            .setNegativeButton("Авто по статистике") { _, _ ->
+        }
+        card.addView(TextView(this).apply {
+            text = "Модель роутера (вручную)"
+            textSize = 18f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setTextColor(onSurface)
+        })
+        card.addView(TextView(this).apply {
+            text = "Список собран из доступных (просканированных) моделей. Лучше выбрать самую быструю без размышлений."
+            textSize = 12f
+            setTextColor(onSurfaceVariant)
+            setPadding(0, dp(4), 0, dp(10))
+        })
+
+        val sv = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                (resources.displayMetrics.heightPixels * 0.48f).toInt()
+            ).apply { bottomMargin = dp(12) }
+        }
+        val listCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        sv.addView(listCol)
+        card.addView(sv)
+
+        var dlg: AlertDialog? = null
+        val curKey = "${prefs.routerProviderId}|${prefs.routerCustomEndpointId}"
+        val curModel = prefs.routerModel
+        items.forEachIndexed { idx, (key, label, model) ->
+            val selected = prefs.routerSelectionMode == "manual" &&
+                key == curKey &&
+                model.equals(curModel, ignoreCase = true)
+            val row = TextView(this).apply {
+                text = if (selected) "✓ $label" else label
+                textSize = 13.2f
+                typeface = Typeface.create("sans-serif-medium", if (selected) Typeface.BOLD else Typeface.NORMAL)
+                setTextColor(if (selected) onSecondaryContainer else onSurface)
+                setPadding(dp(14), dp(11), dp(14), dp(11))
+                background = Md3eStyle.segmentedDrawable(
+                    bgColor = if (selected) secondaryContainer else surfaceContainer,
+                    index = idx,
+                    count = items.size,
+                    density = density,
+                    outerDp = 16f,
+                    innerDp = 5f,
+                    strokeColor = if (selected) primaryColor else null
+                )
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = if (idx < items.lastIndex) dp(3) else 0 }
+                Md3eStyle.applySpringPress(this, 0.98f)
+                setOnClickListener {
+                    val provId = key.substringBefore("|")
+                    val epId = key.substringAfter("|", "")
+                    prefs.routerSelectionMode = "manual"
+                    prefs.routerProviderId = provId
+                    prefs.routerCustomEndpointId = epId
+                    prefs.routerModel = model
+                    dlg?.dismiss()
+                    onPicked()
+                    Toast.makeText(this@SettingsActivity, "Роутер: $model", Toast.LENGTH_SHORT).show()
+                }
+            }
+            listCol.addView(row)
+        }
+
+        val btnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+        }
+        btnRow.addView(createPillButton("Авто по статистике", secondaryContainer, onSecondaryContainer).apply {
+            textSize = 12.5f
+            setPadding(dp(12), dp(9), dp(12), dp(9))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = dp(8) }
+            setOnClickListener {
                 prefs.routerSelectionMode = "auto"
+                dlg?.dismiss()
                 onPicked()
             }
-            .show()
+        })
+        btnRow.addView(createPillButton("Закрыть", surfaceContainerHigh, onSurface).apply {
+            textSize = 12.5f
+            setPadding(dp(12), dp(9), dp(12), dp(9))
+            setOnClickListener { dlg?.dismiss() }
+        })
+        card.addView(btnRow)
+
+        dlg = AlertDialog.Builder(this).setView(card).create()
+        dlg.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+        dlg.show()
     }
 
     private fun showFaqDialog() {

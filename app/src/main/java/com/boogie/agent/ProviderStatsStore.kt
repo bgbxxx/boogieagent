@@ -196,8 +196,8 @@ object ProviderStatsStore {
         synchronized(lock) {
             val prev = map[name] ?: ProviderStatEntry(providerName = name)
             map[name] = prev.copy(
-                errorCount = prev.errorCount + 1,
-                lastError = err.ifEmpty { prev.lastError },
+                errorCount = prev.errorCount + (if (isRouterCall) 0 else 1),
+                lastError = if (!isRouterCall && err.isNotEmpty()) err else prev.lastError,
                 lastUsedAtMs = now,
                 routerCalls = prev.routerCalls + (if (isRouterCall) 1 else 0)
             )

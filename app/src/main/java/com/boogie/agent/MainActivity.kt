@@ -1759,6 +1759,10 @@ class MainActivity : AppCompatActivity() {
                 renderSession(sess)
             }
         }
+        if (activeSessionId.isNotBlank()) {
+            AssistBackgroundManager.markSessionViewed(activeSessionId)
+            ChatNotificationManager.setActiveMainSession(this, activeSessionId)
+        }
         if (activeLiveBodyTv == null && activeSessionId.isNotBlank()) {
             attachHubStreamIfActive(activeSessionId)
         }
@@ -1816,8 +1820,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun renderSession(session: ChatSession) {
-        AssistBackgroundManager.markSessionViewed(session.id)
-        ChatNotificationManager.setActiveMainSession(this, session.id)
+        if (lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) {
+            AssistBackgroundManager.markSessionViewed(session.id)
+            ChatNotificationManager.setActiveMainSession(this, session.id)
+        }
         NiobiEventBus.emit(NiobiLogTag.UI, "Открыт чат: ${session.title} (${session.messages.size} сообщ.)")
         if (::rightDrawerController.isInitialized) rightDrawerController.onSessionOrStateChanged()
         clearChatViews()

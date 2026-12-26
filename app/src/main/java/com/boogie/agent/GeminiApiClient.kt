@@ -390,7 +390,7 @@ $chatStyleRule
                 AgentState.addDetailedOnly("[API-PROVIDER] Автопереключение на провайдер: ${provider.displayName}")
             }
             if (provider == AiProvider.CUSTOM) {
-                val rawEndpoints = prefs.getCustomEndpointsForRouting(isPrimaryProvider = (provIdx == 0))
+                val rawEndpoints = prefs.getCustomEndpointsForRouting(isPrimaryProvider = (provider == prefs.activeProvider))
                 val endpoints = if (agentSticky?.provider == AiProvider.CUSTOM && agentSticky.customEndpointId.isNotEmpty()) {
                     val stickyEp = rawEndpoints.firstOrNull { it.id == agentSticky.customEndpointId }
                     if (stickyEp != null) listOf(stickyEp) + rawEndpoints.filter { it.id != stickyEp.id } else rawEndpoints
@@ -558,6 +558,7 @@ $chatStyleRule
             var overloadErrors = 0
             var timedOutModel = false
             var rateLimitErrors = 0
+            var skippedCoolingKeys = 0
             val allVertexKeys = keys.all { GeminiKeyValidator.isVertexOnlyKey(it) }
 
             if (cancelRequested || !isActive) throw CancellationException("API request canceled")
@@ -566,6 +567,7 @@ $chatStyleRule
                 val apiKey = prefs.getNextApiKey() ?: break
                 val keySlot = "$model|$apiKey"
                 if ((keyRateLimitedUntilMs[keySlot] ?: 0L) > System.currentTimeMillis()) {
+                    skippedCoolingKeys++
                     lastError = Exception("HTTP 429 ($model, ключ на кулдауне)")
                     continue
                 }
@@ -820,7 +822,10 @@ $chatStyleRule
                 if (geminiGeoBlocked || geminiDnsError || modelZeroLimit || timedOutModel || overloadErrors >= 1 || modelNotFound || rateLimitErrors >= 1) {
                     clearStickyModel("agent", AiProvider.GEMINI, "", model)
                 }
-                if (geminiGeoBlocked || geminiDnsError) break
+                if (skippedCoolingKeys >= keys.size) {
+                clearStickyModel("agent", AiProvider.GEMINI, "", model)
+            }
+            if (geminiGeoBlocked || geminiDnsError) break
                 if (modelZeroLimit) break
                 if (timedOutModel) {
                     overloadedUntilMs[model] = System.currentTimeMillis() + TIMEOUT_COOLDOWN_MS

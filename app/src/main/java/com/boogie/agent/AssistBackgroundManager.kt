@@ -198,20 +198,12 @@ object AssistBackgroundManager {
         streamWatchJob?.cancel()
         streamWatchJob = null
         appContextRef?.let { ChatNotificationManager.cancelForSession(it, sessionId) }
-        val v = cometView
-        val finishingAnim = v != null && v.isAttachedToWindow && v.isFinishingAnimation()
         if (pendingSessionId == sessionId && !ChatStreamHub.isRunning(sessionId)) {
             pendingSessionId = null
             hasUnreadReply = false
             unreadCompletedAtMs = 0L
-            if (!finishingAnim) {
-                pendingCometErrorResult = null
-                dismissCometOverlay(immediate = false)
-            }
-        } else if (!finishingAnim) {
-            pendingCometErrorResult = null
-            dismissCometOverlay(immediate = false)
         }
+        dismissCometOverlay(immediate = false)
     }
 
     fun markSessionViewed(sessionId: String) {
@@ -473,14 +465,22 @@ object AssistBackgroundManager {
         mainHandler.post {
             previewFinishRunnable?.let { mainHandler.removeCallbacks(it) }
             previewFinishRunnable = null
-            stopUnlockPollOnMain()
-            deferredUnlockRunnable?.let { mainHandler.removeCallbacks(it) }
-            deferredUnlockRunnable = null
-            pendingCometErrorResult = null
             if (immediate) {
+                stopUnlockPollOnMain()
+                deferredUnlockRunnable?.let { mainHandler.removeCallbacks(it) }
+                deferredUnlockRunnable = null
+                pendingCometErrorResult = null
                 removeCometImmediateOnMain()
             } else {
                 val v = cometView
+                if (v != null && v.isAttachedToWindow && v.isFinishingAnimation()) {
+                    // Даём замыканию и двойной вспышке доиграть до конца — removeCometImmediateOnMain вызовется из onDone
+                    return@post
+                }
+                stopUnlockPollOnMain()
+                deferredUnlockRunnable?.let { mainHandler.removeCallbacks(it) }
+                deferredUnlockRunnable = null
+                pendingCometErrorResult = null
                 if (v != null && v.isAttachedToWindow) {
                     v.resumeAfterUnlock()
                     v.fadeOutAndFinish()

@@ -42,15 +42,18 @@ data class ChatRoutePlan(
 object FastChatRouter {
 
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
+    private val routerNoThinkingModels = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val THINK_BLOCK_REGEX = Regex("""<think>[\s\S]*?</think>""", RegexOption.IGNORE_CASE)
+
     private val routerClient: OkHttpClient = GeminiKeyValidator.sharedHttpClient.newBuilder()
-        .connectTimeout(1600, TimeUnit.MILLISECONDS)
-        .readTimeout(1900, TimeUnit.MILLISECONDS)
-        .writeTimeout(1500, TimeUnit.MILLISECONDS)
-        .callTimeout(2100, TimeUnit.MILLISECONDS)
+        .connectTimeout(2500, TimeUnit.MILLISECONDS)
+        .readTimeout(2600, TimeUnit.MILLISECONDS)
+        .writeTimeout(1800, TimeUnit.MILLISECONDS)
+        .callTimeout(3200, TimeUnit.MILLISECONDS)
         .build()
 
     private val ROUTER_SYS_PROMPT = """
-Ты сверхбыстрый роутер запросов. Верни ТОЛЬКО валидный JSON без markdown:
+Ты сверхбыстрый роутер запросов. Верни ТОЛЬКО валидный JSON без markdown и пояснений:
 {"t":"f|b|s","k":0|1|2,"w":0|1,"q":""}
 t: f=простой вопрос/болтовня/перевод/короткий ответ; b=средний вопрос/объяснение/письмо; s=сложный код/алгоритмы/математика/физика/глубокий анализ.
 k: 0=без размышлений; 1=краткое обдумывание; 2=глубокие пошаговые размышления.
@@ -87,13 +90,29 @@ q: короткий точный поисковый запрос если w=1, �
         return low.contains("reasoner") ||
             low.contains("reasoning") ||
             low.contains("thinking") ||
+            low.contains("orpheus") ||
             low.contains("-r1") ||
             low.startsWith("o1") ||
             low.startsWith("o3") ||
             low.startsWith("o4") ||
             low.contains("opus") ||
             low.contains("ultra") ||
-            low.contains("pro") && !low.contains("flash")
+            (low.contains("pro") && !low.contains("flash"))
+    }
+
+    private fun isLikelyReasoningOpenAiModel(model: String): Boolean {
+        val low = model.lowercase(Locale.ROOT)
+        return low.contains("gpt-oss") ||
+            low.contains("qwen3") ||
+            low.contains("qwen-3") ||
+            low.contains("reason") ||
+            low.contains("thinking") ||
+            low.contains("-r1") ||
+            low.startsWith("o1") ||
+            low.startsWith("o3") ||
+            low.startsWith("o4") ||
+            low.contains("gpt-5") ||
+            low.contains("gpt-6")
     }
 
     private fun isModelCoolingOrBlocked(
@@ -149,6 +168,15 @@ q: короткий точный поисковый запрос если w=1, �
             label = prov.shortName,
             fromStats = false
         )
+    }
+
+    fun resolveEffectiveTopRouter(prefs: PrefsManager): RouterCandidate? {
+        if (!prefs.smartRouterEnabled) return null
+        return if (prefs.routerSelectionMode == "manual") {
+            resolveManualRouterCandidate(prefs)
+        } else {
+            resolveRouterCandidates(prefs).firstOrNull()
+        }
     }
 
     fun resolveRouterCandidates(prefs: PrefsManager): List<RouterCandidate> {
@@ -229,10 +257,10 @@ q: короткий точный поисковый запрос если w=1, �
             if (out.size >= 4) break
         }
 
-        // 2. Холодный старт / резерв: только из просканированного/доступного списка моделей провайдера
+        // 2. Холодный старт / резерв: берём из просканированных (или defaultModels, если провайдер ещё не сканирован)
         val preferredHints = mapOf(
-            AiProvider.GROQ to listOf("openai/gpt-oss-20b", "llama-3.1-8b-instant", "qwen/qwen3"),
-            AiProvider.GEMINI to listOf("gemini-3.5-flash-lite", "gemini-flash-lite-latest", "gemini-flash-latest"),
+            AiProvider.GROQ to listOf("llama-3.1-8b-instant", "allam-2-7b", "openai/gpt-oss-20b", "qwen/qwen3"),
+            AiProvider.GEMINI to listOf("gemini-3.5-flash-lite", "gemini-flash-lite-latest", "gemini-3.5-flash", "gemini-3.6-flash", "gemini-flash-latest"),
             AiProvider.MISTRAL to listOf("ministral-8b-latest", "mistral-small-latest"),
             AiProvider.OPENAI to listOf("gpt-4.1-mini", "gpt-4o-mini"),
             AiProvider.DEEPSEEK to listOf("deepseek-chat"),
@@ -247,11 +275,15 @@ q: короткий точный поисковый запрос если w=1, �
             val scanned = prefs.getScannedModelsList(prov)
                 .filter { !isSlowOrUnsuitableForRouter(it) }
                 .distinct()
-            if (scanned.isEmpty()) continue
+            val available = scanned.ifEmpty {
+                prov.defaultModels.filter { !isSlowOrUnsuitableForRouter(it) }.distinct()
+            }
+            if (available.isEmpty()) continue
             val hints = preferredHints[prov].orEmpty()
-            val fastScanned = scanned.filter { isFastModelName(it) }
-            val hintedScanned = hints.flatMap { h -> scanned.filter { it.equals(h, true) || it.contains(h, true) } }.distinct()
-            val pool = (hintedScanned + fastScanned + scanned).distinct()
+            val fastAvail = available.filter { isFastModelName(it) && !isLikelyReasoningOpenAiModel(it) }
+            val hintedAvail = hints.flatMap { h -> available.filter { it.equals(h, true) || it.contains(h, true) } }.distinct()
+            val nonReasonAvail = available.filter { !isLikelyReasoningOpenAiModel(it) }
+            val pool = (hintedAvail + fastAvail + nonReasonAvail + available).distinct()
             val picked = pool.firstOrNull { !isModelCoolingOrBlocked(prov, it, baseUrl, keys, nowMs) } ?: continue
             addCandidate(
                 RouterCandidate(
@@ -264,8 +296,11 @@ q: короткий точный поисковый запрос если w=1, �
         }
         for (ep in customEps) {
             val epScanned = ep.scannedModels.filter { !isSlowOrUnsuitableForRouter(it) }.distinct()
-            if (epScanned.isEmpty()) continue
-            val fastModel = (epScanned.filter { isFastModelName(it) } + epScanned)
+            val epAvail = epScanned.ifEmpty {
+                listOf(ep.defaultModel).filter { it.isNotBlank() && !isSlowOrUnsuitableForRouter(it) }
+            }
+            if (epAvail.isEmpty()) continue
+            val fastModel = (epAvail.filter { isFastModelName(it) && !isLikelyReasoningOpenAiModel(it) } + epAvail)
                 .firstOrNull { !isModelCoolingOrBlocked(AiProvider.CUSTOM, it, ep.normalizedBaseUrl(), listOf(ep.apiKey.trim()), nowMs) }
                 ?: continue
             addCandidate(
@@ -296,6 +331,7 @@ q: короткий точный поисковый запрос если w=1, �
                 }
                 return "Вручную: $pLabel / $rawM (недоступно)"
             }
+            return "Вручную: модель не выбрана"
         }
         val top = resolveRouterCandidates(prefs).firstOrNull()
             ?: return "Нет доступных ключей для роутера"
@@ -313,6 +349,7 @@ q: короткий точный поисковый запрос если w=1, �
             low.contains("mini") ||
             low.contains("nano") ||
             low.contains("haiku") ||
+            low.contains("7b") ||
             low.contains("8b") ||
             low.contains("20b") ||
             low.contains("lightning") ||
@@ -425,9 +462,15 @@ q: короткий точный поисковый запрос если w=1, �
             return@withContext plan
         }
 
-        val manualCand = if (prefs.routerSelectionMode == "manual") resolveManualRouterCandidate(prefs) else null
-        val candidates = if (manualCand != null) {
-            listOf(manualCand)
+        val isManualRouter = prefs.routerSelectionMode == "manual"
+        val candidates = if (isManualRouter) {
+            val mc = resolveManualRouterCandidate(prefs)
+            if (mc == null) {
+                val fb = heuristicPlan(cleanQ, attachments, source = "manual_router_unavailable")
+                log("[ROUTER] ручной роутер недоступен/не выбран -> локальная эвристика (tier=${fb.tier.id}, think=${fb.thinkLevel}, search=${fb.needSearch})")
+                return@withContext fb
+            }
+            listOf(mc)
         } else {
             resolveRouterCandidates(prefs)
         }
@@ -445,11 +488,12 @@ q: короткий точный поисковый запрос если w=1, �
             append(cleanQ.take(360))
         }
 
-        val tried = if (manualCand != null) listOf(manualCand) else candidates.take(2)
+        val tried = if (isManualRouter) candidates else candidates.take(2)
+        val failNotes = mutableListOf<String>()
         for (cand in tried) {
             if (!isActive) throw CancellationException("Router canceled")
             val startedMs = System.currentTimeMillis()
-            val raw = callRouterCandidate(prefs, cand, userMsg)
+            val (raw, failReason) = callRouterCandidate(prefs, cand, userMsg)
             val durMs = (System.currentTimeMillis() - startedMs).coerceAtLeast(1L)
             if (raw != null) {
                 val parsed = parseRouterJson(raw, cleanQ, "${cand.label}/${cand.model}", durMs)
@@ -464,16 +508,25 @@ q: короткий точный поисковый запрос если w=1, �
                         customEndpointId = cand.customEndpoint?.id.orEmpty(),
                         isRouterCall = true
                     )
-                    val srcTag = if (cand.fromStats) "stats" else "fast"
+                    val srcTag = when {
+                        isManualRouter -> "manual"
+                        cand.fromStats -> "stats"
+                        else -> "fast"
+                    }
                     log("[ROUTER] ${cand.label}/${cand.model} ($srcTag, ${durMs}ms) -> tier=${parsed.tier.id}, think=${parsed.thinkLevel}, search=${parsed.needSearch}${if (parsed.searchQuery.isNotEmpty()) " (${parsed.searchQuery.take(50)})" else ""}")
                     return@withContext parsed
+                } else {
+                    failNotes.add("${cand.label}/${cand.model}:bad_json(${raw.take(40).replace("\n", " ")})")
                 }
+            } else {
+                failNotes.add("${cand.label}/${cand.model}:${failReason.ifBlank { "err" }}(${durMs}ms)")
             }
-            if (durMs >= 1650L) break
+            if (durMs >= 2600L) break
         }
 
         val fb = heuristicPlan(cleanQ, attachments, source = "fallback_heuristic")
-        log("[ROUTER] фолбэк-эвристика -> tier=${fb.tier.id}, think=${fb.thinkLevel}, search=${fb.needSearch}")
+        val why = if (failNotes.isNotEmpty()) " [${failNotes.joinToString("; ")}]" else ""
+        log("[ROUTER] фолбэк-эвристика$why -> tier=${fb.tier.id}, think=${fb.thinkLevel}, search=${fb.needSearch}")
         return@withContext fb
     }
 
@@ -481,116 +534,154 @@ q: короткий точный поисковый запрос если w=1, �
         prefs: PrefsManager,
         cand: RouterCandidate,
         userMessage: String
-    ): String? {
+    ): Pair<String?, String> {
         val apiKey = if (cand.customEndpoint != null) {
             cand.customEndpoint.apiKey.trim()
         } else {
             prefs.getNextProviderApiKey(cand.provider)?.trim().orEmpty()
         }
-        if (apiKey.isEmpty()) return null
+        if (apiKey.isEmpty()) return null to "no_key"
 
-        val req = when (cand.provider.protocol) {
-            ApiProtocol.GEMINI -> {
-                val url = GeminiKeyValidator.buildGenerateUrl(cand.model, apiKey, stream = false)
-                val genCfg = JSONObject().apply {
-                    put("temperature", 0.0)
-                    put("maxOutputTokens", 64)
-                    put("responseMimeType", "application/json")
-                    if (!cand.model.contains("2.0", ignoreCase = true)) {
-                        put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
-                    }
-                }
-                val body = JSONObject().apply {
-                    put("systemInstruction", JSONObject().apply {
-                        put("parts", JSONArray().put(JSONObject().put("text", ROUTER_SYS_PROMPT)))
-                    })
-                    put("contents", JSONArray().put(JSONObject().apply {
-                        put("role", "user")
-                        put("parts", JSONArray().put(JSONObject().put("text", userMessage)))
-                    }))
-                    put("generationConfig", genCfg)
-                }.toString()
-                Request.Builder().url(url).post(body.toRequestBody(jsonMedia)).build()
-            }
-            ApiProtocol.OPENAI -> {
-                val baseUrl = cand.customEndpoint?.normalizedBaseUrl() ?: cand.provider.effectiveBaseUrl(prefs)
-                if (baseUrl.isEmpty()) return null
-                val body = JSONObject().apply {
-                    put("model", cand.model)
-                    put("stream", false)
-                    put("temperature", 0.0)
-                    put("max_tokens", 64)
-                    put("messages", JSONArray().apply {
-                        put(JSONObject().put("role", "system").put("content", ROUTER_SYS_PROMPT))
-                        put(JSONObject().put("role", "user").put("content", userMessage))
-                    })
-                }.toString()
-                Request.Builder()
-                    .url("$baseUrl/chat/completions")
-                    .header("Authorization", "Bearer $apiKey")
-                    .apply {
-                        if (cand.provider == AiProvider.OPENROUTER) {
-                            header("HTTP-Referer", "https://github.com/bgbxxx/niobi")
-                            header("X-Title", "Niobi")
+        val baseUrl = cand.customEndpoint?.normalizedBaseUrl() ?: cand.provider.effectiveBaseUrl(prefs)
+        val provScope = if (cand.provider == AiProvider.GEMINI) "gemini" else MultiProviderAdapter.providerScopeKey(cand.provider, baseUrl)
+        val modelSlot = "$provScope|${cand.model}"
+
+        var retriedNoThinking = false
+        while (true) {
+            val useGeminiThinkingOff = cand.provider.protocol == ApiProtocol.GEMINI &&
+                !cand.model.contains("2.0", ignoreCase = true) &&
+                cand.model !in routerNoThinkingModels
+
+            val req = when (cand.provider.protocol) {
+                ApiProtocol.GEMINI -> {
+                    val url = GeminiKeyValidator.buildGenerateUrl(cand.model, apiKey, stream = false)
+                    val genCfg = JSONObject().apply {
+                        put("temperature", 0.0)
+                        put("maxOutputTokens", 96)
+                        put("responseMimeType", "application/json")
+                        if (useGeminiThinkingOff) {
+                            put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
                         }
                     }
-                    .post(body.toRequestBody(jsonMedia))
-                    .build()
-            }
-            ApiProtocol.ANTHROPIC -> {
-                val baseUrl = cand.provider.effectiveBaseUrl(prefs)
-                val body = JSONObject().apply {
-                    put("model", cand.model)
-                    put("max_tokens", 64)
-                    put("temperature", 0.0)
-                    put("system", ROUTER_SYS_PROMPT)
-                    put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", userMessage)))
-                }.toString()
-                Request.Builder()
-                    .url("$baseUrl/messages")
-                    .header("x-api-key", apiKey)
-                    .header("anthropic-version", "2023-06-01")
-                    .post(body.toRequestBody(jsonMedia))
-                    .build()
-            }
-        }
-
-        val call = routerClient.newCall(req)
-        val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
-            if (cause != null) call.cancel()
-        }
-        return try {
-            call.execute().use { resp ->
-                val bodyStr = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful || bodyStr.isBlank()) {
-                    ProviderStatsStore.recordError(
-                        providerName = cand.label,
-                        errorSnippet = "Router HTTP ${resp.code}",
-                        model = cand.model,
-                        providerId = cand.provider.id,
-                        customEndpointId = cand.customEndpoint?.id.orEmpty(),
-                        isRouterCall = true
-                    )
-                    return null
+                    val body = JSONObject().apply {
+                        put("systemInstruction", JSONObject().apply {
+                            put("parts", JSONArray().put(JSONObject().put("text", ROUTER_SYS_PROMPT)))
+                        })
+                        put("contents", JSONArray().put(JSONObject().apply {
+                            put("role", "user")
+                            put("parts", JSONArray().put(JSONObject().put("text", userMessage)))
+                        }))
+                        put("generationConfig", genCfg)
+                    }.toString()
+                    Request.Builder().url(url).post(body.toRequestBody(jsonMedia)).build()
                 }
-                extractPlainText(cand.provider.protocol, bodyStr)
+                ApiProtocol.OPENAI -> {
+                    if (baseUrl.isEmpty()) return null to "no_url"
+                    val isReasonModel = isLikelyReasoningOpenAiModel(cand.model)
+                    val body = JSONObject().apply {
+                        put("model", cand.model)
+                        put("stream", false)
+                        if (!isReasonModel) {
+                            put("temperature", 0.0)
+                            put("max_tokens", 96)
+                        } else {
+                            // Reasoning-моделям (gpt-oss / qwen3) нужен запас токенов, иначе content будет пустым
+                            put("max_tokens", 320)
+                            if (cand.model.contains("gpt-oss", ignoreCase = true)) {
+                                put("reasoning_effort", "low")
+                            }
+                        }
+                        put("messages", JSONArray().apply {
+                            put(JSONObject().put("role", "system").put("content", ROUTER_SYS_PROMPT))
+                            put(JSONObject().put("role", "user").put("content", userMessage))
+                        })
+                    }.toString()
+                    Request.Builder()
+                        .url("$baseUrl/chat/completions")
+                        .header("Authorization", "Bearer $apiKey")
+                        .apply {
+                            if (cand.provider == AiProvider.OPENROUTER) {
+                                header("HTTP-Referer", "https://github.com/bgbxxx/niobi")
+                                header("X-Title", "Niobi")
+                            }
+                        }
+                        .post(body.toRequestBody(jsonMedia))
+                        .build()
+                }
+                ApiProtocol.ANTHROPIC -> {
+                    val body = JSONObject().apply {
+                        put("model", cand.model)
+                        put("max_tokens", 96)
+                        put("temperature", 0.0)
+                        put("system", ROUTER_SYS_PROMPT)
+                        put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", userMessage)))
+                    }.toString()
+                    Request.Builder()
+                        .url("$baseUrl/messages")
+                        .header("x-api-key", apiKey)
+                        .header("anthropic-version", "2023-06-01")
+                        .post(body.toRequestBody(jsonMedia))
+                        .build()
+                }
             }
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (e: Exception) {
-            if (!currentCoroutineContext().isActive) throw CancellationException("Router canceled")
-            ProviderStatsStore.recordError(
-                providerName = cand.label,
-                errorSnippet = "Router ${e.javaClass.simpleName}",
-                model = cand.model,
-                providerId = cand.provider.id,
-                customEndpointId = cand.customEndpoint?.id.orEmpty(),
-                isRouterCall = true
-            )
-            null
-        } finally {
-            cancelHandle?.dispose()
+
+            val call = routerClient.newCall(req)
+            val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+                if (cause != null) call.cancel()
+            }
+            try {
+                call.execute().use { resp ->
+                    val code = resp.code
+                    val bodyStr = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful || bodyStr.isBlank()) {
+                        if (code == 400 && useGeminiThinkingOff && !retriedNoThinking && bodyStr.contains("thinking", ignoreCase = true)) {
+                            routerNoThinkingModels.add(cand.model)
+                            retriedNoThinking = true
+                            return@use
+                        }
+                        val low = bodyStr.lowercase(Locale.ROOT)
+                        if (code == 404 || (code == 429 && low.contains("limit: 0"))) {
+                            val blockMs = if (code == 404) GeminiApiClient.NOT_FOUND_COOLDOWN_MS else GeminiApiClient.ZERO_LIMIT_COOLDOWN_MS
+                            GeminiApiClient.markModelBlocked(modelSlot, blockMs)
+                        } else if (code == 503 || code == 500 || code == 502 || code == 504) {
+                            val ovKey = if (cand.provider == AiProvider.GEMINI) cand.model else modelSlot
+                            GeminiApiClient.overloadedUntilMs[ovKey] = System.currentTimeMillis() + 120_000L
+                        } else if (code == 429) {
+                            val ks = if (cand.provider == AiProvider.GEMINI) "${cand.model}|$apiKey" else "$modelSlot|$apiKey"
+                            GeminiApiClient.keyRateLimitedUntilMs[ks] = System.currentTimeMillis() + GeminiApiClient.KEY_429_COOLDOWN_MS
+                        }
+                        ProviderStatsStore.recordError(
+                            providerName = cand.label,
+                            errorSnippet = "Router HTTP $code",
+                            model = cand.model,
+                            providerId = cand.provider.id,
+                            customEndpointId = cand.customEndpoint?.id.orEmpty(),
+                            isRouterCall = true
+                        )
+                        return null to "HTTP_$code"
+                    }
+                    val txt = extractPlainText(cand.provider.protocol, bodyStr)
+                    return if (txt != null) txt to "" else null to "empty_content"
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                if (!currentCoroutineContext().isActive) throw CancellationException("Router canceled")
+                ProviderStatsStore.recordError(
+                    providerName = cand.label,
+                    errorSnippet = "Router ${e.javaClass.simpleName}",
+                    model = cand.model,
+                    providerId = cand.provider.id,
+                    customEndpointId = cand.customEndpoint?.id.orEmpty(),
+                    isRouterCall = true
+                )
+                return null to e.javaClass.simpleName
+            } finally {
+                cancelHandle?.dispose()
+            }
+            if (!retriedNoThinking) break
         }
+        return null to "retry_abort"
     }
 
     private fun extractPlainText(protocol: ApiProtocol, rawBody: String): String? {
@@ -613,7 +704,8 @@ q: короткий точный поисковый запрос если w=1, �
                 }
                 ApiProtocol.OPENAI -> {
                     val msg = root.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message") ?: return null
-                    msg.optString("content", "").trim().takeIf { it.isNotEmpty() }
+                    val content = if (msg.isNull("content")) "" else msg.optString("content", "")
+                    content.trim().takeIf { it.isNotEmpty() }
                 }
                 ApiProtocol.ANTHROPIC -> {
                     val content = root.optJSONArray("content") ?: return null
@@ -632,7 +724,8 @@ q: короткий точный поисковый запрос если w=1, �
 
     private fun parseRouterJson(raw: String, fallbackQuery: String, source: String, routerMs: Long): ChatRoutePlan? {
         return try {
-            val cleaned = raw.trim()
+            val cleaned = THINK_BLOCK_REGEX.replace(raw, "")
+                .trim()
                 .removePrefix("```json")
                 .removePrefix("```")
                 .removeSuffix("```")

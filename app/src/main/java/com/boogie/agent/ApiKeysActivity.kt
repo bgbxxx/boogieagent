@@ -1268,10 +1268,10 @@ class ApiKeysActivity : AppCompatActivity() {
         card.visibility = View.VISIBLE
         val entries = ProviderStatsStore.getSnapshot()
         val modelEntries = ProviderStatsStore.getModelSnapshot()
-        val topRouter = FastChatRouter.resolveRouterCandidates(prefs).firstOrNull()
+        val topRouter = FastChatRouter.resolveEffectiveTopRouter(prefs)
         listBox.removeAllViews()
 
-        if (topRouter != null && prefs.smartRouterEnabled) {
+        if (prefs.smartRouterEnabled && (topRouter != null || prefs.routerSelectionMode == "manual")) {
             statsRouterInfoTv?.visibility = View.VISIBLE
             statsRouterInfoTv?.text = "⚡ Активный роутер: ${FastChatRouter.describeCurrentRouter(prefs)}"
         } else {
