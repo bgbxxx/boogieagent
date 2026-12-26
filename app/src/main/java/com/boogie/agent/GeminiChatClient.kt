@@ -51,6 +51,9 @@ object GeminiChatClient {
 
     private val searchDisabledUntilMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private const val SEARCH_COOLDOWN_MS = 1_800_000L
+    private const val MODEL_TRANSPORT_COOLDOWN_MS = 60_000L
+    private const val HTTP1_FALLBACK_COOLDOWN_MS = 600_000L
+    @Volatile private var forceHttp1UntilMs: Long = 0L
     private val SWITCH_AGENT_REGEX = Regex("""\[\[\s*SWITCH_TO_AGENT(?:\s*:\s*([^\]]*))?\s*\]\s*[^\w\s\]]{0,2}\s*\]""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
     private val FILE_OPEN_LINE_REGEX = Regex("""^[ \t]*\[\[\s*FILE\s*:\s*([^\]\r\n]+?)\s*\]\][ \t]*(?:\r?\n|$)""", setOf(RegexOption.IGNORE_CASE, RegexOption.MULTILINE))
     private val FILE_OPEN_STREAM_REGEX = Regex("""^[ \t]*\[\[\s*FILE\s*:[^\r\n]*$""", setOf(RegexOption.IGNORE_CASE, RegexOption.MULTILINE))
@@ -128,6 +131,56 @@ object GeminiChatClient {
         .writeTimeout(18, TimeUnit.SECONDS)
         .callTimeout(95, TimeUnit.SECONDS)
         .build()
+
+    private val clientHttp1 by lazy {
+        client.newBuilder()
+            .protocols(listOf(okhttp3.Protocol.HTTP_1_1))
+            .build()
+    }
+
+    private fun resolveChatClient(timeoutMul: Float): OkHttpClient {
+        val base = if (System.currentTimeMillis() < forceHttp1UntilMs) clientHttp1 else client
+        return if (kotlin.math.abs(timeoutMul - 1.0f) > 0.02f) {
+            base.newBuilder()
+                .connectTimeout((base.connectTimeoutMillis * timeoutMul).toLong().coerceIn(3_000L, 60_000L), TimeUnit.MILLISECONDS)
+                .readTimeout((base.readTimeoutMillis * timeoutMul).toLong().coerceIn(6_000L, 180_000L), TimeUnit.MILLISECONDS)
+                .writeTimeout((base.writeTimeoutMillis * timeoutMul).toLong().coerceIn(6_000L, 180_000L), TimeUnit.MILLISECONDS)
+                .callTimeout((base.callTimeoutMillis * timeoutMul).toLong().coerceIn(10_000L, 300_000L), TimeUnit.MILLISECONDS)
+                .build()
+        } else {
+            base
+        }
+    }
+
+    private fun isTlsOrStreamResetError(e: Throwable): Boolean {
+        if (e is javax.net.ssl.SSLException) return true
+        val cls = e.javaClass.simpleName
+        val msg = e.message.orEmpty()
+        return cls.contains("StreamReset", ignoreCase = true) ||
+            msg.contains("stream was reset", ignoreCase = true) ||
+            msg.contains("BAD_DECRYPT", ignoreCase = true) ||
+            msg.contains("BAD_RECORD_MAC", ignoreCase = true) ||
+            msg.contains("unexpected end of stream", ignoreCase = true)
+    }
+
+    private fun isDeprecatedAiStudioFallback(model: String, primaryModel: String, allVertexKeys: Boolean): Boolean {
+        if (allVertexKeys) return false
+        if (model.equals(primaryModel, ignoreCase = true)) return false
+        val low = model.lowercase(Locale.ROOT)
+        return low == "gemini-2.5-flash-lite" ||
+            low == "gemini-2.5-flash" ||
+            low == "gemini-2.5-pro" ||
+            low == "gemini-4-argon" ||
+            low.startsWith("gemini-2.0")
+    }
+
+    fun clearTransportAndSearchCooldowns() {
+        searchDisabledUntilMs.clear()
+        forceHttp1UntilMs = 0L
+        try {
+            client.connectionPool.evictAll()
+        } catch (_: Exception) {}
+    }
 
     fun cancelActiveChatRequests() {
         try {
@@ -506,16 +559,6 @@ object GeminiChatClient {
         val strictMode = prefs.isDevStrictModelActive
         val verboseHttp = prefs.isDevVerboseHttpActive
         val timeoutMul = prefs.effectiveTimeoutMultiplier
-        val effClient = if (kotlin.math.abs(timeoutMul - 1.0f) > 0.02f) {
-            client.newBuilder()
-                .connectTimeout((client.connectTimeoutMillis * timeoutMul).toLong().coerceIn(3_000L, 60_000L), TimeUnit.MILLISECONDS)
-                .readTimeout((client.readTimeoutMillis * timeoutMul).toLong().coerceIn(6_000L, 180_000L), TimeUnit.MILLISECONDS)
-                .writeTimeout((client.writeTimeoutMillis * timeoutMul).toLong().coerceIn(6_000L, 180_000L), TimeUnit.MILLISECONDS)
-                .callTimeout((client.callTimeoutMillis * timeoutMul).toLong().coerceIn(10_000L, 300_000L), TimeUnit.MILLISECONDS)
-                .build()
-        } else {
-            client
-        }
         val providers = if (strictMode && rawProviders.isNotEmpty()) {
             log("[DEV-STRICT] Фиксация провайдера и модели (фолбэки отключены)")
             rawProviders.filter { it == prefs.activeProvider }.ifEmpty { rawProviders.take(1) }
@@ -882,6 +925,7 @@ object GeminiChatClient {
                 "gemini-3.8-flash",
                 "gemini-3.7-flash",
                 "gemini-3.6-flash",
+                "gemini-3-flash-preview",
                 "gemini-3.5-flash-lite",
                 "gemini-flash-lite-latest"
             )
@@ -895,7 +939,7 @@ object GeminiChatClient {
                 baseModels.add("gemini-2.5-flash")
             }
             val rawModels = baseModels
-                .filter { it.isNotEmpty() && (allVertexKeys || !it.equals("gemini-2.5-flash-lite", ignoreCase = true)) }
+                .filter { it.isNotEmpty() && !isDeprecatedAiStudioFallback(it, primaryModel, allVertexKeys) }
                 .distinct()
             val manualPrimary = prefs.modelSelectionMode == "manual"
             val unblockedModels = rawModels.filter {
@@ -923,7 +967,9 @@ object GeminiChatClient {
             var geminiGeoBlocked = false
             var geminiDnsError = false
             var geminiSafetyBlocked = false
+            var geminiTransportFailed = false
             var consecutiveEmptyModels = 0
+            var consecutiveTransportFailModels = 0
             var searchFailedThisRequest = false
             fun extractSafetyBlockReason(dataStr: String): String {
                 return try {
@@ -983,7 +1029,9 @@ object GeminiChatClient {
 
             for (model in effModelsToTry) {
             var rateLimitErrors = 0
+            var search429Errors = 0
             var overloadErrors = 0
+            var transportErrors = 0
             var notFoundErrors = 0
             var modelNotFound = false
             var modelZeroLimit = false
@@ -1003,6 +1051,7 @@ object GeminiChatClient {
 
                 val isVertex = GeminiKeyValidator.isVertexOnlyKey(apiKey)
                 val effModel = if (isVertex) GeminiKeyValidator.mapModelForVertex(model) else model
+                val globalSearchBucket = if (isVertex) "vertex|*" else "aistudio|*"
                 val searchBucket = if (isVertex) "vertex|$effModel" else "aistudio|$effModel"
                 val searchKeyBucket = "$searchBucket|$apiKey"
                 val url = GeminiKeyValidator.buildGenerateUrl(model, apiKey, stream = true)
@@ -1011,6 +1060,7 @@ object GeminiChatClient {
                 val nowAttemptMs = System.currentTimeMillis()
                 var shouldDelay = false
                 var attemptSearch = !skipSearchForMedia && !searchFailedThisRequest && modelAllowsSearch &&
+                    (searchDisabledUntilMs[globalSearchBucket] ?: 0L) <= nowAttemptMs &&
                     (searchDisabledUntilMs[searchBucket] ?: 0L) <= nowAttemptMs &&
                     (searchDisabledUntilMs[searchKeyBucket] ?: 0L) <= nowAttemptMs
                 var fellBackFromSearch = false
@@ -1026,7 +1076,7 @@ object GeminiChatClient {
                         .post((if (attemptSearch) payloadWithSearch else payloadNoSearch).toRequestBody("application/json; charset=utf-8".toMediaType()))
                         .build()
 
-                    val call = effClient.newCall(req)
+                    val call = resolveChatClient(timeoutMul).newCall(req)
                     val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
                         if (cause != null) call.cancel()
                     }
@@ -1079,18 +1129,25 @@ object GeminiChatClient {
                                         return@use
                                     }
                                     if (code == 429) {
-                                        val isSearchQuota = errBody.contains("grounding", ignoreCase = true) ||
-                                            errBody.contains("search", ignoreCase = true)
-                                        val keySearchCd = if (isSearchQuota) SEARCH_COOLDOWN_MS else KEY_429_COOLDOWN_MS
+                                        val now429 = System.currentTimeMillis()
                                         searchDisabledUntilMs[searchKeyBucket] = maxOf(
                                             searchDisabledUntilMs[searchKeyBucket] ?: 0L,
-                                            System.currentTimeMillis() + keySearchCd
+                                            now429 + SEARCH_COOLDOWN_MS
                                         )
-                                        keyRateLimitedUntilMs[keySlot] = System.currentTimeMillis() + KEY_429_COOLDOWN_MS
-                                        rateLimitErrors++
-                                        if (rateLimitErrors >= 2 || keys.size <= 1) {
+                                        search429Errors++
+                                        if (search429Errors >= 2 || keys.size <= 1) {
                                             searchFailedThisRequest = true
-                                            log("[CHAT-SEARCH] $effModel вернула HTTP 429 с google_search (ключ #${keyIdx + 1}) — отключаю поиск на этот запрос")
+                                            searchDisabledUntilMs[searchBucket] = maxOf(
+                                                searchDisabledUntilMs[searchBucket] ?: 0L,
+                                                now429 + SEARCH_COOLDOWN_MS
+                                            )
+                                            searchDisabledUntilMs[globalSearchBucket] = maxOf(
+                                                searchDisabledUntilMs[globalSearchBucket] ?: 0L,
+                                                now429 + SEARCH_COOLDOWN_MS
+                                            )
+                                            log("[CHAT-SEARCH] $effModel вернула 2x HTTP 429 с google_search — отключаю поиск Google на 30 мин, повторяю без поиска")
+                                            attemptSearch = false
+                                            retryWithoutSearch = true
                                         } else {
                                             log("[CHAT-SEARCH] $effModel вернула HTTP 429 на ключе #${keyIdx + 1} — пробую следующий ключ с google_search")
                                         }
@@ -1172,6 +1229,14 @@ object GeminiChatClient {
                             }
                             } catch (readEx: Exception) {
                                 if (readEx is CancellationException || !isActive) throw CancellationException("Chat canceled")
+                                if (isTlsOrStreamResetError(readEx)) {
+                                    try { client.connectionPool.evictAll() } catch (_: Exception) {}
+                                    val nowTls = System.currentTimeMillis()
+                                    if (nowTls >= forceHttp1UntilMs) {
+                                        log("[CHAT-NET] Сбой TLS/HTTP2 во время SSE (${readEx.javaClass.simpleName}) — сброс сокетов и переход на HTTP/1.1 на 10 мин")
+                                    }
+                                    forceHttp1UntilMs = nowTls + HTTP1_FALLBACK_COOLDOWN_MS
+                                }
                                 if (acc.isNotEmpty()) {
                                     streamBroken = true
                                     log("[CHAT-WARN] Обрыв SSE $effModel после ${acc.length} симв. (${readEx.javaClass.simpleName}) — дописываю")
@@ -1244,7 +1309,7 @@ object GeminiChatClient {
                                     .url(url)
                                     .post(contPayload.toRequestBody("application/json; charset=utf-8".toMediaType()))
                                     .build()
-                                val contCall = effClient.newCall(contReq)
+                                val contCall = resolveChatClient(timeoutMul).newCall(contReq)
                                 val contCancel = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
                                     if (cause != null) contCall.cancel()
                                 }
@@ -1347,11 +1412,22 @@ object GeminiChatClient {
                             lastError = "Нет связи с Google API (проверь интернет или VPN/прокси)."
                             break
                         }
-                        if (e is java.net.SocketTimeoutException || e is java.io.InterruptedIOException) {
+                        if (isTlsOrStreamResetError(e)) {
+                            transportErrors++
+                            try { client.connectionPool.evictAll() } catch (_: Exception) {}
+                            val nowTls = System.currentTimeMillis()
+                            if (nowTls >= forceHttp1UntilMs) {
+                                log("[CHAT-NET] Сбой TLS/HTTP2 (${e.javaClass.simpleName}) — сброс сокетов и переход на HTTP/1.1 на 10 мин")
+                            }
+                            forceHttp1UntilMs = nowTls + HTTP1_FALLBACK_COOLDOWN_MS
+                            lastError = "Сбой TLS/HTTP2 ($effModel): ${e.javaClass.simpleName}"
+                            shouldDelay = true
+                        } else if (e is java.net.SocketTimeoutException || e is java.io.InterruptedIOException) {
                             lastError = "Превышено время ожидания ответа от $effModel"
                             overloadErrors++
                             timedOut = true
                         } else {
+                            transportErrors++
                             lastError = e.message ?: "Ошибка соединения"
                             shouldDelay = true
                         }
@@ -1372,6 +1448,16 @@ object GeminiChatClient {
                     break
                 }
 
+                if (transportErrors >= 2) {
+                    modelOverloadedUntilMs[model] = System.currentTimeMillis() + MODEL_TRANSPORT_COOLDOWN_MS
+                    consecutiveTransportFailModels++
+                    log("[CHAT-FALLBACK] 2 сетевых/TLS-обрыва на $model — переключаю модель")
+                    if (consecutiveTransportFailModels >= 2 && hasOtherProviders) {
+                        log("[CHAT-PROVIDER] Серия TLS-обрывов до Google API — пробую следующий провайдер")
+                        geminiTransportFailed = true
+                    }
+                    break
+                }
                 val overloadLimit = 1
                 if (timedOut || overloadErrors >= overloadLimit) {
                     modelOverloadedUntilMs[model] = System.currentTimeMillis() + MODEL_503_COOLDOWN_MS
@@ -1397,7 +1483,7 @@ object GeminiChatClient {
                     delay(250L)
                 }
             }
-                if (geminiGeoBlocked || geminiDnsError || geminiSafetyBlocked) break
+                if (geminiGeoBlocked || geminiDnsError || geminiSafetyBlocked || geminiTransportFailed) break
             }
         }
 

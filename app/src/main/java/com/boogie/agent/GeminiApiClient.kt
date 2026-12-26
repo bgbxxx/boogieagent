@@ -379,9 +379,9 @@ $chatStyleRule
             }
             val primaryGeminiModel = prefs.getProviderModel(AiProvider.GEMINI)
             val baseModels = if (prefs.modelSelectionMode == "auto" && scanned.isNotEmpty()) {
-                (scanned + listOf(primaryGeminiModel, "gemini-flash-latest", "gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-flash-lite-latest")).toMutableList()
+                (scanned + listOf(primaryGeminiModel, "gemini-flash-latest", "gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash", "gemini-3-flash-preview", "gemini-3.5-flash-lite", "gemini-flash-lite-latest")).toMutableList()
             } else {
-                (listOf(primaryGeminiModel) + scanned + listOf("gemini-flash-latest", "gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-flash-lite-latest")).toMutableList()
+                (listOf(primaryGeminiModel) + scanned + listOf("gemini-flash-latest", "gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash", "gemini-3-flash-preview", "gemini-3.5-flash-lite", "gemini-flash-lite-latest")).toMutableList()
             }
             baseModels.addAll(cachedDiscoveredModels)
             if (hasOnlyVertexKeys) {
@@ -391,8 +391,11 @@ $chatStyleRule
             val rawModels = baseModels
                 .map { it.trim() }
                 .filter {
-                    it.isNotEmpty() &&
-                        (hasOnlyVertexKeys || !it.equals("gemini-2.5-flash-lite", ignoreCase = true))
+                    val low = it.lowercase()
+                    val isDeprecatedFallback = !hasOnlyVertexKeys &&
+                        !it.equals(primaryGeminiModel, ignoreCase = true) &&
+                        (low == "gemini-2.5-flash-lite" || low == "gemini-2.5-flash" || low == "gemini-2.5-pro" || low == "gemini-4-argon" || low.startsWith("gemini-2.0"))
+                    it.isNotEmpty() && !isDeprecatedFallback
                 }
                 .distinct()
             val manualPrimary = prefs.modelSelectionMode == "manual"
