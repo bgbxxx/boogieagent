@@ -140,6 +140,13 @@ q: короткий точный поисковый запрос если w=1, �
             if (seen.add(sig)) out.add(cand)
         }
 
+        val scannedByProv = eligibleProviders.filter { it != AiProvider.CUSTOM }.associateWith { prov ->
+            prefs.getScannedModelsList(prov).map { it.lowercase(Locale.ROOT) }.toSet()
+        }
+        val scannedByEp = customEps.associate { ep ->
+            ep.id to ep.scannedModels.map { it.lowercase(Locale.ROOT) }.toSet()
+        }
+
         // 1. Сначала берём самые быстрые проверенные модели из реальной статистики (EWMA TTFT)
         val statModels = ProviderStatsStore.getModelSnapshot()
             .filter { m ->
@@ -159,6 +166,8 @@ q: короткий точный поисковый запрос если w=1, �
             if (prov == AiProvider.CUSTOM) {
                 val ep = customById[m.customEndpointId] ?: continue
                 if (!ep.isReady()) continue
+                val epAllowed = scannedByEp[ep.id].orEmpty()
+                if (epAllowed.isNotEmpty() && m.model.lowercase(Locale.ROOT) !in epAllowed) continue
                 if (isModelCoolingOrBlocked(prov, m.model, ep.normalizedBaseUrl(), listOf(ep.apiKey.trim()), nowMs)) continue
                 addCandidate(
                     RouterCandidate(
@@ -173,6 +182,8 @@ q: короткий точный поисковый запрос если w=1, �
             } else {
                 val keys = prefs.getProviderKeysList(prov)
                 val baseUrl = prov.effectiveBaseUrl(prefs)
+                val provAllowed = scannedByProv[prov].orEmpty()
+                if (provAllowed.isNotEmpty() && m.model.lowercase(Locale.ROOT) !in provAllowed) continue
                 if (isModelCoolingOrBlocked(prov, m.model, baseUrl, keys, nowMs)) continue
                 addCandidate(
                     RouterCandidate(
@@ -187,26 +198,29 @@ q: короткий точный поисковый запрос если w=1, �
             if (out.size >= 4) break
         }
 
-        // 2. Холодный старт / резерв: заведомо сверхбыстрые модели доступных провайдеров
-        val coldOrder = listOf(
-            AiProvider.GROQ to listOf("llama-3.1-8b-instant", "openai/gpt-oss-20b", "llama-3.3-70b-versatile"),
+        // 2. Холодный старт / резерв: только из просканированного/доступного списка моделей провайдера
+        val preferredHints = mapOf(
+            AiProvider.GROQ to listOf("openai/gpt-oss-20b", "llama-3.1-8b-instant", "qwen/qwen3"),
             AiProvider.GEMINI to listOf("gemini-3.5-flash-lite", "gemini-flash-lite-latest", "gemini-flash-latest"),
             AiProvider.MISTRAL to listOf("ministral-8b-latest", "mistral-small-latest"),
             AiProvider.OPENAI to listOf("gpt-4.1-mini", "gpt-4o-mini"),
             AiProvider.DEEPSEEK to listOf("deepseek-chat"),
             AiProvider.NVIDIA to listOf("nvidia/nemotron-3.5-lightning-30b-a3b"),
             AiProvider.CLAUDE to listOf("claude-3-5-haiku-latest"),
-            AiProvider.OPENROUTER to listOf("openrouter/free")
+            AiProvider.OPENROUTER to listOf("openrouter/free", "openrouter/auto")
         )
-        for ((prov, preferredList) in coldOrder) {
-            if (prov !in eligibleSet) continue
+        for (prov in eligibleProviders) {
+            if (prov == AiProvider.CUSTOM) continue
             val keys = prefs.getProviderKeysList(prov)
             val baseUrl = prov.effectiveBaseUrl(prefs)
-            val scanned = prefs.getScannedModelsList(prov).filter { !isSlowOrUnsuitableForRouter(it) }
-            val pool = (preferredList + scanned.filter {
-                val l = it.lowercase(Locale.ROOT)
-                l.contains("lite") || l.contains("instant") || l.contains("mini") || l.contains("8b") || l.contains("flash") || l.contains("small")
-            } + scanned.take(2)).distinct()
+            val scanned = prefs.getScannedModelsList(prov)
+                .filter { !isSlowOrUnsuitableForRouter(it) }
+                .distinct()
+            if (scanned.isEmpty()) continue
+            val hints = preferredHints[prov].orEmpty()
+            val fastScanned = scanned.filter { isFastModelName(it) }
+            val hintedScanned = hints.flatMap { h -> scanned.filter { it.equals(h, true) || it.contains(h, true) } }.distinct()
+            val pool = (hintedScanned + fastScanned + scanned).distinct()
             val picked = pool.firstOrNull { !isModelCoolingOrBlocked(prov, it, baseUrl, keys, nowMs) } ?: continue
             addCandidate(
                 RouterCandidate(
@@ -218,7 +232,9 @@ q: короткий точный поисковый запрос если w=1, �
             )
         }
         for (ep in customEps) {
-            val fastModel = (ep.scannedModels.filter { !isSlowOrUnsuitableForRouter(it) } + listOf(ep.defaultModel))
+            val epScanned = ep.scannedModels.filter { !isSlowOrUnsuitableForRouter(it) }.distinct()
+            if (epScanned.isEmpty()) continue
+            val fastModel = (epScanned.filter { isFastModelName(it) } + epScanned)
                 .firstOrNull { !isModelCoolingOrBlocked(AiProvider.CUSTOM, it, ep.normalizedBaseUrl(), listOf(ep.apiKey.trim()), nowMs) }
                 ?: continue
             addCandidate(
