@@ -85,6 +85,7 @@ object AssistBackgroundManager {
     private var streamWatchJob: Job? = null
     private var previewFinishRunnable: Runnable? = null
     private var deferredUnlockRunnable: Runnable? = null
+    private var unlockPollRunnable: Runnable? = null
     private var unlockReceiver: BroadcastReceiver? = null
     private var hostWindowManager: WindowManager? = null
     private var cometView: EdgeCometBorderView? = null
@@ -230,17 +231,13 @@ object AssistBackgroundManager {
                 override fun onReceive(ctx: Context?, intent: Intent?) {
                     when (intent?.action) {
                         Intent.ACTION_SCREEN_OFF -> {
+                            stopUnlockPollOnMain()
                             deferredUnlockRunnable?.let { mainHandler.removeCallbacks(it) }
                             deferredUnlockRunnable = null
                             cometView?.pauseForScreenOff()
                         }
-                        Intent.ACTION_USER_PRESENT -> {
-                            onDeviceUnlockedOnMain(appCtx)
-                        }
-                        Intent.ACTION_SCREEN_ON -> {
-                            if (!ChatNotificationManager.isDeviceLockedOrScreenOff(appCtx)) {
-                                onDeviceUnlockedOnMain(appCtx)
-                            }
+                        Intent.ACTION_USER_PRESENT, Intent.ACTION_SCREEN_ON -> {
+                            checkUnlockAndResumeOnMain(appCtx)
                         }
                     }
                 }
@@ -251,7 +248,9 @@ object AssistBackgroundManager {
                 addAction(Intent.ACTION_USER_PRESENT)
             }
             try {
-                ContextCompat.registerReceiver(appCtx, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+                // RECEIVER_EXPORTED нужен, чтобы ACTION_USER_PRESENT от SystemUI (Keyguard)
+                // гарантированно доходил на Android 14–16 / OriginOS
+                ContextCompat.registerReceiver(appCtx, receiver, filter, ContextCompat.RECEIVER_EXPORTED)
                 unlockReceiver = receiver
             } catch (_: Exception) {
                 unlockReceiver = null
@@ -259,7 +258,52 @@ object AssistBackgroundManager {
         }
     }
 
+    private fun stopUnlockPollOnMain() {
+        unlockPollRunnable?.let { mainHandler.removeCallbacks(it) }
+        unlockPollRunnable = null
+    }
+
+    private fun startUnlockPollOnMain(appCtx: Context, maxTicks: Int = 420) {
+        stopUnlockPollOnMain()
+        var ticksLeft = maxTicks
+        val poll = object : Runnable {
+            override fun run() {
+                if (unlockPollRunnable !== this) return
+                val pm = try {
+                    appCtx.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
+                } catch (_: Exception) { null }
+                if (pm != null && !pm.isInteractive) {
+                    unlockPollRunnable = null
+                    return
+                }
+                if (!ChatNotificationManager.isDeviceLockedOrScreenOff(appCtx)) {
+                    unlockPollRunnable = null
+                    handleUnlockedNowOnMain(appCtx)
+                    return
+                }
+                ticksLeft--
+                if (ticksLeft > 0) {
+                    mainHandler.postDelayed(this, 140L)
+                } else {
+                    unlockPollRunnable = null
+                }
+            }
+        }
+        unlockPollRunnable = poll
+        mainHandler.postDelayed(poll, 140L)
+    }
+
+    private fun checkUnlockAndResumeOnMain(appCtx: Context) {
+        if (ChatNotificationManager.isDeviceLockedOrScreenOff(appCtx)) {
+            startUnlockPollOnMain(appCtx)
+        } else {
+            stopUnlockPollOnMain()
+            handleUnlockedNowOnMain(appCtx)
+        }
+    }
+
     private fun unregisterScreenReceiverOnMain() {
+        stopUnlockPollOnMain()
         deferredUnlockRunnable?.let { mainHandler.removeCallbacks(it) }
         deferredUnlockRunnable = null
         val r = unlockReceiver ?: return
@@ -269,14 +313,20 @@ object AssistBackgroundManager {
         } catch (_: Exception) {}
     }
 
-    private fun onDeviceUnlockedOnMain(appCtx: Context) {
+    private fun handleUnlockedNowOnMain(appCtx: Context) {
         deferredUnlockRunnable?.let { mainHandler.removeCallbacks(it) }
-        val task = Runnable {
-            deferredUnlockRunnable = null
-            if (ChatNotificationManager.isDeviceLockedOrScreenOff(appCtx)) return@Runnable
+        deferredUnlockRunnable = null
 
-            val deferredErr = pendingCometErrorResult
-            if (deferredErr != null) {
+        val deferredErr = pendingCometErrorResult
+        if (deferredErr != null) {
+            cometView?.resumeAfterUnlock()
+            val finishTask = Runnable {
+                deferredUnlockRunnable = null
+                if (ChatNotificationManager.isDeviceLockedOrScreenOff(appCtx)) {
+                    startUnlockPollOnMain(appCtx)
+                    return@Runnable
+                }
+                val errFlag = pendingCometErrorResult ?: return@Runnable
                 pendingCometErrorResult = null
                 val sid = pendingSessionId
                 if (sid == null) {
@@ -291,35 +341,35 @@ object AssistBackgroundManager {
                 val existing = cometView
                 if (existing != null && existing.isAttachedToWindow) {
                     existing.resumeAfterUnlock()
-                    existing.triggerAnswerArrived(deferredErr)
+                    existing.triggerAnswerArrived(errFlag)
                 } else {
                     val cfg = CometConfig.fromPrefs(prefs)
                     showOrResumeCometOverlayOnMain(appCtx, cfg, forceRestart = true)
-                    cometView?.triggerAnswerArrived(deferredErr)
+                    cometView?.triggerAnswerArrived(errFlag)
                 }
-                return@Runnable
             }
+            deferredUnlockRunnable = finishTask
+            mainHandler.postDelayed(finishTask, 140L)
+            return
+        }
 
-            val sid = pendingSessionId
-            if (sid != null && ChatStreamHub.isRunning(sid)) {
-                val existing = cometView
-                if (existing != null && existing.isAttachedToWindow) {
-                    existing.resumeAfterUnlock()
-                } else {
-                    val prefs = PrefsManager(appCtx)
-                    if (prefs.assistCometEnabled) {
-                        showOrResumeCometOverlayOnMain(appCtx, CometConfig.fromPrefs(prefs), forceRestart = false)
-                    }
-                }
+        val sid = pendingSessionId
+        if (sid != null && ChatStreamHub.isRunning(sid)) {
+            val existing = cometView
+            if (existing != null && existing.isAttachedToWindow) {
+                existing.resumeAfterUnlock()
             } else {
-                cometView?.resumeAfterUnlock()
-                if (cometView == null) {
-                    unregisterScreenReceiverOnMain()
+                val prefs = PrefsManager(appCtx)
+                if (prefs.assistCometEnabled) {
+                    showOrResumeCometOverlayOnMain(appCtx, CometConfig.fromPrefs(prefs), forceRestart = false)
                 }
+            }
+        } else {
+            cometView?.resumeAfterUnlock()
+            if (cometView == null) {
+                unregisterScreenReceiverOnMain()
             }
         }
-        deferredUnlockRunnable = task
-        mainHandler.postDelayed(task, 180L)
     }
 
     private fun showOrResumeCometOverlay(appCtx: Context, cfg: CometConfig) {
@@ -345,9 +395,19 @@ object AssistBackgroundManager {
         }
         val wm = hostCtx.getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return
         val pal = DynamicTheme.getPalette(appCtx)
-        val view = EdgeCometBorderView(hostCtx, pal, cfg) {
-            mainHandler.post { removeCometImmediateOnMain() }
-        }
+        val view = EdgeCometBorderView(
+            ctx = hostCtx,
+            pal = pal,
+            cfg = cfg,
+            onWindowVisible = {
+                mainHandler.post {
+                    appContextRef?.let { checkUnlockAndResumeOnMain(it) }
+                }
+            },
+            onDone = {
+                mainHandler.post { removeCometImmediateOnMain() }
+            }
+        )
         val lp = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,
@@ -406,6 +466,7 @@ object AssistBackgroundManager {
         mainHandler.post {
             previewFinishRunnable?.let { mainHandler.removeCallbacks(it) }
             previewFinishRunnable = null
+            stopUnlockPollOnMain()
             deferredUnlockRunnable?.let { mainHandler.removeCallbacks(it) }
             deferredUnlockRunnable = null
             pendingCometErrorResult = null
@@ -447,6 +508,7 @@ object AssistBackgroundManager {
         ctx: Context,
         private val pal: ExpressivePalette,
         private var cfg: CometConfig,
+        private val onWindowVisible: () -> Unit,
         private val onDone: () -> Unit
     ) : View(ctx) {
 
@@ -520,7 +582,6 @@ object AssistBackgroundManager {
         }
 
         fun resumeAfterUnlock() {
-            if (!pausedForLock) return
             pausedForLock = false
             if (phase != Phase.DONE && isAttachedToWindow) {
                 startLoop()
@@ -611,7 +672,16 @@ object AssistBackgroundManager {
             if (running || pausedForLock) return
             running = true
             lastFrameNs = SystemClock.elapsedRealtimeNanos()
+            removeCallbacks(tickRunnable)
             postOnAnimation(tickRunnable)
+            invalidate()
+        }
+
+        override fun onWindowVisibilityChanged(visibility: Int) {
+            super.onWindowVisibilityChanged(visibility)
+            if (visibility == VISIBLE) {
+                onWindowVisible()
+            }
         }
 
         override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
