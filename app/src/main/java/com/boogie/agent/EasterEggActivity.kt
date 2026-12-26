@@ -1,6 +1,7 @@
 package com.boogie.agent
 
 import android.content.Context
+import android.content.Intent
 import android.graphics.*
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
@@ -16,6 +17,7 @@ import android.view.animation.OvershootInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.TextView
+import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
@@ -57,6 +59,18 @@ class EasterEggActivity : AppCompatActivity() {
                     TileToken.LIGHT
                 ),
                 maxTimeMs = 5000L,
+                instantTrigger = true
+            ),
+            EasterEggCombo(
+                id = "dev_unlock",
+                steps = listOf(
+                    TileToken.DARK,
+                    TileToken.LIGHT,
+                    TileToken.LIGHT,
+                    TileToken.DARK,
+                    TileToken.LIGHT,
+                    TileToken.DARK
+                ),
                 instantTrigger = true
             )
         )
@@ -151,6 +165,23 @@ class EasterEggActivity : AppCompatActivity() {
     }
 
     private fun onInstantComboTriggered(comboId: String, tooSlow: Boolean) {
+        if (comboId == "dev_unlock") {
+            val prefs = PrefsManager(this)
+            val wasEnabled = prefs.devModeEnabled
+            prefs.devModeEnabled = true
+            val msg = if (wasEnabled) {
+                "Режим разработчика уже активен"
+            } else {
+                "Режим разработчика разблокирован • появился в Настройках"
+            }
+            Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+            mosaicView.postDelayed({
+                if (!isFinishing && !isDestroyed) {
+                    startActivity(Intent(this, DevToolsActivity::class.java))
+                }
+            }, 360L)
+            return
+        }
         if (comboId != "flash_vault") return
         if (tooSlow) {
             runTooSlowEffect()
@@ -562,6 +593,11 @@ class EasterEggActivity : AppCompatActivity() {
                 comboStartMs.fill(0L)
                 if (solved.instantTrigger) {
                     val isTooSlow = solved.maxTimeMs > 0L && elapsed > solved.maxTimeMs
+                    if (solved.id == "dev_unlock") {
+                        flashStartMs = now
+                        flashDurationMs = 1500L
+                        flashStrength = 0.98f
+                    }
                     performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
                     shuffleColors(tapped.col, tapped.row, instant = false)
                     onInstantCombo(solved.id, isTooSlow)

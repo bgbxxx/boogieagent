@@ -506,6 +506,18 @@ class PrefsManager(context: Context) {
         get() = prefs.getBoolean("assist_comet_pulse_enabled", true)
         set(value) = prefs.edit().putBoolean("assist_comet_pulse_enabled", value).apply()
 
+    var devModeEnabled: Boolean
+        get() = prefs.getBoolean("dev_mode_enabled", false)
+        set(value) = prefs.edit().putBoolean("dev_mode_enabled", value).apply()
+
+    var updateChannel: String
+        get() = prefs.getString("update_channel", "stable")
+            ?.takeIf { it == "stable" || it == "dev" } ?: "stable"
+        set(value) {
+            val clean = if (value == "dev") "dev" else "stable"
+            prefs.edit().putString("update_channel", clean).apply()
+        }
+
     fun resetAssistCometSettings() {
         prefs.edit()
             .putBoolean("assist_comet_clockwise", true)

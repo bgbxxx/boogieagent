@@ -29,17 +29,46 @@ import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
+enum class UpdateChannel(val id: String, val label: String, val shortTag: String) {
+    STABLE("stable", "Стабильный (latest)", "latest"),
+    DEV("dev", "Тестовый (dev)", "dev")
+}
+
 object UpdateChecker {
     private const val REPO_SLUG = "bgbxxx/boogieagent"
-    private const val RELEASES_API = "https://api.github.com/repos/$REPO_SLUG/releases/latest"
+    private const val RELEASES_API_LATEST = "https://api.github.com/repos/$REPO_SLUG/releases/latest"
+    private const val RELEASES_API_DEV = "https://api.github.com/repos/$REPO_SLUG/releases/tags/dev"
     private const val RELEASES_WEB_LATEST = "https://github.com/$REPO_SLUG/releases/latest"
+    private const val RELEASES_WEB_DEV = "https://github.com/$REPO_SLUG/releases/tag/dev"
     private const val RELEASES_WEB_ASSETS_PREFIX = "https://github.com/$REPO_SLUG/releases/expanded_assets/"
     private const val PREFS_NAME = "niobi_updater_prefs"
     private const val KEY_LAST_SEEN_VERSION = "last_seen_version"
     private const val KEY_LAST_AUTO_CHECK_MS = "last_auto_check_ms"
-    private const val KEY_CACHED_ETAG = "cached_release_etag"
-    private const val KEY_CACHED_JSON = "cached_release_json"
+    private const val KEY_CACHED_ETAG_PREFIX = "cached_release_etag_"
+    private const val KEY_CACHED_JSON_PREFIX = "cached_release_json_"
     private const val AUTO_CHECK_COOLDOWN_MS = 6L * 60L * 60L * 1000L
+
+    fun getActiveChannel(context: Context): UpdateChannel {
+        val prefs = PrefsManager(context.applicationContext)
+        return if (prefs.devModeEnabled && prefs.updateChannel == "dev") {
+            UpdateChannel.DEV
+        } else {
+            UpdateChannel.STABLE
+        }
+    }
+
+    fun clearCache(context: Context) {
+        try {
+            val sp = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            sp.edit()
+                .remove(KEY_LAST_AUTO_CHECK_MS)
+                .remove("${KEY_CACHED_ETAG_PREFIX}stable")
+                .remove("${KEY_CACHED_JSON_PREFIX}stable")
+                .remove("${KEY_CACHED_ETAG_PREFIX}dev")
+                .remove("${KEY_CACHED_JSON_PREFIX}dev")
+                .apply()
+        } catch (_: Exception) {}
+    }
 
     private data class ReleaseInfo(
         val tag: String,
@@ -125,11 +154,14 @@ object UpdateChecker {
         val last = sp.getLong(KEY_LAST_AUTO_CHECK_MS, Long.MIN_VALUE)
         if (last != Long.MIN_VALUE && now >= last && (now - last) < AUTO_CHECK_COOLDOWN_MS) return
         sp.edit().putLong(KEY_LAST_AUTO_CHECK_MS, now).apply()
-        checkAndShow(activity = activity, silent = true, onDone = null)
+        checkAndShow(activity = activity, silent = true, forceRefresh = false, onDone = null)
     }
 
     fun checkAndShow(activity: AppCompatActivity, onDone: (() -> Unit)? = null) =
-        checkAndShow(activity = activity, silent = false, onDone = onDone)
+        checkAndShow(activity = activity, silent = false, forceRefresh = false, onDone = onDone)
+
+    fun checkAndShow(activity: AppCompatActivity, forceRefresh: Boolean, onDone: (() -> Unit)? = null) =
+        checkAndShow(activity = activity, silent = false, forceRefresh = forceRefresh, onDone = onDone)
 
     private fun parseApiReleaseJson(bodyStr: String): ReleaseInfo? {
         return try {
@@ -141,17 +173,30 @@ object UpdateChecker {
 
             var apkUrl = ""
             var apkName = "Niobi_update.apk"
+            var fallbackApkUrl = ""
+            var fallbackApkName = "Niobi_update.apk"
             val assets = json.optJSONArray("assets")
             if (assets != null) {
                 for (i in 0 until assets.length()) {
                     val a = assets.optJSONObject(i) ?: continue
                     val name = a.optString("name", "").trim()
                     if (name.endsWith(".apk", ignoreCase = true)) {
-                        apkUrl = a.optString("browser_download_url", "").trim()
-                        if (name.isNotEmpty()) apkName = name
-                        break
+                        val url = a.optString("browser_download_url", "").trim()
+                        if (fallbackApkUrl.isEmpty()) {
+                            fallbackApkUrl = url
+                            if (name.isNotEmpty()) fallbackApkName = name
+                        }
+                        if (!name.equals("Niobi_dev.apk", ignoreCase = true)) {
+                            apkUrl = url
+                            if (name.isNotEmpty()) apkName = name
+                            break
+                        }
                     }
                 }
+            }
+            if (apkUrl.isEmpty()) {
+                apkUrl = fallbackApkUrl
+                apkName = fallbackApkName
             }
             if (tag.isEmpty() && title.isEmpty() && apkUrl.isEmpty()) null
             else ReleaseInfo(tag, title, notes, htmlUrl, apkUrl, apkName)
@@ -176,19 +221,29 @@ object UpdateChecker {
     }
 
     private fun extractApkLinkFromHtml(html: String): Pair<String, String>? {
-        val m = Regex(
+        val matches = Regex(
             """href=["'](/[^"']*/releases/download/[^"']+\.apk)["']""",
             RegexOption.IGNORE_CASE
-        ).find(html) ?: return null
-        val rel = m.groupValues[1].replace("&amp;", "&")
-        val fullUrl = if (rel.startsWith("http", ignoreCase = true)) rel else "https://github.com$rel"
-        val fileName = Uri.decode(rel.substringAfterLast('/')).ifBlank { "Niobi_update.apk" }
-        return fullUrl to fileName
+        ).findAll(html).toList()
+        if (matches.isEmpty()) return null
+        var fallback: Pair<String, String>? = null
+        for (m in matches) {
+            val rel = m.groupValues[1].replace("&amp;", "&")
+            val fullUrl = if (rel.startsWith("http", ignoreCase = true)) rel else "https://github.com$rel"
+            val fileName = Uri.decode(rel.substringAfterLast('/')).ifBlank { "Niobi_update.apk" }
+            val pair = fullUrl to fileName
+            if (fallback == null) fallback = pair
+            if (!fileName.equals("Niobi_dev.apk", ignoreCase = true)) {
+                return pair
+            }
+        }
+        return fallback
     }
 
-    private fun fetchLatestReleaseViaWeb(): ReleaseInfo? {
+    private fun fetchReleaseViaWeb(channel: UpdateChannel): ReleaseInfo? {
+        val webUrl = if (channel == UpdateChannel.DEV) RELEASES_WEB_DEV else RELEASES_WEB_LATEST
         val pageReq = Request.Builder()
-            .url(RELEASES_WEB_LATEST)
+            .url(webUrl)
             .header("Accept", "text/html,application/xhtml+xml")
             .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0 Mobile Safari/537.36")
             .get()
@@ -253,13 +308,22 @@ object UpdateChecker {
         )
     }
 
-    private fun checkAndShow(activity: AppCompatActivity, silent: Boolean, onDone: (() -> Unit)? = null) {
+    private fun checkAndShow(
+        activity: AppCompatActivity,
+        silent: Boolean,
+        forceRefresh: Boolean = false,
+        onDone: (() -> Unit)? = null
+    ) {
         val appCtx = activity.applicationContext
+        val channel = getActiveChannel(appCtx)
+        val apiUrl = if (channel == UpdateChannel.DEV) RELEASES_API_DEV else RELEASES_API_LATEST
+        val etagKey = "$KEY_CACHED_ETAG_PREFIX${channel.id}"
+        val jsonKey = "$KEY_CACHED_JSON_PREFIX${channel.id}"
         Thread {
             try {
                 val sp = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                val cachedEtag = sp.getString(KEY_CACHED_ETAG, "").orEmpty().trim()
-                val cachedJson = sp.getString(KEY_CACHED_JSON, "").orEmpty()
+                val cachedEtag = if (forceRefresh) "" else sp.getString(etagKey, "").orEmpty().trim()
+                val cachedJson = if (forceRefresh) "" else sp.getString(jsonKey, "").orEmpty()
 
                 var release: ReleaseInfo? = null
                 var lastHttpCode = 0
@@ -267,7 +331,7 @@ object UpdateChecker {
 
                 try {
                     val reqBuilder = Request.Builder()
-                        .url(RELEASES_API)
+                        .url(apiUrl)
                         .header("Accept", "application/vnd.github+json")
                         .header("X-GitHub-Api-Version", "2022-11-28")
                         .header("User-Agent", "Niobi-Android/${BuildConfig.VERSION_NAME}")
@@ -287,8 +351,8 @@ object UpdateChecker {
                                     release = parsed
                                     val newEtag = resp.header("ETag").orEmpty().trim()
                                     sp.edit()
-                                        .putString(KEY_CACHED_JSON, bodyStr)
-                                        .putString(KEY_CACHED_ETAG, newEtag)
+                                        .putString(jsonKey, bodyStr)
+                                        .putString(etagKey, newEtag)
                                         .apply()
                                 }
                             }
@@ -301,7 +365,7 @@ object UpdateChecker {
                 // Фоллбэк на обычный веб-релиз github.com (без API-лимита 60 req/час на общий IP / VPN)
                 if (release == null) {
                     release = try {
-                        fetchLatestReleaseViaWeb()
+                        fetchReleaseViaWeb(channel)
                     } catch (e: Exception) {
                         if (apiException == null) apiException = e
                         null
@@ -343,7 +407,7 @@ object UpdateChecker {
                         combinedRemote.contains(commitHash, ignoreCase = true)
                     else ->
                         (currentCore.isNotEmpty() && combinedRemote.contains(currentCore, ignoreCase = true)) ||
-                            (info.tag.isNotEmpty() && !info.tag.equals("latest", ignoreCase = true) && currentVer.contains(info.tag.removePrefix("v"), ignoreCase = true))
+                            (info.tag.isNotEmpty() && !info.tag.equals("latest", ignoreCase = true) && !info.tag.equals("dev", ignoreCase = true) && currentVer.contains(info.tag.removePrefix("v"), ignoreCase = true))
                 }
 
                 activity.runOnUiThread {
@@ -352,6 +416,7 @@ object UpdateChecker {
                     if (silent && isSame) return@runOnUiThread
                     showResultDialog(
                         activity = activity,
+                        channel = channel,
                         currentVer = currentVer,
                         latestTitle = info.title.ifEmpty { "Последний релиз" },
                         notes = info.notes,
@@ -375,6 +440,7 @@ object UpdateChecker {
 
     private fun showResultDialog(
         activity: AppCompatActivity,
+        channel: UpdateChannel,
         currentVer: String,
         latestTitle: String,
         notes: String,
@@ -403,8 +469,9 @@ object UpdateChecker {
             setTextColor(pal.primary)
         }
         card.addView(titleTv)
+        val chanLine = if (channel == UpdateChannel.DEV) "Канал: ${channel.label}\n" else ""
         card.addView(TextView(activity).apply {
-            text = "Текущая: v$currentVer\nНа GitHub: $latestTitle"
+            text = "${chanLine}Текущая: v$currentVer\nНа GitHub: $latestTitle"
             textSize = 13f
             setTextColor(pal.onSurfaceVariant)
             setPadding(0, dp(6), 0, dp(10))

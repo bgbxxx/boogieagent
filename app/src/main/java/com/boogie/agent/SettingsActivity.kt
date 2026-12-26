@@ -32,6 +32,9 @@ class SettingsActivity : AppCompatActivity() {
 
     private var apiKeysSummaryTv: TextView? = null
     private var appearanceSummaryTv: TextView? = null
+    private var devSectionWrap: LinearLayout? = null
+    private var devSummaryTv: TextView? = null
+    private var updateSummaryTv: TextView? = null
     private var appliedThemeSignature: String = ""
     private var onResumeSyncProviders: (() -> Unit)? = null
     private var flushPendingTextInputs: (() -> Unit)? = null
@@ -817,6 +820,7 @@ class SettingsActivity : AppCompatActivity() {
                 thinkGroup.selectById(selectedThinkingMode, animate = false, notify = false)
                 refreshThinkingDesc()
                 appearanceSummaryTv?.text = formatAppearanceSummary()
+                refreshDevSectionUi()
             } finally {
                 isSyncingUi = false
             }
@@ -954,9 +958,9 @@ class SettingsActivity : AppCompatActivity() {
 
         lateinit var updateTitleTv: TextView
         var isCheckingUpd = false
-        val (updateRow, uTitle, _) = makeActionRow(
+        val (updateRow, uTitle, uSub) = makeActionRow(
             title = "Проверить обновления",
-            subtitle = "Установлена сборка v${BuildConfig.VERSION_NAME}"
+            subtitle = formatUpdateSubtitle()
         ) {
             if (isCheckingUpd) return@makeActionRow
             isCheckingUpd = true
@@ -969,6 +973,7 @@ class SettingsActivity : AppCompatActivity() {
             }
         }
         updateTitleTv = uTitle
+        updateSummaryTv = uSub
 
         sysGroup.addView(rescanRow)
         sysGroup.addView(oemBatteryRow)
@@ -990,6 +995,31 @@ class SettingsActivity : AppCompatActivity() {
                 recreate()
             }
         }
+
+        // 7.5. Скрытый раздел для разработчиков (разблокируется в пасхалке)
+        val devWrap = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = if (prefs.devModeEnabled) View.VISIBLE else View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+        devWrap.addView(Md3eStyle.makeSectionHeader(this, "Для разработчиков", pal, topMarginDp = 12))
+        val devGroup = makeSegmentGroup()
+        val (devNavRow, _, devSub) = makeActionRow(
+            title = "Инструменты разработчика",
+            subtitle = formatDevSummary(),
+            trailing = "›"
+        ) {
+            startActivity(Intent(this@SettingsActivity, DevToolsActivity::class.java))
+        }
+        devSummaryTv = devSub
+        devGroup.addView(devNavRow)
+        Md3eStyle.applySegmentedGroup(devGroup, surfaceContainer, density)
+        devWrap.addView(devGroup)
+        devSectionWrap = devWrap
+        content.addView(devWrap)
 
         // 8. О приложении (сегментированная пара карточек, сохраняет пасхалку 7 тапов)
         content.addView(Md3eStyle.makeSectionHeader(this, "О приложении", pal, topMarginDp = 12))
@@ -1242,6 +1272,26 @@ class SettingsActivity : AppCompatActivity() {
         val amoled = if (prefs.amoledBlackBg) " + AMOLED" else ""
         val comet = if (prefs.assistCometEnabled) "Комета вкл" else "Комета выкл"
         return "$preset$amoled • $comet"
+    }
+
+    private fun formatDevSummary(): String {
+        val ch = UpdateChecker.getActiveChannel(this)
+        return "Канал: ${ch.label} • билд и отладка"
+    }
+
+    private fun formatUpdateSubtitle(): String {
+        val ch = UpdateChecker.getActiveChannel(this)
+        return if (ch == UpdateChannel.DEV) {
+            "Сборка v${BuildConfig.VERSION_NAME} • канал: dev"
+        } else {
+            "Установлена сборка v${BuildConfig.VERSION_NAME}"
+        }
+    }
+
+    private fun refreshDevSectionUi() {
+        devSectionWrap?.visibility = if (prefs.devModeEnabled) View.VISIBLE else View.GONE
+        devSummaryTv?.text = formatDevSummary()
+        updateSummaryTv?.text = formatUpdateSubtitle()
     }
 
     private fun updateApiKeysSummary() {
