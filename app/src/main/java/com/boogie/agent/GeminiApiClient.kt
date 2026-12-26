@@ -70,7 +70,7 @@ class GeminiApiClient(private val prefs: PrefsManager) {
             )
         }
 
-        fun getStickyModel(
+        internal fun getStickyModel(
             mode: String,
             prefs: PrefsManager,
             requireVision: Boolean = false,
