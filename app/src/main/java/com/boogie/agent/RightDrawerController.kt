@@ -82,6 +82,7 @@ class RightDrawerController(
     // Вкладка «Пульт»
     private var thinkingGroup: Md3eConnectedGroup? = null
     private var autoSwitchRow: Md3eSwitchRow? = null
+    private var smartRouterRow: Md3eSwitchRow? = null
     private var autoSendRow: Md3eSwitchRow? = null
     private var hideWaitsRow: Md3eSwitchRow? = null
     private var effectsRow: Md3eSwitchRow? = null
@@ -442,12 +443,25 @@ class RightDrawerController(
                 NiobiEventBus.emit(NiobiLogTag.UI, "Быстрые сценарии: ${if (checked) "вкл" else "выкл"}")
             }
         }
+        val swSmartRouter = Md3eSwitchRow(
+            activity, pal,
+            "Умный авто-роутер",
+            prefs.smartRouterEnabled,
+            subtitle = "Самая быстрая модель выбирает tier, thinking и поиск"
+        ).apply {
+            setOnCheckedChangeListener { _, checked ->
+                prefs.smartRouterEnabled = checked
+                NiobiEventBus.emit(NiobiLogTag.UI, "Умный авто-роутер: ${if (checked) "вкл" else "выкл"}")
+            }
+        }
         autoSwitchRow = swAutoProvider
+        smartRouterRow = swSmartRouter
         autoSendRow = swAutoSend
         hideWaitsRow = swHideWaits
         effectsRow = swEffects
         scenariosRow = swScenarios
         togglesGroup.addView(swAutoProvider)
+        togglesGroup.addView(swSmartRouter)
         togglesGroup.addView(swAutoSend)
         togglesGroup.addView(swHideWaits)
         togglesGroup.addView(swEffects)
@@ -951,6 +965,7 @@ class RightDrawerController(
     private fun syncControlsFromPrefs() {
         thinkingGroup?.selectById(prefs.thinkingMode, animate = false, notify = false)
         autoSwitchRow?.isChecked = prefs.autoSwitchProvider
+        smartRouterRow?.isChecked = prefs.smartRouterEnabled
         autoSendRow?.isChecked = prefs.autoSendMessages
         hideWaitsRow?.isChecked = prefs.hideWaitsInReport
         effectsRow?.isChecked = prefs.agentVisualEffectsEnabled

@@ -94,7 +94,8 @@ object MultiProviderAdapter {
         provScope: String,
         preferVision: Boolean,
         hasOtherProviders: Boolean,
-        customEndpoint: CustomEndpoint? = null
+        customEndpoint: CustomEndpoint? = null,
+        preferredTier: ChatTier = ChatTier.BALANCED
     ): List<String> {
         val primary = customEndpoint?.defaultModel?.trim()?.ifEmpty { provider.defaultModel } ?: prefs.getProviderModel(provider)
         if (prefs.isDevStrictModelActive) {
@@ -111,12 +112,29 @@ object MultiProviderAdapter {
         val base = rawBase.filter { it.isNotBlank() && !isNonChatModel(it) }.distinct()
             .ifEmpty { rawBase.filter { it.isNotBlank() }.distinct() }
 
-        val prioritized = if (preferVision) {
-            val vis = base.filter { provider.supportsVisionModel(it) }
-            val nonVis = base.filter { !provider.supportsVisionModel(it) }
-            vis + nonVis
+        val tierSorted = if (prefs.modelSelectionMode == "auto") {
+            when (preferredTier) {
+                ChatTier.FAST -> {
+                    val fast = base.filter { FastChatRouter.isFastModelName(it) }
+                    val rest = base.filter { !FastChatRouter.isFastModelName(it) }
+                    fast + rest
+                }
+                ChatTier.SMART -> {
+                    val smart = base.filter { FastChatRouter.isSmartModelName(it) }
+                    val rest = base.filter { !FastChatRouter.isSmartModelName(it) }
+                    smart + rest
+                }
+                ChatTier.BALANCED -> base
+            }
         } else {
             base
+        }
+        val prioritized = if (preferVision) {
+            val vis = tierSorted.filter { provider.supportsVisionModel(it) }
+            val nonVis = tierSorted.filter { !provider.supportsVisionModel(it) }
+            vis + nonVis
+        } else {
+            tierSorted
         }
         val now = System.currentTimeMillis()
         val manualMode = prefs.modelSelectionMode == "manual"
@@ -215,7 +233,7 @@ object MultiProviderAdapter {
 
         val hasImages = attachments.any { it.isImage } ||
             recentHistory.takeLast(4).any { msg -> msg.attachments.any { it.isImage } }
-        val models = buildModelsOrder(provider, prefs, provScope, preferVision = hasImages, hasOtherProviders = hasOtherProviders, customEndpoint = customEndpoint)
+        val models = buildModelsOrder(provider, prefs, provScope, preferVision = hasImages, hasOtherProviders = hasOtherProviders, customEndpoint = customEndpoint, preferredTier = preferredTier)
         if (models.isEmpty()) {
             log("[CHAT-PROVIDER] $provLabel: все модели на кулдауне — пропускаю")
             return@withContext ProviderStreamResult(error = "$provLabel: все модели временно недоступны")
@@ -382,7 +400,8 @@ object MultiProviderAdapter {
                             return@use
                         }
 
-                        val ttfbMs = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+                        val headersMs = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+                        var firstTokenMs = 0L
                         consecutiveGatewayErrors = 0
                         GeminiApiClient.overloadedUntilMs.remove(modelSlot)
                         GeminiApiClient.unblockModel(modelSlot)
@@ -422,6 +441,7 @@ object MultiProviderAdapter {
                                         ApiProtocol.GEMINI -> ""
                                     }
                                     if (delta.isNotEmpty()) {
+                                        if (firstTokenMs == 0L) firstTokenMs = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
                                         acc.append(delta)
                                         val snap = sanitize(acc.toString())
                                         withContext(Dispatchers.Main) { onDelta(snap) }
@@ -463,11 +483,22 @@ object MultiProviderAdapter {
 
                         val finalRaw = acc.toString().trim()
                         if (finalRaw.isNotEmpty()) {
-                            ModelAvailabilityTester.recordPassiveOk(provScope, model, ttfbMs)
+                            val totalMs = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+                            val effTtft = if (firstTokenMs > 0L) firstTokenMs else headersMs
+                            ModelAvailabilityTester.recordPassiveOk(provScope, model, effTtft)
                             val sseCutShort = streamReadInterrupted || (gotSse && !sawDone && lastFinishReason.isEmpty() && finalRaw.length >= 600)
                             val usedFallback = modelIdx > 0 ||
                                 (prefs.modelSelectionMode == "manual" && !model.equals(primaryExpected, ignoreCase = true))
-                            ProviderStatsStore.recordSuccess(provLabel, model, ttfbMs, usedFallback)
+                            ProviderStatsStore.recordSuccess(
+                                providerName = provLabel,
+                                model = model,
+                                latencyMs = totalMs,
+                                isFallback = usedFallback,
+                                ttftMs = effTtft,
+                                outputChars = finalRaw.length,
+                                providerId = provider.id,
+                                customEndpointId = customEndpoint?.id.orEmpty()
+                            )
                             return@withContext ProviderStreamResult(
                                 rawText = finalRaw,
                                 usedModel = "$provLabel/$model",
@@ -812,7 +843,16 @@ object MultiProviderAdapter {
                             if (rawAnswer.isNotEmpty()) {
                                 ModelAvailabilityTester.recordPassiveOk(provScope, model, durMs)
                                 val usedFb = models.firstOrNull()?.let { !model.equals(it, ignoreCase = true) } == true
-                                ProviderStatsStore.recordSuccess(provLabel, model, durMs, usedFb)
+                                ProviderStatsStore.recordSuccess(
+                                    providerName = provLabel,
+                                    model = model,
+                                    latencyMs = durMs,
+                                    isFallback = usedFb,
+                                    ttftMs = durMs,
+                                    outputChars = rawAnswer.length,
+                                    providerId = provider.id,
+                                    customEndpointId = customEndpoint?.id.orEmpty()
+                                )
                                 AgentState.lastUsedModel = "$provLabel/$model"
                                 return@withContext Result.success(rawAnswer)
                             }

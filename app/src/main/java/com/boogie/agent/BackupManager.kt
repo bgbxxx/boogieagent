@@ -132,6 +132,7 @@ object BackupManager {
                 put("activeSearchProviderId", prefs.activeSearchProviderId)
                 put("activeCustomEndpointId", prefs.activeCustomEndpointId)
                 put("autoSwitchProvider", prefs.autoSwitchProvider)
+                put("smartRouterEnabled", prefs.smartRouterEnabled)
                 put("excludedAutoProviders", prefs.excludedAutoProvidersRaw)
                 put("customProviderBaseUrl", prefs.customProviderBaseUrl)
                 put("providerModels", providerModelsObj)
@@ -549,6 +550,9 @@ object BackupManager {
                 if (asp.isNotEmpty()) prefs.activeSearchProviderId = SearchProvider.fromId(asp).id
                 if (s.has("autoSwitchProvider")) {
                     prefs.autoSwitchProvider = s.optBoolean("autoSwitchProvider", true)
+                }
+                if (s.has("smartRouterEnabled")) {
+                    prefs.smartRouterEnabled = s.optBoolean("smartRouterEnabled", true)
                 }
                 if (s.has("customProviderBaseUrl")) {
                     prefs.customProviderBaseUrl = s.optString("customProviderBaseUrl", "").trim()

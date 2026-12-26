@@ -674,7 +674,7 @@ class SettingsActivity : AppCompatActivity() {
             thinkingDescTv.text = when (selectedThinkingMode) {
                 "always" -> "Думает на каждом шаге (1024–2048 ток.) — умнее, но ответы немного медленнее."
                 "off" -> "Без размышлений (thinkingBudget = 0) — максимальная скорость отклика."
-                else -> "Авто: думает (1024–2048 ток.) на Vision-экранах, в играх и при промахах; в простых меню — 0."
+                else -> "Авто: в Чате роутер ставит 0 для простых вопросов и 512–2048 для сложных; в Агенте — на Vision и при промахах."
             }
         }
         thinkGroup.setItems(
@@ -712,6 +712,17 @@ class SettingsActivity : AppCompatActivity() {
             prefs.autoSwitchProvider,
             subtitle = "Переходить на резерв при лимитах или сбоях"
         )
+
+        val smartRouterRow = Md3eSwitchRow(
+            this, pal,
+            "Умный авто-роутер (быстрый выбор)",
+            prefs.smartRouterEnabled,
+            subtitle = "Роутер: ${FastChatRouter.describeCurrentRouter(prefs)}"
+        ).apply {
+            setOnCheckedChangeListener { _, checked ->
+                prefs.smartRouterEnabled = checked
+            }
+        }
 
         val exclTile = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -773,6 +784,7 @@ class SettingsActivity : AppCompatActivity() {
 
         keysGroup.addView(keysNavRow)
         keysGroup.addView(autoSwitchProviderRow)
+        keysGroup.addView(smartRouterRow)
         keysGroup.addView(exclTile)
         Md3eStyle.applySegmentedGroup(keysGroup, surfaceContainer, density)
         content.addView(keysGroup)
@@ -808,6 +820,7 @@ class SettingsActivity : AppCompatActivity() {
                 refreshModelModeUi()
                 refreshScannedCountBtn()
                 autoSwitchProviderRow.isChecked = prefs.autoSwitchProvider
+                smartRouterRow.isChecked = prefs.smartRouterEnabled
                 refreshAutoProviderChips()
                 if (memInput.text?.toString() != prefs.userMemory) {
                     memInput.setText(prefs.userMemory)

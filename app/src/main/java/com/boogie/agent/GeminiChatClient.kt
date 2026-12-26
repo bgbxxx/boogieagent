@@ -50,6 +50,7 @@ object GeminiChatClient {
     private const val MODEL_429_COOLDOWN_MS = 300_000L
 
     private val searchDisabledUntilMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val noThinkingChatModels = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private const val SEARCH_COOLDOWN_MS = 1_800_000L
     private const val MODEL_TRANSPORT_COOLDOWN_MS = 60_000L
     private const val HTTP1_FALLBACK_COOLDOWN_MS = 600_000L
@@ -185,6 +186,8 @@ object GeminiChatClient {
     fun cancelActiveChatRequests() {
         try {
             client.dispatcher.cancelAll()
+            clientHttp1.dispatcher.cancelAll()
+            FastChatRouter.cancelActiveRouterRequests()
             MultiProviderAdapter.cancelActiveChatRequests()
         } catch (_: Exception) {}
     }
@@ -368,22 +371,40 @@ object GeminiChatClient {
         attachments: List<ChatAttachment> = emptyList(),
         onDelta: (String) -> Unit
     ): DirectChatResult {
+        ProviderStatsStore.attachContext(context)
+        GeminiApiClient.attachBlockCache(context)
         val searchProviderKeys = prefs.getSearchKeyCandidates()
         val cleanUserQuestion = userPrompt.substringAfter("Запрос пользователя:", userPrompt).trim().ifEmpty { userPrompt.trim() }
         val primaryProv = prefs.getProviderCandidateOrder().firstOrNull() ?: prefs.activeProvider
+        val routeLogs = StringBuilder()
+        val recentForRoute = filterCleanHistory(history, userPrompt).takeLast(4)
+        val routePlan = FastChatRouter.route(
+            prefs = prefs,
+            recentHistory = recentForRoute,
+            userPrompt = cleanUserQuestion,
+            attachments = attachments
+        ) { msg ->
+            routeLogs.appendLine("[${ts()}] $msg")
+            NiobiEventBus.ingestRaw(msg, defaultTag = NiobiLogTag.API)
+        }
+        fun prependRouteLogs(res: DirectChatResult): DirectChatResult {
+            val rLog = routeLogs.toString().trimEnd()
+            if (rLog.isEmpty()) return res
+            return res.copy(detailedLogs = "$rLog\n${res.detailedLogs.trimEnd()}")
+        }
 
-        // Проактивный поиск в 1 проход для внешних провайдеров без встроенного google_search
+        // Проактивный поиск в 1 проход для внешних провайдеров (по решению роутера или эвристике)
         val shouldProactiveSearch = primaryProv != AiProvider.GEMINI &&
             attachments.isEmpty() &&
-            cleanUserQuestion.length in 5..220 &&
             !SELF_TOPIC_REGEX.containsMatchIn(cleanUserQuestion) &&
-            PROACTIVE_WEB_REGEX.containsMatchIn(cleanUserQuestion)
+            (routePlan.needSearch || (cleanUserQuestion.length in 5..220 && PROACTIVE_WEB_REGEX.containsMatchIn(cleanUserQuestion)))
 
         if (shouldProactiveSearch) {
             val preLogs = StringBuilder()
-            val searchQuery = cleanUserQuestion.take(180)
-            preLogs.appendLine("[${ts()}] [WEB-SEARCH] Проактивный поиск в 1 проход (${primaryProv.shortName}) -> «$searchQuery»")
-            NiobiEventBus.emit(NiobiLogTag.SEARCH, "Проактивный поиск (${primaryProv.shortName}) -> «$searchQuery»")
+            if (routeLogs.isNotEmpty()) preLogs.append(routeLogs.toString())
+            val searchQuery = routePlan.searchQuery.ifBlank { cleanUserQuestion }.take(180)
+            preLogs.appendLine("[${ts()}] [WEB-SEARCH] Поиск в 1 проход (${primaryProv.shortName}) -> «$searchQuery»")
+            NiobiEventBus.emit(NiobiLogTag.SEARCH, "Поиск в 1 проход (${primaryProv.shortName}) -> «$searchQuery»")
             withContext(Dispatchers.Main) {
                 onDelta("${CloudRevealController.BREATHE_MARK_STR}Ищу в интернете…")
             }
@@ -414,7 +435,8 @@ object GeminiChatClient {
                     userPrompt = augmentedPrompt,
                     attachments = attachments,
                     onDelta = onDelta,
-                    allowClientWebSearch = false
+                    allowClientWebSearch = false,
+                    routePlan = routePlan.copy(needSearch = false)
                 )
                 val mergedLogs = buildString {
                     append(preLogs.toString().trimEnd())
@@ -438,14 +460,17 @@ object GeminiChatClient {
             }
         }
 
-        val first = streamReplyInternal(
-            context = context,
-            prefs = prefs,
-            history = history,
-            userPrompt = userPrompt,
-            attachments = attachments,
-            onDelta = onDelta,
-            allowClientWebSearch = true
+        val first = prependRouteLogs(
+            streamReplyInternal(
+                context = context,
+                prefs = prefs,
+                history = history,
+                userPrompt = userPrompt,
+                attachments = attachments,
+                onDelta = onDelta,
+                allowClientWebSearch = true,
+                routePlan = routePlan
+            )
         )
         if (first.isError) return first
 
@@ -546,7 +571,8 @@ object GeminiChatClient {
         userPrompt: String,
         attachments: List<ChatAttachment> = emptyList(),
         onDelta: (String) -> Unit,
-        allowClientWebSearch: Boolean = true
+        allowClientWebSearch: Boolean = true,
+        routePlan: ChatRoutePlan = ChatRoutePlan()
     ): DirectChatResult = withContext(Dispatchers.IO) {
         ProviderStatsStore.attachContext(context)
         GeminiApiClient.attachBlockCache(context)
@@ -579,12 +605,17 @@ object GeminiChatClient {
             return@withContext DirectChatResult(err, logBuf.toString(), isError = true, providerName = prefs.activeProvider.shortName)
         }
 
+        val recent = filterCleanHistory(history, userPrompt)
+        val includeFullSelfKnowledge = NiobiSelfKnowledge.isSelfRelated(userPrompt, recent)
         val nowStr = SimpleDateFormat("dd.MM.yyyy HH:mm (EEEE)", Locale("ru")).format(Date())
         val mem = prefs.userMemory.trim()
         fun buildSysPrompt(useSearch: Boolean): String = buildString {
             appendLine("Ты — Niobi, персональный ИИ-ассистент на смартфоне Android. Сейчас включён режим прямого диалога (без управления экраном).")
             appendLine("Текущие дата и время: $nowStr.")
-            appendLine(NiobiSelfKnowledge.buildChatKnowledge(prefs))
+            appendLine(
+                if (includeFullSelfKnowledge) NiobiSelfKnowledge.buildChatKnowledge(prefs)
+                else NiobiSelfKnowledge.buildCompactChatStub(prefs)
+            )
             if (useSearch) {
                 appendLine("У тебя подключён поиск Google (google_search): используй его, чтобы проверять факты, дискографии, новости и любые детали, в которых не уверен на 100%. Никогда не выдумывай несуществующие названия или факты.")
             } else {
@@ -625,7 +656,6 @@ object GeminiChatClient {
         }
 
         val contents = JSONArray()
-        val recent = filterCleanHistory(history, userPrompt)
         val inlineCutoff = (recent.size - 4).coerceAtLeast(0)
         val rawTurns = mutableListOf<Pair<String, JSONArray>>()
         for ((idx, m) in recent.withIndex()) {
@@ -687,7 +717,8 @@ object GeminiChatClient {
             searchQueries: Set<String> = emptySet(),
             searchSources: Set<String> = emptySet(),
             providerLabel: String = provider.shortName,
-            isFallback: Boolean = false
+            isFallback: Boolean = false,
+            ttftMs: Long = 0L
         ): DirectChatResult {
             val genAtts = mutableListOf<ChatAttachment>()
             val (extractedFiles, withoutFilesRaw) = extractFileBlocks(rawFinal, allowUnclosed = true)
@@ -753,7 +784,15 @@ object GeminiChatClient {
                 log("[CHAT-MODE] предложено переключение на Агента: $agentGoal")
             }
             if (providerLabel.equals("Gemini", ignoreCase = true)) {
-                ProviderStatsStore.recordSuccess("Gemini", modelLabel, elapsedMs, isFallback)
+                ProviderStatsStore.recordSuccess(
+                    providerName = "Gemini",
+                    model = modelLabel,
+                    latencyMs = elapsedMs,
+                    isFallback = isFallback,
+                    ttftMs = if (ttftMs > 0L) ttftMs else elapsedMs,
+                    outputChars = cleanReply.length,
+                    providerId = AiProvider.GEMINI.id
+                )
             }
             log("[CHAT-API] <- HTTP 200 (${elapsedMs}ms) ; $modelLabel ; chars=${cleanReply.length} ; genAtts=${genAtts.size}")
             log("[CHAT-RESP] $providerLabel: $cleanReply")
@@ -808,7 +847,8 @@ object GeminiChatClient {
                         onDelta = onDelta,
                         log = ::log,
                         hasOtherProviders = moreAfter,
-                        customEndpoint = ep
+                        customEndpoint = ep,
+                        preferredTier = routePlan.tier
                     )
                     if (!ext.rawText.isNullOrBlank()) {
                         val fullRaw = autoContinueExternalReply(
@@ -855,7 +895,8 @@ object GeminiChatClient {
                     sanitize = ::sanitizeStreamingReply,
                     onDelta = onDelta,
                     log = ::log,
-                    hasOtherProviders = hasOtherProviders
+                    hasOtherProviders = hasOtherProviders,
+                    preferredTier = routePlan.tier
                 )
                 if (!ext.rawText.isNullOrBlank()) {
                     val fullRaw = autoContinueExternalReply(
@@ -891,7 +932,17 @@ object GeminiChatClient {
             val keys = prefs.getProviderKeysList(AiProvider.GEMINI)
             if (keys.isEmpty()) continue
 
-            fun buildPayload(useSearch: Boolean): String {
+            val desiredThinkBudget = when (prefs.thinkingMode) {
+                "off" -> 0
+                "always" -> if (routePlan.thinkLevel >= 2) 2048 else 1024
+                else -> when (routePlan.thinkLevel) {
+                    2 -> 2048
+                    1 -> 512
+                    else -> 0
+                }
+            }
+
+            fun buildPayload(useSearch: Boolean, thinkBudget: Int?): String {
                 return JSONObject().apply {
                     put("systemInstruction", JSONObject().apply {
                         put("parts", JSONArray().put(JSONObject().put("text", buildSysPrompt(useSearch))))
@@ -916,12 +967,12 @@ object GeminiChatClient {
                     put("generationConfig", JSONObject().apply {
                         put("temperature", 0.7)
                         put("maxOutputTokens", 8192)
+                        if (thinkBudget != null) {
+                            put("thinkingConfig", JSONObject().put("thinkingBudget", thinkBudget))
+                        }
                     })
                 }.toString()
             }
-
-            val payloadWithSearch = buildPayload(useSearch = true)
-            val payloadNoSearch = buildPayload(useSearch = false)
 
             val primaryModel = prefs.getProviderModel(AiProvider.GEMINI)
             val nowMs = System.currentTimeMillis()
@@ -1004,9 +1055,10 @@ object GeminiChatClient {
                 }
             }
             val pTrim = userPrompt.substringAfter("Запрос пользователя:", userPrompt).trim().ifEmpty { userPrompt.trim() }
+            // Включаем google_search только когда роутер или явный web-триггер просят свежие данные
+            // (если поиск выключен, отвечающая модель всё равно может запросить его маркером [[WEB_SEARCH:...]])
             val skipSearchForMedia = !allowClientWebSearch ||
-                (attachments.isNotEmpty() && !WEB_HINT_REGEX.containsMatchIn(pTrim)) ||
-                (pTrim.length <= 48 && !WEB_HINT_REGEX.containsMatchIn(pTrim)) ||
+                (!routePlan.needSearch && !WEB_HINT_REGEX.containsMatchIn(pTrim)) ||
                 (SELF_TOPIC_REGEX.containsMatchIn(pTrim) && !WEB_HINT_REGEX.containsMatchIn(pTrim))
 
             val effModelsToTry = ArrayList<String>().apply {
@@ -1014,23 +1066,39 @@ object GeminiChatClient {
                     add(primaryModel)
                 } else if (modelsToTry.isNotEmpty()) {
                     val nowM = System.currentTimeMillis()
-                    val liteTail = ArrayList<String>()
-                    for (m in modelsToTry) {
-                        if (m.contains("lite", ignoreCase = true) && m != primaryModel) liteTail.add(m)
-                        else add(m)
-                    }
-                    if (size <= 1 && !primaryModel.contains("lite", ignoreCase = true)) {
-                        for (cand in AiProvider.GEMINI.defaultModels) {
-                            if (cand in this || cand.contains("lite", ignoreCase = true)) continue
-                            if ((modelOverloadedUntilMs[cand] ?: 0L) > nowM) continue
-                            if ((GeminiApiClient.modelBlockedUntilMs["gemini|$cand"] ?: 0L) > nowM) continue
-                            if (ModelAvailabilityTester.isFreshlyUnavailable("gemini", cand, nowM)) continue
-                            add(cand)
-                            if (size >= 3) break
+                    if (!manualPrimary && routePlan.tier == ChatTier.FAST) {
+                        val fastHead = modelsToTry.filter { it.contains("lite", ignoreCase = true) }
+                        val flashMid = modelsToTry.filter { !it.contains("lite", ignoreCase = true) && it.contains("flash", ignoreCase = true) }
+                        val restTail = modelsToTry.filter { it !in fastHead && it !in flashMid }
+                        addAll(fastHead)
+                        addAll(flashMid)
+                        addAll(restTail)
+                    } else if (!manualPrimary && routePlan.tier == ChatTier.BALANCED) {
+                        val flashHead = modelsToTry.filter { it.contains("flash", ignoreCase = true) && !it.contains("lite", ignoreCase = true) }
+                        val smartMid = modelsToTry.filter { it !in flashHead && !it.contains("lite", ignoreCase = true) }
+                        val liteTail = modelsToTry.filter { it.contains("lite", ignoreCase = true) }
+                        addAll(flashHead)
+                        addAll(smartMid)
+                        addAll(liteTail)
+                    } else {
+                        val liteTail = ArrayList<String>()
+                        for (m in modelsToTry) {
+                            if (m.contains("lite", ignoreCase = true) && m != primaryModel) liteTail.add(m)
+                            else add(m)
                         }
-                    }
-                    for (m in liteTail) {
-                        if (m !in this) add(m)
+                        if (size <= 1 && !primaryModel.contains("lite", ignoreCase = true)) {
+                            for (cand in AiProvider.GEMINI.defaultModels) {
+                                if (cand in this || cand.contains("lite", ignoreCase = true)) continue
+                                if ((modelOverloadedUntilMs[cand] ?: 0L) > nowM) continue
+                                if ((GeminiApiClient.modelBlockedUntilMs["gemini|$cand"] ?: 0L) > nowM) continue
+                                if (ModelAvailabilityTester.isFreshlyUnavailable("gemini", cand, nowM)) continue
+                                add(cand)
+                                if (size >= 3) break
+                            }
+                        }
+                        for (m in liteTail) {
+                            if (m !in this) add(m)
+                        }
                     }
                 }
             }
@@ -1073,15 +1141,20 @@ object GeminiChatClient {
                     (searchDisabledUntilMs[searchKeyBucket] ?: 0L) <= nowAttemptMs
                 var fellBackFromSearch = false
                 var retryWithoutSearch: Boolean
+                var retriedNoThinking = false
 
                 do {
                     retryWithoutSearch = false
+                    val supportsThinking = !effModel.contains("2.0", ignoreCase = true) && effModel !in noThinkingChatModels
+                    val thinkBudgetForReq: Int? = if (supportsThinking) desiredThinkBudget else null
                     val searchTag = if (attemptSearch) "on" else "off"
-                    log("[CHAT-API] -> $effModel$tag ; key=${keyIdx + 1}/${keys.size} ; history=${recent.size} ; search=$searchTag")
+                    val thinkTag = thinkBudgetForReq?.toString() ?: "auto"
+                    log("[CHAT-API] -> $effModel$tag ; key=${keyIdx + 1}/${keys.size} ; history=${recent.size} ; search=$searchTag ; think=$thinkTag")
 
+                    val reqBodyStr = buildPayload(useSearch = attemptSearch, thinkBudget = thinkBudgetForReq)
                     val req = Request.Builder()
                         .url(url)
-                        .post((if (attemptSearch) payloadWithSearch else payloadNoSearch).toRequestBody("application/json; charset=utf-8".toMediaType()))
+                        .post(reqBodyStr.toRequestBody("application/json; charset=utf-8".toMediaType()))
                         .build()
 
                     val call = resolveChatClient(timeoutMul).newCall(req)
@@ -1116,6 +1189,13 @@ object GeminiChatClient {
                                     lastError = "Доступ к Google API заблокирован (HTTP 403 — проверь VPN/прокси)"
                                     log("[CHAT-WARN] $lastError — прекращаю попытки Gemini")
                                     geminiGeoBlocked = true
+                                    return@use
+                                }
+                                if (code == 400 && thinkBudgetForReq != null && !retriedNoThinking && errBody.contains("thinking", ignoreCase = true)) {
+                                    noThinkingChatModels.add(effModel)
+                                    retriedNoThinking = true
+                                    retryWithoutSearch = true
+                                    log("[CHAT-API] $effModel не поддерживает thinkingConfig — повторяю без него")
                                     return@use
                                 }
                                 if (code == 429 && errBody.contains("limit: 0", ignoreCase = true)) {
@@ -1204,6 +1284,7 @@ object GeminiChatClient {
                             val searchQueries = LinkedHashSet<String>()
                             val searchSources = LinkedHashSet<String>()
                             var gotSse = false
+                            var firstTokenMs = 0L
                             var lastFinishReason = ""
                             var safetyBlockReason = ""
                             var lastVerboseMeta = ""
@@ -1227,6 +1308,7 @@ object GeminiChatClient {
                                     }
                                     val chunkText = extractTextFromChunk(dataStr)
                                     if (chunkText.isNotEmpty()) {
+                                        if (firstTokenMs == 0L) firstTokenMs = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
                                         acc.append(chunkText)
                                         val snapshot = sanitizeStreamingReply(acc.toString())
                                         withContext(Dispatchers.Main) { onDelta(snapshot) }
@@ -1430,7 +1512,8 @@ object GeminiChatClient {
                                     startMs = startMs,
                                     searchQueries = searchQueries,
                                     searchSources = searchSources,
-                                    isFallback = provIdx > 0 || (prefs.modelSelectionMode == "manual" && model != primaryModel)
+                                    isFallback = provIdx > 0 || (prefs.modelSelectionMode == "manual" && model != primaryModel),
+                                    ttftMs = firstTokenMs
                                 )
                                 return@use
                             } else if (safetyBlockReason.isNotEmpty()) {

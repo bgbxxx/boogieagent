@@ -32,7 +32,7 @@ class CloudRevealController(
         const val BREATHE_MARK_STR = "\u2063"
         const val DOTS_MARK = '\u2064'
         const val DOTS_MARK_STR = "\u2064"
-        private const val FADE_DURATION_MS = 380L
+        private const val FADE_DURATION_MS = 230L
         private const val BUCKETS = 14
         private const val BREATH_BUCKETS = 28
         private const val BREATH_PERIOD_MS = 1750.0
@@ -206,7 +206,7 @@ class CloudRevealController(
                         }
                     } else {
                         lastWaitBucket = -1
-                        shown = advancePrefix(prefix, shown, activeChars, now)
+                        shown = advancePrefix(prefix, shown, activeChars, now, completed = false)
                         lastStaticLen = -1
                         val nextStr = prefix.substring(0, shown) + "•••\u2002"
                         val existingSp = if (nextStr == renderedContent) bodyTv.text as? Spannable else null
@@ -258,7 +258,7 @@ class CloudRevealController(
                         }
                     } else {
                         lastWaitBucket = -1
-                        shown = advancePrefix(prefix, shown, activeChars, now)
+                        shown = advancePrefix(prefix, shown, activeChars, now, completed = false)
                         lastStaticLen = -1
                         val nextStr = prefix.substring(0, shown) + statusText + '\u2002'
                         val statusStart = shown
@@ -300,7 +300,7 @@ class CloudRevealController(
                 }
 
                 val prevShown = shown
-                shown = advancePrefix(target, shown, activeChars, now)
+                shown = advancePrefix(target, shown, activeChars, now, completed = completed)
                 val grew = shown > prevShown
 
                 if (shown > 0) {
@@ -378,7 +378,8 @@ class CloudRevealController(
         text: String,
         currentShown: Int,
         activeChars: ArrayDeque<CharAnim>,
-        now: Long
+        now: Long,
+        completed: Boolean = false
     ): Int {
         var shown = currentShown
         if (shown > text.length) {
@@ -387,23 +388,35 @@ class CloudRevealController(
         }
         if (shown < text.length) {
             val remaining = text.length - shown
-            val step = when {
-                remaining > 320 -> 7
-                remaining > 160 -> 4
-                remaining > 70 -> 2
-                else -> 1
+            val step = if (completed) {
+                when {
+                    remaining > 220 -> 42
+                    remaining > 100 -> 26
+                    remaining > 35 -> 16
+                    else -> remaining
+                }
+            } else {
+                when {
+                    remaining > 280 -> 18
+                    remaining > 140 -> 10
+                    remaining > 60 -> 5
+                    remaining > 20 -> 3
+                    else -> 2
+                }
             }
             var nextShown = (shown + step).coerceAtMost(text.length)
             if (nextShown < text.length && Character.isHighSurrogate(text[nextShown - 1])) {
                 nextShown++
             }
-            for (i in 0 until (nextShown - shown)) {
-                val stagger = (i * 5L).coerceAtMost(24L)
+            val added = nextShown - shown
+            for (i in 0 until added) {
+                val stagger = if (completed) 0L else (i * 3L).coerceAtMost(15L)
                 activeChars.addLast(CharAnim(shown + i, now + stagger))
             }
             shown = nextShown
         }
-        while (activeChars.isNotEmpty() && (now - activeChars.peekFirst()!!.startMs) >= FADE_DURATION_MS) {
+        val fadeWindow = if (completed) 130L else FADE_DURATION_MS
+        while (activeChars.isNotEmpty() && (now - activeChars.peekFirst()!!.startMs) >= fadeWindow) {
             activeChars.pollFirst()
         }
         return shown

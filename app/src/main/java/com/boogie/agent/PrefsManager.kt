@@ -58,6 +58,10 @@ class PrefsManager(context: Context) {
         get() = prefs.getBoolean("auto_switch_provider", true)
         set(value) = prefs.edit().putBoolean("auto_switch_provider", value).apply()
 
+    var smartRouterEnabled: Boolean
+        get() = prefs.getBoolean("smart_router_enabled", true)
+        set(value) = prefs.edit().putBoolean("smart_router_enabled", value).apply()
+
     var excludedAutoProvidersRaw: String
         get() = prefs.getString("excluded_auto_providers", "") ?: ""
         set(value) = prefs.edit().putString("excluded_auto_providers", value).apply()

@@ -74,6 +74,9 @@ class ApiKeysActivity : AppCompatActivity() {
     private var customEndpointsSubtitleTv: TextView? = null
     private var statsCardRef: LinearLayout? = null
     private var statsSummaryTv: TextView? = null
+    private var statsRouterInfoTv: TextView? = null
+    private var statsTabGroup: Md3eConnectedGroup? = null
+    private var statsShowModels: Boolean = false
     private var statsResetBtn: TextView? = null
     private var statsListContainer: LinearLayout? = null
 
@@ -461,7 +464,7 @@ class ApiKeysActivity : AppCompatActivity() {
             }
         }
         statsTitleCol.addView(TextView(this).apply {
-            text = "Статистика провайдеров"
+            text = "Статистика и скорость"
             textSize = 14.5f
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             setTextColor(pal.onSurface)
@@ -485,9 +488,40 @@ class ApiKeysActivity : AppCompatActivity() {
         }
         statsHeader.addView(statsResetBtn)
         statsCard.addView(statsHeader)
+
+        statsRouterInfoTv = TextView(this).apply {
+            text = ""
+            textSize = 11.5f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setTextColor(pal.primary)
+            setPadding(dp(2), dp(2), dp(2), dp(6))
+            visibility = View.GONE
+        }
+        statsCard.addView(statsRouterInfoTv)
+
+        statsTabGroup = Md3eConnectedGroup(this, pal, fillWidth = true, buttonHeightDp = 34, textSizeSp = 12f).apply {
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(2); bottomMargin = dp(6) }
+            setItems(
+                listOf(
+                    Md3eConnectedGroup.SegmentItem("providers", "Провайдеры"),
+                    Md3eConnectedGroup.SegmentItem("models", "Модели (TTFT)")
+                ),
+                initialSelectedId = "providers"
+            )
+            onItemSelected = { id, _ ->
+                statsShowModels = (id == "models")
+                refreshStatsCardUi()
+            }
+        }
+        statsCard.addView(statsTabGroup)
+
         statsListContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(0, dp(8), 0, 0)
+            setPadding(0, dp(4), 0, 0)
         }
         statsCard.addView(statsListContainer)
         statsCardRef = statsCard
@@ -1233,26 +1267,124 @@ class ApiKeysActivity : AppCompatActivity() {
         }
         card.visibility = View.VISIBLE
         val entries = ProviderStatsStore.getSnapshot()
+        val modelEntries = ProviderStatsStore.getModelSnapshot()
+        val topRouter = FastChatRouter.resolveRouterCandidates(prefs).firstOrNull()
         listBox.removeAllViews()
-        if (entries.isEmpty()) {
-            statsSummaryTv?.text = "Пока нет данных — статистика копится во время чата и работы агента"
+
+        if (topRouter != null && prefs.smartRouterEnabled) {
+            statsRouterInfoTv?.visibility = View.VISIBLE
+            statsRouterInfoTv?.text = "⚡ Активный роутер: ${FastChatRouter.describeCurrentRouter(prefs)}"
+        } else {
+            statsRouterInfoTv?.visibility = View.GONE
+        }
+
+        if (entries.isEmpty() && modelEntries.isEmpty()) {
+            statsSummaryTv?.text = "Пока нет данных — статистика копится во время чата, роутинга и работы агента"
             statsResetBtn?.visibility = View.GONE
+            statsTabGroup?.visibility = View.GONE
             listBox.visibility = View.GONE
             return
         }
         val totalOk = entries.sumOf { it.successCount }
         val totalErr = entries.sumOf { it.errorCount }
         val totalFb = entries.sumOf { it.fallbackCount }
+        val totalRouter = entries.sumOf { it.routerCalls }
         statsSummaryTv?.text = buildString {
             append("Ответов: $totalOk")
             if (totalErr > 0) append(" • ошибок: $totalErr")
             if (totalFb > 0) append(" • фолбэков: $totalFb")
+            if (totalRouter > 0) append(" • роутер: $totalRouter")
         }
         statsResetBtn?.visibility = View.VISIBLE
+        statsTabGroup?.visibility = if (modelEntries.isNotEmpty()) View.VISIBLE else View.GONE
+        statsTabGroup?.updateItemLabel("models", "Модели (${modelEntries.size})")
         listBox.visibility = View.VISIBLE
 
         val density = resources.displayMetrics.density
-        val shown = entries.take(6)
+        fun latencyColors(ms: Long): Pair<Int, Int> = when {
+            ms in 1L..1600L -> Color.parseColor("#B5F1CC") to Color.parseColor("#0F3822")
+            ms in 1601L..4200L -> Color.parseColor("#FFE4A3") to Color.parseColor("#4D3400")
+            ms > 4200L -> pal.secondaryContainer to pal.onSecondaryContainer
+            else -> pal.surfaceContainer to pal.onSurfaceVariant
+        }
+
+        if (statsShowModels && modelEntries.isNotEmpty()) {
+            val shown = modelEntries.take(10)
+            shown.forEachIndexed { idx, ms ->
+                val isRouterTop = topRouter != null &&
+                    topRouter.provider.id == ms.providerId &&
+                    topRouter.customEndpoint?.id.orEmpty() == ms.customEndpointId &&
+                    topRouter.model.equals(ms.model, ignoreCase = true)
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dp(12), dp(10), dp(12), dp(10))
+                    background = Md3eStyle.segmentedDrawable(
+                        bgColor = pal.surfaceContainerHigh,
+                        index = idx,
+                        count = shown.size,
+                        density = density,
+                        outerDp = 16f,
+                        innerDp = 5f,
+                        strokeColor = if (isRouterTop) pal.primary else null
+                    )
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { bottomMargin = if (idx < shown.lastIndex) dp(3) else 0 }
+                }
+                val leftCol = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        marginEnd = dp(8)
+                    }
+                }
+                val prefix = if (isRouterTop) "⚡ " else ""
+                leftCol.addView(TextView(this).apply {
+                    text = "$prefix${ms.providerLabel} • ${ms.model}"
+                    textSize = 12.8f
+                    typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                    setTextColor(if (isRouterTop) pal.primary else pal.onSurface)
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.MIDDLE
+                })
+                val metaTxt = buildString {
+                    append("✓ ${ms.successCount}")
+                    if (ms.errorCount > 0) append(" • ✕ ${ms.errorCount}")
+                    if (ms.totalCalls >= 2) append(" (${ms.successRatePct}%)")
+                    if (ms.charsPerSec > 0) append(" • ${ms.charsPerSec} зн/с")
+                    if (ms.minTtftMs > 0L) append(" • min ${ProviderStatsStore.formatLatency(ms.minTtftMs)}")
+                    if (ms.routerCalls > 0) append(" • ⚡${ms.routerCalls}")
+                }
+                leftCol.addView(TextView(this).apply {
+                    text = metaTxt
+                    textSize = 11.2f
+                    setTextColor(pal.onSurfaceVariant)
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                    setPadding(0, dp(2), 0, 0)
+                })
+                row.addView(leftCol)
+
+                val ttft = ms.ewmaTtftMs
+                val (latBg, latFg) = latencyColors(ttft)
+                row.addView(TextView(this).apply {
+                    text = ProviderStatsStore.formatLatency(ttft)
+                    textSize = 11.5f
+                    typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                    setTextColor(latFg)
+                    setPadding(dp(9), dp(4), dp(9), dp(4))
+                    background = GradientDrawable().apply {
+                        setColor(latBg)
+                        cornerRadius = dp(12).toFloat()
+                    }
+                })
+                listBox.addView(row)
+            }
+            return
+        }
+
+        val shown = entries.take(8)
         shown.forEachIndexed { idx, st ->
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -1288,15 +1420,18 @@ class ApiKeysActivity : AppCompatActivity() {
             })
             val metaTxt = buildString {
                 append("✓ ${st.successCount}")
-                if (st.errorCount > 0) append("  •  ✕ ${st.errorCount}")
-                if (st.fallbackCount > 0) append("  •  ↻ ${st.fallbackCount}")
-                if (st.errorCount > 0 && st.lastError.isNotBlank()) {
-                    append("  •  ${st.lastError.take(36)}")
+                if (st.errorCount > 0) append(" • ✕ ${st.errorCount}")
+                if (st.totalCalls >= 2) append(" (${st.successRatePct}%)")
+                if (st.charsPerSec > 0) append(" • ${st.charsPerSec} зн/с")
+                if (st.avgLatencyMs > 0L && st.avgTtftMs > 0L && st.avgLatencyMs > st.avgTtftMs + 250L) {
+                    append(" • отв ${ProviderStatsStore.formatLatency(st.avgLatencyMs)}")
                 }
+                if (st.fallbackCount > 0) append(" • ↻ ${st.fallbackCount}")
+                if (st.routerCalls > 0) append(" • ⚡${st.routerCalls}")
             }
             leftCol.addView(TextView(this).apply {
                 text = metaTxt
-                textSize = 11.5f
+                textSize = 11.2f
                 setTextColor(pal.onSurfaceVariant)
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
@@ -1304,15 +1439,10 @@ class ApiKeysActivity : AppCompatActivity() {
             })
             row.addView(leftCol)
 
-            val avgMs = st.avgLatencyMs
-            val (latBg, latFg) = when {
-                avgMs in 1L..2200L -> Color.parseColor("#B5F1CC") to Color.parseColor("#0F3822")
-                avgMs in 2201L..5500L -> Color.parseColor("#FFE4A3") to Color.parseColor("#4D3400")
-                avgMs > 5500L -> pal.secondaryContainer to pal.onSecondaryContainer
-                else -> pal.surfaceContainer to pal.onSurfaceVariant
-            }
+            val showMs = st.avgTtftMs
+            val (latBg, latFg) = latencyColors(showMs)
             row.addView(TextView(this).apply {
-                text = ProviderStatsStore.formatLatency(avgMs)
+                text = ProviderStatsStore.formatLatency(showMs)
                 textSize = 11.5f
                 typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
                 setTextColor(latFg)

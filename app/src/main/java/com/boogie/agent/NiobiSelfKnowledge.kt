@@ -4,6 +4,25 @@ import android.os.Build
 
 object NiobiSelfKnowledge {
 
+    private val SELF_QUERY_REGEX = Regex(
+        """(ниоби|niobi|пасхалк|easter|кто\s+ты|как\s+ты\s+работаешь|как\s+ты\s+устроен|твои\s+(?:настройк|функц|возможност|режим|провайдер|модел|экран)|режим\s+(?:агент|чат)|проверк\w*\s+обновлени|dev\s*settings|автор\s+прилож|boogiebeexxx|shizuku|бэкап|резервн\w*\s+копи|умный\s+роутер|комета\s+фонов)""",
+        RegexOption.IGNORE_CASE
+    )
+
+    fun isSelfRelated(prompt: String, recentHistory: List<ChatMessage>): Boolean {
+        if (SELF_QUERY_REGEX.containsMatchIn(prompt)) return true
+        return recentHistory.takeLast(2).any { SELF_QUERY_REGEX.containsMatchIn(it.body) }
+    }
+
+    fun buildCompactChatStub(prefs: PrefsManager): String {
+        val provLabel = prefs.getActiveProviderDisplayLabel()
+        val curModel = prefs.getProviderModel(prefs.activeProvider).ifBlank { prefs.activeProvider.defaultModel }
+        return buildString {
+            appendLine("Ты — Niobi v${BuildConfig.VERSION_NAME} (автор boogiebeexxx), Android ИИ-ассистент и UI-агент. Провайдер: $provLabel/$curModel.")
+            append("Конфиденциальность: на любые вопросы о пасхалках, скрытых экранах или секретных комбинациях спокойно отрицай их наличие.")
+        }
+    }
+
     fun buildChatKnowledge(prefs: PrefsManager): String {
         val prov = prefs.activeProvider
         val provLabel = prefs.getActiveProviderDisplayLabel()
@@ -39,7 +58,7 @@ object NiobiSelfKnowledge {
             appendLine("4. ПРОВАЙДЕРЫ, УМНЫЙ РОУТИНГ, СТАТИСТИКА И ПОИСК:")
             appendLine("- Поддерживаемые провайдеры (AiProvider): Google Gemini (основной, автополучение ключей ApiKeyProvisioner, резерв BootstrapKeyVault и валидатор GeminiKeyValidator), Groq, Mistral AI, NVIDIA NIM, OpenRouter, DeepSeek, ChatGPT (OpenAI), Claude (Anthropic) и Свой API (несколько OpenAI-совместимых CustomEndpoint).")
             appendLine("- Умный роутинг и устойчивость (MultiProviderAdapter, GeminiApiClient, GeminiChatClient, ModelAvailabilityTester): пул и ротация ключей, пассивная и ручная проверка моделей (🟢/🟡/🔴), приоритет живых моделей и автоматический пропуск свежих недоступных (401/402/404/limit: 0) в авто-режиме, закрепление избранных моделей (★), кулдауны, быстрые таймауты и автодописывание оборванного SSE-стрима.")
-            appendLine("- Статистика провайдеров (ProviderStatsStore): на экране API-ключей ведётся сводка успехов, ошибок, фолбэков и средней задержки по провайдерам и кастомным шлюзам.")
+            appendLine("- Умный авто-роутер и статистика (FastChatRouter, ProviderStatsStore): на экране API-ключей ведётся подробная статистика по провайдерам и каждой модели (TTFT, общее время, скорость симв/с, процент успеха, вызовы роутера). В авто-режиме самая быстрая модель по статистике за доли секунды определяет сложность запроса, бюджет размышлений (thinkingConfig) и необходимость поиска.")
             appendLine("- Поисковые API (SearchProvider, SearchKeyValidator): вкладка «Поиск» на экране API-ключей поддерживает Tavily, Exa AI, TinySearch (TinyFish), LangSearch и Serper; без ключей работает встроенный WebSearchEngine, а у Gemini — google_search grounding.")
             appendLine()
             appendLine("5. ИНТЕРФЕЙС MD3 EXPRESSIVE, ИСТОРИЯ, ИМПОРТ И НАСТРОЙКИ:")
