@@ -120,6 +120,37 @@ q: короткий точный поисковый запрос если w=1, �
         return allRateLimited
     }
 
+    fun resolveManualRouterCandidate(prefs: PrefsManager): RouterCandidate? {
+        val mProviderId = prefs.routerProviderId.trim()
+        val mModel = prefs.routerModel.trim()
+        if (mProviderId.isEmpty() || mModel.isEmpty()) return null
+        val prov = AiProvider.fromId(mProviderId)
+        val nowMs = System.currentTimeMillis()
+        if (prov == AiProvider.CUSTOM) {
+            val epId = prefs.routerCustomEndpointId.trim()
+            val ep = prefs.getCustomEndpoints().firstOrNull { it.id == epId } ?: prefs.getActiveCustomEndpoint() ?: return null
+            if (!ep.isReady()) return null
+            if (isModelCoolingOrBlocked(AiProvider.CUSTOM, mModel, ep.normalizedBaseUrl(), listOf(ep.apiKey.trim()), nowMs)) return null
+            return RouterCandidate(
+                provider = AiProvider.CUSTOM,
+                model = mModel,
+                label = ep.name,
+                customEndpoint = ep,
+                fromStats = false
+            )
+        }
+        val keys = prefs.getProviderKeysList(prov)
+        if (keys.isEmpty()) return null
+        val baseUrl = prov.effectiveBaseUrl(prefs)
+        if (isModelCoolingOrBlocked(prov, mModel, baseUrl, keys, nowMs)) return null
+        return RouterCandidate(
+            provider = prov,
+            model = mModel,
+            label = prov.shortName,
+            fromStats = false
+        )
+    }
+
     fun resolveRouterCandidates(prefs: PrefsManager): List<RouterCandidate> {
         val eligibleProviders = prefs.getProviderCandidateOrder()
         if (eligibleProviders.isEmpty()) return emptyList()
@@ -251,12 +282,27 @@ q: короткий точный поисковый запрос если w=1, �
     }
 
     fun describeCurrentRouter(prefs: PrefsManager): String {
+        if (prefs.routerSelectionMode == "manual") {
+            val manual = resolveManualRouterCandidate(prefs)
+            if (manual != null) {
+                return "Вручную: ${manual.label} / ${manual.model}"
+            }
+            val rawM = prefs.routerModel.trim()
+            if (rawM.isNotEmpty()) {
+                val pLabel = if (prefs.routerProviderId == AiProvider.CUSTOM.id) {
+                    prefs.getCustomEndpoints().firstOrNull { it.id == prefs.routerCustomEndpointId }?.name ?: "Свой API"
+                } else {
+                    AiProvider.fromId(prefs.routerProviderId).shortName
+                }
+                return "Вручную: $pLabel / $rawM (недоступно)"
+            }
+        }
         val top = resolveRouterCandidates(prefs).firstOrNull()
             ?: return "Нет доступных ключей для роутера"
         return if (top.fromStats && top.estTtftMs > 0L) {
-            "${top.label} / ${top.model} (~${ProviderStatsStore.formatLatency(top.estTtftMs)} из статистики)"
+            "Авто: ${top.label} / ${top.model} (~${ProviderStatsStore.formatLatency(top.estTtftMs)})"
         } else {
-            "${top.label} / ${top.model} (быстрый старт)"
+            "Авто: ${top.label} / ${top.model}"
         }
     }
 
@@ -379,7 +425,12 @@ q: короткий точный поисковый запрос если w=1, �
             return@withContext plan
         }
 
-        val candidates = resolveRouterCandidates(prefs)
+        val manualCand = if (prefs.routerSelectionMode == "manual") resolveManualRouterCandidate(prefs) else null
+        val candidates = if (manualCand != null) {
+            listOf(manualCand)
+        } else {
+            resolveRouterCandidates(prefs)
+        }
         if (candidates.isEmpty()) {
             return@withContext heuristicPlan(cleanQ, attachments, source = "local_no_candidates")
         }
@@ -394,7 +445,7 @@ q: короткий точный поисковый запрос если w=1, �
             append(cleanQ.take(360))
         }
 
-        val tried = candidates.take(2)
+        val tried = if (manualCand != null) listOf(manualCand) else candidates.take(2)
         for (cand in tried) {
             if (!isActive) throw CancellationException("Router canceled")
             val startedMs = System.currentTimeMillis()

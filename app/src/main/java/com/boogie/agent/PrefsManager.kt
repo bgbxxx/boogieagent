@@ -62,6 +62,22 @@ class PrefsManager(context: Context) {
         get() = prefs.getBoolean("smart_router_enabled", true)
         set(value) = prefs.edit().putBoolean("smart_router_enabled", value).apply()
 
+    var routerSelectionMode: String
+        get() = prefs.getString("router_selection_mode", "auto")?.takeIf { it == "auto" || it == "manual" } ?: "auto"
+        set(value) = prefs.edit().putString("router_selection_mode", if (value == "manual") "manual" else "auto").apply()
+
+    var routerProviderId: String
+        get() = prefs.getString("router_provider_id", "") ?: ""
+        set(value) = prefs.edit().putString("router_provider_id", value.trim()).apply()
+
+    var routerCustomEndpointId: String
+        get() = prefs.getString("router_custom_endpoint_id", "") ?: ""
+        set(value) = prefs.edit().putString("router_custom_endpoint_id", value.trim()).apply()
+
+    var routerModel: String
+        get() = prefs.getString("router_model", "") ?: ""
+        set(value) = prefs.edit().putString("router_model", value.trim()).apply()
+
     var excludedAutoProvidersRaw: String
         get() = prefs.getString("excluded_auto_providers", "") ?: ""
         set(value) = prefs.edit().putString("excluded_auto_providers", value).apply()

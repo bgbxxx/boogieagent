@@ -355,7 +355,13 @@ class Md3eSwitchRow(
     private fun dp(v: Int): Int = (v * d).roundToInt()
 
     private val toggle = Md3eToggleView(ctx, pal, initialChecked)
+    private var subtitleView: TextView? = null
     private var onChanged: ((View, Boolean) -> Unit)? = null
+
+    fun setSubtitle(text: String) {
+        subtitleView?.text = text
+        subtitleView?.visibility = if (text.isNotBlank()) View.VISIBLE else View.GONE
+    }
 
     var isChecked: Boolean
         get() = toggle.isCheckedNow()
@@ -389,12 +395,12 @@ class Md3eSwitchRow(
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
         })
         if (!subtitle.isNullOrBlank()) {
-            textCol.addView(TextView(ctx).apply {
+            subtitleView = TextView(ctx).apply {
                 text = subtitle
                 setTextColor(pal.onSurfaceVariant)
                 textSize = 12f
                 setPadding(0, dp(2), 0, 0)
-            })
+            }.also { textCol.addView(it) }
         }
         addView(textCol)
         addView(toggle)

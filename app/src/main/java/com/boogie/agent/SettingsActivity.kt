@@ -713,16 +713,102 @@ class SettingsActivity : AppCompatActivity() {
             subtitle = "Переходить на резерв при лимитах или сбоях"
         )
 
-        val smartRouterRow = Md3eSwitchRow(
+        val smartRouterTile = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(12), dp(16), dp(14))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+        val smartRouterSwitch = Md3eSwitchRow(
             this, pal,
-            "Умный авто-роутер (быстрый выбор)",
+            "Умный роутер (быстрый выбор)",
             prefs.smartRouterEnabled,
-            subtitle = "Роутер: ${FastChatRouter.describeCurrentRouter(prefs)}"
+            subtitle = FastChatRouter.describeCurrentRouter(prefs)
         ).apply {
-            setOnCheckedChangeListener { _, checked ->
-                prefs.smartRouterEnabled = checked
+            setPadding(0, 0, 0, dp(8))
+        }
+        val routerModeGroup = Md3eConnectedGroup(this, pal, fillWidth = true, buttonHeightDp = 38, textSizeSp = 12.5f).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(8) }
+            setItems(
+                listOf(
+                    Md3eConnectedGroup.SegmentItem("auto", "Авто (по статистике)"),
+                    Md3eConnectedGroup.SegmentItem("manual", "Вручную")
+                ),
+                initialSelectedId = prefs.routerSelectionMode
+            )
+        }
+        val routerManualRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = GradientDrawable().apply {
+                setColor(surfaceContainerHigh)
+                cornerRadius = dp(16).toFloat()
+            }
+            visibility = if (prefs.routerSelectionMode == "manual") View.VISIBLE else View.GONE
+            Md3eStyle.applySpringPress(this, 0.98f)
+        }
+        val routerManualTv = TextView(this).apply {
+            text = if (prefs.routerModel.isNotBlank()) "Модель роутера: ${prefs.routerModel}" else "Выбрать модель роутера…"
+            textSize = 13f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setTextColor(onSurface)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        routerManualRow.addView(routerManualTv)
+        routerManualRow.addView(TextView(this).apply {
+            text = "▾"
+            textSize = 16f
+            setTextColor(primaryColor)
+        })
+        fun syncRouterUi() {
+            val enabled = prefs.smartRouterEnabled
+            val isManual = prefs.routerSelectionMode == "manual"
+            smartRouterSwitch.isChecked = enabled
+            smartRouterSwitch.setSubtitle(FastChatRouter.describeCurrentRouter(prefs))
+            routerModeGroup.alpha = if (enabled) 1f else 0.45f
+            routerModeGroup.isEnabled = enabled
+            routerModeGroup.selectById(prefs.routerSelectionMode, animate = false, notify = false)
+            routerManualRow.visibility = if (enabled && isManual) View.VISIBLE else View.GONE
+            routerManualTv.text = if (prefs.routerModel.isNotBlank()) {
+                val pLbl = if (prefs.routerProviderId == AiProvider.CUSTOM.id) {
+                    prefs.getCustomEndpoints().firstOrNull { it.id == prefs.routerCustomEndpointId }?.name ?: "Свой API"
+                } else {
+                    AiProvider.fromId(prefs.routerProviderId).shortName
+                }
+                "$pLbl • ${prefs.routerModel}"
+            } else {
+                "Выбрать модель роутера…"
             }
         }
+        smartRouterSwitch.setOnCheckedChangeListener { _, checked ->
+            prefs.smartRouterEnabled = checked
+            syncRouterUi()
+        }
+        routerModeGroup.onItemSelected = { id, _ ->
+            if (!prefs.smartRouterEnabled) {
+                syncRouterUi()
+                return@onItemSelected
+            }
+            prefs.routerSelectionMode = id
+            syncRouterUi()
+            if (id == "manual") {
+                showManualRouterPickerDialog { syncRouterUi() }
+            }
+        }
+        routerManualRow.setOnClickListener {
+            showManualRouterPickerDialog { syncRouterUi() }
+        }
+        syncRouterUi()
+        smartRouterTile.addView(smartRouterSwitch)
+        smartRouterTile.addView(routerModeGroup)
+        smartRouterTile.addView(routerManualRow)
+        val smartRouterRow = smartRouterTile
 
         val exclTile = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -820,7 +906,8 @@ class SettingsActivity : AppCompatActivity() {
                 refreshModelModeUi()
                 refreshScannedCountBtn()
                 autoSwitchProviderRow.isChecked = prefs.autoSwitchProvider
-                smartRouterRow.isChecked = prefs.smartRouterEnabled
+                smartRouterSwitch.isChecked = prefs.smartRouterEnabled
+                syncRouterUi()
                 refreshAutoProviderChips()
                 if (memInput.text?.toString() != prefs.userMemory) {
                     memInput.setText(prefs.userMemory)
@@ -1601,6 +1688,53 @@ class SettingsActivity : AppCompatActivity() {
         dialog = AlertDialog.Builder(this).setView(card).create()
         dialog.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
         dialog.show()
+    }
+
+    private fun showManualRouterPickerDialog(onPicked: () -> Unit) {
+        val readyProviders = AiProvider.values().filter { prefs.isProviderReady(it) }
+        if (readyProviders.isEmpty()) {
+            Toast.makeText(this, "Сначала добавь хотя бы один API-ключ", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val items = mutableListOf<Triple<String, String, String>>() // providerId|customId, title, model
+        for (prov in readyProviders) {
+            if (prov == AiProvider.CUSTOM) {
+                for (ep in prefs.getCustomEndpoints().filter { it.isReady() }) {
+                    val models = (ep.scannedModels + listOf(ep.defaultModel)).filter { it.isNotBlank() }.distinct()
+                    for (m in models) {
+                        items.add(Triple("${prov.id}|${ep.id}", "${ep.name} • $m", m))
+                    }
+                }
+            } else {
+                val models = (prefs.getScannedModelsList(prov) + prov.defaultModels).filter { it.isNotBlank() }.distinct()
+                for (m in models) {
+                    items.add(Triple("${prov.id}|", "${prov.shortName} • $m", m))
+                }
+            }
+        }
+        if (items.isEmpty()) {
+            Toast.makeText(this, "Нет доступных моделей для выбора", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val labels = items.map { it.second }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("Модель роутера (вручную)")
+            .setItems(labels) { _, idx ->
+                val (key, _, model) = items[idx]
+                val provId = key.substringBefore("|")
+                val epId = key.substringAfter("|", "")
+                prefs.routerSelectionMode = "manual"
+                prefs.routerProviderId = provId
+                prefs.routerCustomEndpointId = epId
+                prefs.routerModel = model
+                onPicked()
+                Toast.makeText(this, "Роутер: $model", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Авто по статистике") { _, _ ->
+                prefs.routerSelectionMode = "auto"
+                onPicked()
+            }
+            .show()
     }
 
     private fun showFaqDialog() {

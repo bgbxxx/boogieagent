@@ -133,6 +133,10 @@ object BackupManager {
                 put("activeCustomEndpointId", prefs.activeCustomEndpointId)
                 put("autoSwitchProvider", prefs.autoSwitchProvider)
                 put("smartRouterEnabled", prefs.smartRouterEnabled)
+                put("routerSelectionMode", prefs.routerSelectionMode)
+                put("routerProviderId", prefs.routerProviderId)
+                put("routerCustomEndpointId", prefs.routerCustomEndpointId)
+                put("routerModel", prefs.routerModel)
                 put("excludedAutoProviders", prefs.excludedAutoProvidersRaw)
                 put("customProviderBaseUrl", prefs.customProviderBaseUrl)
                 put("providerModels", providerModelsObj)
@@ -553,6 +557,18 @@ object BackupManager {
                 }
                 if (s.has("smartRouterEnabled")) {
                     prefs.smartRouterEnabled = s.optBoolean("smartRouterEnabled", true)
+                }
+                if (s.has("routerSelectionMode")) {
+                    prefs.routerSelectionMode = s.optString("routerSelectionMode", "auto")
+                }
+                if (s.has("routerProviderId")) {
+                    prefs.routerProviderId = s.optString("routerProviderId", "")
+                }
+                if (s.has("routerCustomEndpointId")) {
+                    prefs.routerCustomEndpointId = s.optString("routerCustomEndpointId", "")
+                }
+                if (s.has("routerModel")) {
+                    prefs.routerModel = s.optString("routerModel", "")
                 }
                 if (s.has("customProviderBaseUrl")) {
                     prefs.customProviderBaseUrl = s.optString("customProviderBaseUrl", "").trim()
