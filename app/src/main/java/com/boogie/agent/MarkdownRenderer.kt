@@ -40,7 +40,70 @@ object MarkdownRenderer {
     private val FENCE_START_REGEX = Regex("""^\s*```([A-Za-z0-9_+#.\-]*)\s*$""")
     private val BEGIN_ENV_REGEX = Regex("""^\\begin\{([a-zA-Z*]+)\}""")
     private val CYRILLIC_WORD_REGEX = Regex("""[А-Яа-яЁё]{2,}""")
+    private val CYRILLIC_LONG_WORD_REGEX = Regex("""[А-Яа-яЁё]{3,}""")
     private val MATH_OP_REGEX = Regex("""[=<>^_\\+\-*/]""")
+    private val LATEX_CMD_REGEX = Regex("""\\[A-Za-z]{2,}""")
+    private val BOLD_PROSE_REGEX = Regex("""\*\*[A-Za-zА-Яа-яЁё0-9][^*]*[A-Za-zА-Яа-яЁё0-9]\*\*""")
+    private val MD_LINK_REGEX = Regex("""\[[^\]]+\]\(https?://[^)]+\)""")
+    private const val HEAVY_CIPHER_SYMBOLS = "|<>\\{}[]§¥"
+    private const val ALL_CIPHER_SYMBOLS = "|/\\<>=[]{}()~^`§¥@#%$!+-*_"
+
+    private fun isLikelySymbolicOrCipherLine(line: String): Boolean {
+        val t = line.trim()
+        if (t.length < 6) return false
+        if (t.contains("http://", ignoreCase = true) || t.contains("https://", ignoreCase = true)) return false
+        if (t.contains("$$") || t.contains("\\(") || t.contains("\\[") || LATEX_CMD_REGEX.containsMatchIn(t)) return false
+        if (BOLD_PROSE_REGEX.containsMatchIn(t) || MD_LINK_REGEX.containsMatchIn(t)) return false
+        // Строка целиком обёрнута в инлайн-код (`...`) — рендерим как код
+        if (t.startsWith("`") && t.endsWith("`") && t.length >= 3) return false
+
+        var nonWs = 0
+        var heavy = 0
+        var syms = 0
+        var letters = 0
+        for (ch in t) {
+            if (ch.isWhitespace()) continue
+            nonWs++
+            if (ch in HEAVY_CIPHER_SYMBOLS) heavy++
+            if (ch in ALL_CIPHER_SYMBOLS) syms++
+            if (ch.isLetter()) letters++
+        }
+        if (nonWs < 6) return false
+        if (CYRILLIC_LONG_WORD_REGEX.findAll(t).count() >= 3) return false
+
+        val symRatio = syms.toFloat() / nonWs.toFloat()
+        if (heavy >= 3 && syms >= 6 && symRatio >= 0.36f) return true
+        if (heavy >= 2 && syms >= 5 && symRatio >= 0.45f && letters <= syms) return true
+        return false
+    }
+
+    private fun isBlockquoteLine(trimmed: String): Boolean {
+        if (trimmed == ">") return true
+        if (!trimmed.startsWith(">") || trimmed.length < 2) return false
+        if (isLikelySymbolicOrCipherLine(trimmed)) return false
+        val nxt = trimmed[1]
+        return nxt.isWhitespace() || nxt == '>' || nxt.isLetterOrDigit() || nxt in "«\"'(*_~`["
+    }
+
+    private fun isValidInlineCodeOpen(line: String, i: Int): Boolean {
+        if (i == 0) return true
+        val prev = line[i - 1]
+        if (prev.isWhitespace()) return true
+        if (prev in "([{\"«':=,;/—–*") return true
+        if (prev == '-') return i == 1 || line[i - 2].isWhitespace()
+        return false
+    }
+
+    private fun isValidInlineCodeClose(line: String, end: Int): Boolean {
+        val n = line.length
+        if (end + 1 >= n) return true
+        val nxt = line[end + 1]
+        if (nxt.isWhitespace()) return true
+        if (nxt in ".,;:!?)]}\"»'—–-*") return true
+        if (nxt == '/') return end + 2 < n && line[end + 2] == '`'
+        if ((nxt in 'А'..'я') || nxt == 'Ё' || nxt == 'ё') return true
+        return false
+    }
 
     private val LATEX_SYMBOLS = mapOf(
         // Греческие строчные
@@ -122,7 +185,7 @@ object MarkdownRenderer {
         val lines = raw.lines()
         for (i in lines.indices) {
             val l = lines[i].trim()
-            if (l.startsWith(">")) return true
+            if (isBlockquoteLine(l)) return true
             if (HR_REGEX.matches(l)) return true
             if (i + 1 < lines.size && l.contains("|") && TABLE_SEP_REGEX.matches(lines[i + 1].trim())) {
                 return true
@@ -501,10 +564,10 @@ object MarkdownRenderer {
             }
 
             // 4. Blockquote
-            if (trimmed.startsWith(">")) {
+            if (isBlockquoteLine(trimmed)) {
                 flushText()
                 val qLines = mutableListOf<String>()
-                while (i < lines.size && lines[i].trim().startsWith(">")) {
+                while (i < lines.size && isBlockquoteLine(lines[i].trim())) {
                     qLines.add(lines[i].trim().removePrefix(">").trimStart())
                     i++
                 }
@@ -878,6 +941,10 @@ object MarkdownRenderer {
         val lines = raw.split("\n")
         for ((idx, line) in lines.withIndex()) {
             if (idx > 0) ssb.append("\n")
+            if (isLikelySymbolicOrCipherLine(line)) {
+                ssb.append(line)
+                continue
+            }
             val trimmed = line.trim()
             val hMatch = HEADING_REGEX.matchEntire(trimmed)
             if (hMatch != null) {
@@ -1308,25 +1375,86 @@ object MarkdownRenderer {
 
     fun formatInlineSpan(line: String, pal: ExpressivePalette): SpannableStringBuilder {
         val ssb = SpannableStringBuilder()
+        if (isLikelySymbolicOrCipherLine(line)) {
+            ssb.append(line)
+            return ssb
+        }
         val n = line.length
         var i = 0
         val codeBg = Color.argb(140, Color.red(pal.bgSurface), Color.green(pal.bgSurface), Color.blue(pal.bgSurface))
 
         while (i < n) {
-            // Inline code `...`
+            // Экранированные символы Markdown (\`, \*, \_, \~, \$, \[, \])
+            if (line[i] == '\\' && i + 1 < n && line[i + 1] in "`*_~$[]") {
+                ssb.append(line[i + 1])
+                i += 2
+                continue
+            }
+
+            // Inline code `...` и ``...`` (с защитой от случайных ` в шифрах и ASCII)
             if (line[i] == '`') {
-                val end = line.indexOf('`', i + 1)
-                if (end > i + 1) {
-                    val code = line.substring(i + 1, end)
-                    val s = ssb.length
-                    ssb.append("\u2009$code\u2009")
-                    val e = ssb.length
-                    ssb.setSpan(TypefaceSpan("monospace"), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                    ssb.setSpan(BackgroundColorSpan(codeBg), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                    ssb.setSpan(ForegroundColorSpan(pal.primary), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                    i = end + 1
-                    continue
+                var tickEnd = i
+                while (tickEnd < n && line[tickEnd] == '`') tickEnd++
+                val tickCount = tickEnd - i
+                if (tickCount >= 2) {
+                    val delim = "`".repeat(tickCount)
+                    var searchFrom = tickEnd
+                    var found = -1
+                    while (searchFrom < n) {
+                        val idx = line.indexOf(delim, searchFrom)
+                        if (idx < 0) break
+                        val after = idx + tickCount
+                        val prevOk = idx == 0 || line[idx - 1] != '`'
+                        val nextOk = after >= n || line[after] != '`'
+                        if (prevOk && nextOk) {
+                            found = idx
+                            break
+                        }
+                        searchFrom = idx + 1
+                    }
+                    if (found > tickEnd) {
+                        var code = line.substring(tickEnd, found)
+                        if (code.length >= 2 && code.startsWith(" ") && code.endsWith(" ") && code.isNotBlank()) {
+                            code = code.substring(1, code.length - 1)
+                        }
+                        val s = ssb.length
+                        ssb.append("\u2009$code\u2009")
+                        val e = ssb.length
+                        ssb.setSpan(TypefaceSpan("monospace"), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                        ssb.setSpan(BackgroundColorSpan(codeBg), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                        ssb.setSpan(ForegroundColorSpan(pal.primary), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                        i = found + tickCount
+                        continue
+                    }
+                } else if (isValidInlineCodeOpen(line, i)) {
+                    var searchFrom = i + 1
+                    var found = -1
+                    while (searchFrom < n) {
+                        val idx = line.indexOf('`', searchFrom)
+                        if (idx < 0) break
+                        if (idx > i + 1 && line[idx - 1] != '`' && (idx + 1 >= n || line[idx + 1] != '`')) {
+                            if (isValidInlineCodeClose(line, idx)) {
+                                found = idx
+                                break
+                            }
+                        }
+                        searchFrom = idx + 1
+                    }
+                    if (found > i + 1) {
+                        val code = line.substring(i + 1, found)
+                        val s = ssb.length
+                        ssb.append("\u2009$code\u2009")
+                        val e = ssb.length
+                        ssb.setSpan(TypefaceSpan("monospace"), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                        ssb.setSpan(BackgroundColorSpan(codeBg), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                        ssb.setSpan(ForegroundColorSpan(pal.primary), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                        i = found + 1
+                        continue
+                    }
                 }
+                ssb.append(line, i, tickEnd)
+                i = tickEnd
+                continue
             }
 
             // Inline LaTeX: $$...$$, \(...\), $...$
@@ -1454,9 +1582,9 @@ object MarkdownRenderer {
                     continue
                 }
             }
-            if (i + 4 < n && (i == 0 || line[i - 1] != '-') && line.startsWith("--", i) && !line[i + 2].isWhitespace() && line[i + 2] != '-') {
+            if (i + 4 < n && (i == 0 || line[i - 1].isWhitespace() || line[i - 1] in "([«\"'") && line.startsWith("--", i) && !line[i + 2].isWhitespace() && line[i + 2] != '-') {
                 val end = line.indexOf("--", i + 2)
-                if (end > i + 2 && !line[end - 1].isWhitespace()) {
+                if (end > i + 2 && !line[end - 1].isWhitespace() && (end + 2 >= n || line[end + 2].isWhitespace() || line[end + 2] in ".,;:!?)]»\"'")) {
                     val inner = formatInlineSpan(line.substring(i + 2, end), pal)
                     val s = ssb.length
                     ssb.append(inner)
