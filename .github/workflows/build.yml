@@ -96,59 +96,138 @@ jobs:
           echo "stable_title=$STABLE_TITLE" >> "$GITHUB_OUTPUT"
           echo "dev_title=$DEV_TITLE" >> "$GITHUB_OUTPUT"
 
-      - name: Publish Dev Prerelease (tag dev)
+      - name: Publish Dev Prerelease (tag dev, atomic)
         if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           APK_NAME: ${{ steps.meta.outputs.apk_name }}
           DEV_TITLE: ${{ steps.meta.outputs.dev_title }}
         run: |
-          if gh release view dev >/dev/null 2>&1; then
-            gh release delete dev --yes || true
-          fi
+          set -euo pipefail
           git tag -f dev "$GITHUB_SHA"
+          ok=0
           for attempt in 1 2 3; do
             if git push origin refs/tags/dev --force; then
+              ok=1
               break
             fi
             echo "git push dev attempt $attempt failed, retrying..."
             sleep $((attempt * 3))
           done
-          for attempt in 1 2 3; do
-            if gh release create dev "$APK_NAME" "Niobi_dev.apk" \
-              --prerelease \
-              --title "$DEV_TITLE" \
-              --notes-file release_notes.txt; then
-              break
-            fi
-            echo "gh release create dev attempt $attempt failed, retrying..."
-            sleep $((attempt * 4))
-          done
+          [ "$ok" -eq 1 ] || exit 1
 
-      - name: Publish Stable Release (tag latest)
+          if gh release view dev >/dev/null 2>&1; then
+            ok=0
+            for attempt in 1 2 3; do
+              if gh release upload dev "$APK_NAME" "Niobi_dev.apk" --clobber; then
+                ok=1
+                break
+              fi
+              echo "gh release upload dev attempt $attempt failed, retrying..."
+              sleep $((attempt * 4))
+            done
+            [ "$ok" -eq 1 ] || exit 1
+
+            OLD_ASSETS=$(gh release view dev --json assets | python3 -c 'import json,os,sys; keep={os.environ["APK_NAME"],"Niobi_dev.apk"}; print("\n".join(a["name"] for a in json.load(sys.stdin).get("assets",[]) if a["name"].endswith(".apk") and a["name"] not in keep))' || true)
+            while IFS= read -r asset; do
+              if [ -n "$asset" ]; then
+                gh release delete-asset dev "$asset" --yes || true
+              fi
+            done <<< "$OLD_ASSETS"
+
+            ok=0
+            for attempt in 1 2 3; do
+              if gh release edit dev \
+                --prerelease \
+                --title "$DEV_TITLE" \
+                --notes-file release_notes.txt; then
+                ok=1
+                break
+              fi
+              echo "gh release edit dev attempt $attempt failed, retrying..."
+              sleep $((attempt * 4))
+            done
+            [ "$ok" -eq 1 ] || exit 1
+          else
+            ok=0
+            for attempt in 1 2 3; do
+              if gh release create dev "$APK_NAME" "Niobi_dev.apk" \
+                --prerelease \
+                --title "$DEV_TITLE" \
+                --notes-file release_notes.txt; then
+                ok=1
+                break
+              fi
+              echo "gh release create dev attempt $attempt failed, retrying..."
+              sleep $((attempt * 4))
+            done
+            [ "$ok" -eq 1 ] || exit 1
+          fi
+
+      - name: Publish Stable Release (tag latest, atomic)
         if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish_stable == true) || contains(github.event.head_commit.message, '[release]')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           APK_NAME: ${{ steps.meta.outputs.apk_name }}
           STABLE_TITLE: ${{ steps.meta.outputs.stable_title }}
         run: |
-          if gh release view latest >/dev/null 2>&1; then
-            gh release delete latest --yes || true
-          fi
+          set -euo pipefail
           git tag -f latest "$GITHUB_SHA"
+          ok=0
           for attempt in 1 2 3; do
             if git push origin refs/tags/latest --force; then
+              ok=1
               break
             fi
             echo "git push latest attempt $attempt failed, retrying..."
             sleep $((attempt * 3))
           done
-          for attempt in 1 2 3; do
-            if gh release create latest "$APK_NAME" \
-              --title "$STABLE_TITLE" \
-              --notes-file release_notes.txt; then
-              break
-            fi
-            echo "gh release create latest attempt $attempt failed, retrying..."
-            sleep $((attempt * 4))
-          done
+          [ "$ok" -eq 1 ] || exit 1
+
+          if gh release view latest >/dev/null 2>&1; then
+            ok=0
+            for attempt in 1 2 3; do
+              if gh release upload latest "$APK_NAME" --clobber; then
+                ok=1
+                break
+              fi
+              echo "gh release upload latest attempt $attempt failed, retrying..."
+              sleep $((attempt * 4))
+            done
+            [ "$ok" -eq 1 ] || exit 1
+
+            OLD_ASSETS=$(gh release view latest --json assets | python3 -c 'import json,os,sys; keep={os.environ["APK_NAME"]}; print("\n".join(a["name"] for a in json.load(sys.stdin).get("assets",[]) if a["name"].endswith(".apk") and a["name"] not in keep))' || true)
+            while IFS= read -r asset; do
+              if [ -n "$asset" ]; then
+                gh release delete-asset latest "$asset" --yes || true
+              fi
+            done <<< "$OLD_ASSETS"
+
+            ok=0
+            for attempt in 1 2 3; do
+              if gh release edit latest \
+                --latest \
+                --title "$STABLE_TITLE" \
+                --notes-file release_notes.txt; then
+                ok=1
+                break
+              fi
+              echo "gh release edit latest attempt $attempt failed, retrying..."
+              sleep $((attempt * 4))
+            done
+            [ "$ok" -eq 1 ] || exit 1
+          else
+            ok=0
+            for attempt in 1 2 3; do
+              if gh release create latest "$APK_NAME" \
+                --latest \
+                --title "$STABLE_TITLE" \
+                --notes-file release_notes.txt; then
+                ok=1
+                break
+              fi
+              echo "gh release create latest attempt $attempt failed, retrying..."
+              sleep $((attempt * 4))
+            done
+            [ "$ok" -eq 1 ] || exit 1
+          fi

@@ -163,43 +163,45 @@ object UpdateChecker {
     fun checkAndShow(activity: AppCompatActivity, forceRefresh: Boolean, onDone: (() -> Unit)? = null) =
         checkAndShow(activity = activity, silent = false, forceRefresh = forceRefresh, onDone = onDone)
 
+    private fun extractCommitHash(text: String): String {
+        return Regex("""(?:коммита\s+|\(|v\d+\.\d+\.|Niobi_\d+\.\d+\.)([0-9a-f]{7})(?:\)|\b|\.apk)""", RegexOption.IGNORE_CASE)
+            .find(text)?.groupValues?.getOrNull(1).orEmpty()
+    }
+
     private fun parseApiReleaseJson(bodyStr: String): ReleaseInfo? {
         return try {
             val json = JSONObject(bodyStr)
+            if (json.optBoolean("draft", false)) return null
             val tag = json.optString("tag_name", "").trim()
             val title = json.optString("name", "").trim().ifEmpty { tag }
             val notes = json.optString("body", "").trim()
             val htmlUrl = json.optString("html_url", "https://github.com/$REPO_SLUG/releases").trim()
 
-            var apkUrl = ""
-            var apkName = "Niobi_update.apk"
-            var fallbackApkUrl = ""
-            var fallbackApkName = "Niobi_update.apk"
+            val titleHash = extractCommitHash(title)
+            val apkCandidates = mutableListOf<Triple<String, String, String>>()
             val assets = json.optJSONArray("assets")
             if (assets != null) {
                 for (i in 0 until assets.length()) {
                     val a = assets.optJSONObject(i) ?: continue
                     val name = a.optString("name", "").trim()
-                    if (name.endsWith(".apk", ignoreCase = true)) {
-                        val url = a.optString("browser_download_url", "").trim()
-                        if (fallbackApkUrl.isEmpty()) {
-                            fallbackApkUrl = url
-                            if (name.isNotEmpty()) fallbackApkName = name
-                        }
-                        if (!name.equals("Niobi_dev.apk", ignoreCase = true)) {
-                            apkUrl = url
-                            if (name.isNotEmpty()) apkName = name
-                            break
-                        }
+                    val url = a.optString("browser_download_url", "").trim()
+                    if (name.endsWith(".apk", ignoreCase = true) && url.isNotEmpty()) {
+                        val updatedAt = a.optString("updated_at", "").trim()
+                        apkCandidates.add(Triple(url, name, updatedAt))
                     }
                 }
             }
-            if (apkUrl.isEmpty()) {
-                apkUrl = fallbackApkUrl
-                apkName = fallbackApkName
-            }
-            if (tag.isEmpty() && title.isEmpty() && apkUrl.isEmpty()) null
-            else ReleaseInfo(tag, title, notes, htmlUrl, apkUrl, apkName)
+            if (apkCandidates.isEmpty()) return null
+
+            val nonAlias = apkCandidates.filter { !it.second.equals("Niobi_dev.apk", ignoreCase = true) }
+            val chosen = (if (titleHash.isNotEmpty()) {
+                nonAlias.firstOrNull { it.second.contains(titleHash, ignoreCase = true) }
+            } else null)
+                ?: nonAlias.maxByOrNull { it.third }
+                ?: apkCandidates.maxByOrNull { it.third }
+                ?: return null
+
+            ReleaseInfo(tag, title, notes, htmlUrl, chosen.first, chosen.second.ifBlank { "Niobi_update.apk" })
         } catch (_: Exception) {
             null
         }
@@ -220,24 +222,23 @@ object UpdateChecker {
             .trim()
     }
 
-    private fun extractApkLinkFromHtml(html: String): Pair<String, String>? {
+    private fun extractApkLinkFromHtml(html: String, preferredHash: String = ""): Pair<String, String>? {
         val matches = Regex(
             """href=["'](/[^"']*/releases/download/[^"']+\.apk)["']""",
             RegexOption.IGNORE_CASE
         ).findAll(html).toList()
         if (matches.isEmpty()) return null
-        var fallback: Pair<String, String>? = null
-        for (m in matches) {
+        val pairs = matches.map { m ->
             val rel = m.groupValues[1].replace("&amp;", "&")
             val fullUrl = if (rel.startsWith("http", ignoreCase = true)) rel else "https://github.com$rel"
             val fileName = Uri.decode(rel.substringAfterLast('/')).ifBlank { "Niobi_update.apk" }
-            val pair = fullUrl to fileName
-            if (fallback == null) fallback = pair
-            if (!fileName.equals("Niobi_dev.apk", ignoreCase = true)) {
-                return pair
-            }
+            fullUrl to fileName
         }
-        return fallback
+        val nonAlias = pairs.filter { !it.second.equals("Niobi_dev.apk", ignoreCase = true) }
+        if (preferredHash.isNotEmpty()) {
+            nonAlias.firstOrNull { it.second.contains(preferredHash, ignoreCase = true) }?.let { return it }
+        }
+        return nonAlias.firstOrNull() ?: pairs.firstOrNull()
     }
 
     private fun fetchReleaseViaWeb(channel: UpdateChannel): ReleaseInfo? {
@@ -262,15 +263,18 @@ object UpdateChecker {
             ""
         }
 
+        val pageTitleRaw = Regex("""<title>([\s\S]*?)</title>""", RegexOption.IGNORE_CASE)
+            .find(html)?.groupValues?.getOrNull(1)?.let { htmlToPlainText(it) }.orEmpty()
+        val titleFromHead = if (pageTitleRaw.startsWith("Release ", ignoreCase = true)) {
+            pageTitleRaw.removePrefix("Release ").substringBefore(" · ").trim()
+        } else {
+            ""
+        }
         val h1Match = Regex("""<h1[^>]*>([\s\S]*?)</h1>""", RegexOption.IGNORE_CASE).find(html)
-        val rawTitle = h1Match?.groupValues?.getOrNull(1)?.let { htmlToPlainText(it) }.orEmpty()
-            .ifBlank {
-                val tMatch = Regex("""<title>([\s\S]*?)</title>""", RegexOption.IGNORE_CASE).find(html)
-                val t = tMatch?.groupValues?.getOrNull(1)?.let { htmlToPlainText(it) }.orEmpty()
-                t.removePrefix("Release ").substringBefore(" · ").trim()
-            }
+        val h1Text = h1Match?.groupValues?.getOrNull(1)?.let { htmlToPlainText(it) }.orEmpty()
+        val rawTitle = titleFromHead.ifBlank { h1Text }
         val tag = tagFromUrl.ifEmpty { rawTitle }
-        val title = rawTitle.ifEmpty { tag }
+        val titleHash = extractCommitHash(rawTitle)
 
         val notesMatch = Regex(
             """<div[^>]*class="[^"]*markdown-body[^"]*"[^>]*>([\s\S]*?)</div>""",
@@ -278,7 +282,7 @@ object UpdateChecker {
         ).find(html)
         val notes = notesMatch?.groupValues?.getOrNull(1)?.let { htmlToPlainText(it) }.orEmpty()
 
-        var apkPair = extractApkLinkFromHtml(html)
+        var apkPair = extractApkLinkFromHtml(html, titleHash)
         if (apkPair == null && tag.isNotEmpty()) {
             val assetsUrl = RELEASES_WEB_ASSETS_PREFIX + Uri.encode(tag)
             val assetsReq = Request.Builder()
@@ -291,20 +295,35 @@ object UpdateChecker {
             try {
                 downloadClient.newCall(assetsReq).execute().use { aResp ->
                     if (aResp.isSuccessful) {
-                        apkPair = extractApkLinkFromHtml(aResp.body?.string().orEmpty())
+                        apkPair = extractApkLinkFromHtml(aResp.body?.string().orEmpty(), titleHash)
                     }
                 }
             } catch (_: Exception) {}
         }
 
-        if (tag.isEmpty() && title.isEmpty() && apkPair == null) return null
+        // Игнорируем голый тег (например, dev/latest без прикреплённого APK)
+        val validApk = apkPair ?: return null
+        if (validApk.first.isBlank()) return null
+
+        val derivedTitle = if (rawTitle.isBlank() || rawTitle.equals("dev", ignoreCase = true) || rawTitle.equals("latest", ignoreCase = true)) {
+            val fromFile = validApk.second.removeSuffix(".apk").removePrefix("Niobi_").trim()
+            if (fromFile.isNotEmpty() && !fromFile.equals("dev", ignoreCase = true)) {
+                val prefix = if (channel == UpdateChannel.DEV) "Niobi Dev v" else "Niobi v"
+                "$prefix${fromFile.removePrefix("v")}"
+            } else {
+                rawTitle.ifBlank { tag }
+            }
+        } else {
+            rawTitle
+        }
+
         return ReleaseInfo(
             tag = tag,
-            title = title,
+            title = derivedTitle,
             notes = notes,
             htmlUrl = finalUrl.ifBlank { "https://github.com/$REPO_SLUG/releases" },
-            apkUrl = apkPair?.first.orEmpty(),
-            apkName = apkPair?.second ?: "Niobi_update.apk"
+            apkUrl = validApk.first,
+            apkName = validApk.second
         )
     }
 
@@ -379,6 +398,8 @@ object UpdateChecker {
                         onDone?.invoke()
                         if (!silent) {
                             val errMsg = when {
+                                lastHttpCode == 404 || lastHttpCode == 200 ->
+                                    "Сборка канала ${channel.shortTag} сейчас обновляется на GitHub — повтори через минуту"
                                 lastHttpCode == 403 || lastHttpCode == 429 ->
                                     "GitHub временно ограничил запросы с этого IP (HTTP $lastHttpCode) — попробуй сменить узел VPN"
                                 lastHttpCode > 0 ->
@@ -397,9 +418,8 @@ object UpdateChecker {
                 val currentCore = currentNorm.substringBefore("-")
                 val commitHash = Regex("""[.\-]([0-9a-f]{7})(?:-|$)""", RegexOption.IGNORE_CASE)
                     .find(currentNorm)?.groupValues?.getOrNull(1).orEmpty()
-                val combinedRemote = "${info.tag} ${info.title} ${info.notes}"
-                val remoteHash = Regex("""(?:коммита\s+|\(|v\d+\.\d+\.)([0-9a-f]{7})(?:\)|\b)""", RegexOption.IGNORE_CASE)
-                    .find(combinedRemote)?.groupValues?.getOrNull(1).orEmpty()
+                val combinedRemote = "${info.tag} ${info.title} ${info.apkName} ${info.notes}"
+                val remoteHash = extractCommitHash(combinedRemote)
                 val isSame = when {
                     commitHash.isNotEmpty() && remoteHash.isNotEmpty() ->
                         commitHash.equals(remoteHash, ignoreCase = true)
