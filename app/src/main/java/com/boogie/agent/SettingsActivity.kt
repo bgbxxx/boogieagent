@@ -793,12 +793,12 @@ class SettingsActivity : AppCompatActivity() {
         routerModeGroup.onItemSelected = { id, _ ->
             if (!prefs.smartRouterEnabled) {
                 syncRouterUi()
-                return@onItemSelected
-            }
-            prefs.routerSelectionMode = id
-            syncRouterUi()
-            if (id == "manual") {
-                showManualRouterPickerDialog { syncRouterUi() }
+            } else {
+                prefs.routerSelectionMode = id
+                syncRouterUi()
+                if (id == "manual") {
+                    showManualRouterPickerDialog { syncRouterUi() }
+                }
             }
         }
         routerManualRow.setOnClickListener {
